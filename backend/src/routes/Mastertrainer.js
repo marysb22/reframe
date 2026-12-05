@@ -47,7 +47,7 @@ const {
     attachContributions,
     attachToSessionRows,
     loadContributions,
-    sumMinutes,
+    dayMinutes,
     leadProvider,
 } = require("../utils/contributions");
 
@@ -1037,7 +1037,7 @@ router.post(
             extraCheck: totSessionTrainerCheck(db, groupId, masterTrainerId),
         });
         if (prepared.error) return res.status(400).json({ error: prepared.error });
-        const durationMinutes = prepared.top ? sumMinutes(prepared.top) : req.body && req.body.durationMinutes;
+        const durationMinutes = prepared.top ? dayMinutes(prepared.top) : req.body && req.body.durationMinutes;
         const lead = prepared.top ? leadProvider(prepared.top) : null;
         if (!date) return res.status(400).json({ error: "date is required" });
         if (!Number.isFinite(Number(durationMinutes)) || Number(durationMinutes) < 0) {
@@ -1159,7 +1159,7 @@ router.put(
         if (!contribs) {
             const current = await existingContributionChoices(db, "tot_session", [sessionId]);
             if (current.length && durationMinutes != null) {
-                const { rows: sumRows } = await db.query("SELECT SUM(minutes) AS m FROM session_contributions WHERE tot_session_id = ?", [sessionId]);
+                const { rows: sumRows } = await db.query("SELECT MAX(minutes) AS m FROM session_contributions WHERE tot_session_id = ?", [sessionId]);
                 if (Number(sumRows[0].m) !== Number(durationMinutes)) {
                     if (current.length > 1) return res.status(400).json({ error: "This session has several trainers -- change each trainer's hours in the trainers list instead" });
                     contribs = [{ ...current[0], minutes: Number(durationMinutes) }];
@@ -1167,7 +1167,7 @@ router.put(
             }
         }
         const lead = contribs && contribs.length ? leadProvider(contribs) : null;
-        if (contribs && contribs.length) durationMinutes = sumMinutes(contribs);
+        if (contribs && contribs.length) durationMinutes = dayMinutes(contribs);
         if (lead) {
             await db.query(
                 "UPDATE tot_training_sessions SET provided_by_supervisor_id = ?, provided_by_guest_trainer_id = ?, provided_by_external_trainer_id = ? WHERE id = ?",

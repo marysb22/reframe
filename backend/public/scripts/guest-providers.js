@@ -67,9 +67,11 @@
     }
   }
 
+  // The person's NAME first, then their title/role -- "Bernard Filleul ·
+  // Master Trainer" -- so the list reads as people, not as titles.
   function optionLabel(p) {
-    const org = p.organization ? ` (${p.organization})` : "";
-    return `${p.role} — ${p.name}${org}`;
+    const org = p.organization ? `, ${p.organization}` : "";
+    return `${p.name}  ·  ${p.role}${org}`;
   }
 
   /**
@@ -97,7 +99,7 @@
       for (const p of g.items) {
         const isSel = p.key === wanted;
         if (isSel) found = true;
-        html += `<option value="${p.key}" dir="auto" ${isSel ? "selected" : ""}>${escapeHtml(optionLabel(p))}</option>`;
+        html += `<option value="${p.key}" data-name="${escapeHtml(p.name || "")}" dir="auto" ${isSel ? "selected" : ""}>${escapeHtml(optionLabel(p))}</option>`;
       }
       html += "</optgroup>";
     }
@@ -378,8 +380,9 @@
   // ---- Several trainers on one day (migration 040) -------------------------
   // TrainerRows.mount(container, opts) renders an editable list of
   // { trainer, title, hours } rows plus "+ Add trainer"; TrainerRows.read
-  // returns the API's contributions array. A day's trainers are sequential:
-  // its total is the sum of their hours. A title is descriptive only -- it
+  // returns the API's contributions array. A day's trainers work at the
+  // same time: each keeps their own hours, and the day lasts as long as the
+  // longest of them. A title is descriptive only -- it
   // never grants a role or permission.
   let titles = null;
   let titlesPromise = null;
@@ -461,9 +464,19 @@
   function refreshTrainerRows(container) {
     const rows = Array.from(container.querySelectorAll(".tr-row"));
     rows.forEach((r) => (r.querySelector(".tr-remove").style.visibility = rows.length > 1 ? "visible" : "hidden"));
-    const total = rows.reduce((t, r) => t + (Number(r.querySelector(".tr-hours").value) || 0), 0);
+    // Trainers on one day work at the SAME TIME: the day lasts as long as
+    // the longest trainer (what trainees attend); each trainer keeps their
+    // own hours, so the trainers' hours add up separately.
+    const hours = rows.map((r) => Number(r.querySelector(".tr-hours").value) || 0);
+    const round = (v) => Math.round(v * 100) / 100;
+    const dayLen = hours.reduce((m, h) => Math.max(m, h), 0);
+    const trainerTotal = hours.reduce((t, h) => t + h, 0);
     const out = container.querySelector(".tr-total");
-    if (out) out.innerHTML = `Day total: <strong>${Math.round(total * 100) / 100}h</strong>${rows.length > 1 ? ` <span class="tr-hint">(${rows.length} trainers, one after another)</span>` : ""}`;
+    if (out) {
+      out.innerHTML = rows.length > 1
+        ? `Session length: <strong>${round(dayLen)}h</strong> <span class="tr-hint">· trainers together · trainer hours ${round(trainerTotal)}h (${hours.map(round).join(" + ")})</span>`
+        : `Session length: <strong>${round(dayLen)}h</strong>`;
+    }
     if (typeof container._trOnChange === "function") container._trOnChange();
   }
 
@@ -520,7 +533,13 @@
       });
     }
     if (!contributions.length) return { error: "Add at least one trainer" };
-    return { contributions, totalMinutes: contributions.reduce((t, c) => t + c.minutes, 0) };
+    // totalMinutes = the day's length (longest trainer, same time); the
+    // server recomputes it the same way from the contributions anyway.
+    return {
+      contributions,
+      totalMinutes: contributions.reduce((m, c) => Math.max(m, c.minutes), 0),
+      trainerMinutes: contributions.reduce((t, c) => t + c.minutes, 0),
+    };
   }
 
   /** Display names of a mounted block's trainers ("Karim, Sami"). */
@@ -529,9 +548,10 @@
       .map((s) => {
         const o = s.selectedOptions && s.selectedOptions[0];
         if (!o || !/^[sge]:/.test(o.value)) return "";
+        if (o.dataset && o.dataset.name) return o.dataset.name.trim();
         const t = o.textContent || "";
-        const i = t.indexOf(" — ");
-        return (i >= 0 ? t.slice(i + 3) : t).replace(/ \(no longer in this Group\)$/, "").trim();
+        const i = t.indexOf("  ·  ");
+        return (i >= 0 ? t.slice(0, i) : t).replace(/ \(no longer in this Group\)$/, "").trim();
       })
       .filter(Boolean);
   }

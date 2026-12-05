@@ -12,7 +12,7 @@
 // attendance is known -- this mirrors the shipped UI exactly (Add Session,
 // then open the occasion's Attendance modal separately).
 
-const { writeContributions, loadContributions, sumMinutes, leadProvider, keyOf } = require("./contributions");
+const { writeContributions, loadContributions, dayMinutes, leadProvider, keyOf } = require("./contributions");
 
 const ATTENDANCE_STATUSES = ["present", "absent", "excused", "partial"];
 
@@ -60,7 +60,7 @@ async function createSessionOccasion(db, params) {
   // provided_by_* columns mirror the first trainer for older read paths --
   // attribution itself then reads the contributions only.
   const contribs = Array.isArray(contributions) && contributions.length ? contributions : null;
-  const durationMinutes = contribs ? sumMinutes(contribs) : requestedDurationMinutes;
+  const durationMinutes = contribs ? dayMinutes(contribs) : requestedDurationMinutes;
   const lead = contribs ? leadProvider(contribs) : null;
   const provider = lead
     ? providerPair(lead.providedBySupervisorId, lead.providedByGuestTrainerId, lead.providedByExternalTrainerId)
@@ -371,12 +371,12 @@ async function updateSessionOccasion(db, { occasionId, supervisorId, date, time,
   if (!date) return { error: "date is required" };
 
   // Several trainers on this day (migration 040). contributions:
-  //   array     -> replaces the day's trainers; duration = their sum
+  //   array     -> replaces the day's trainers; duration = the longest (same time)
   //   undefined -> an older single-provider request: a day that already
   //                has ONE contribution is kept in sync with the new
   //                provider/duration; a day with SEVERAL is refused if the
   //                request would change its total or lead trainer (that
-  //                would silently re-split other trainers' hours).
+  //                would silently change other trainers' hours).
   const existingContribs = (await loadContributions(db, "occasion", [occasionId])).get(Number(occasionId)) || [];
   let contribs = Array.isArray(contributions) && contributions.length ? contributions : null;
   let durationMinutes = requestedDurationMinutes;
@@ -384,7 +384,7 @@ async function updateSessionOccasion(db, { occasionId, supervisorId, date, time,
     const providerGiven = providedBySupervisorId != null || providedByGuestTrainerId != null || providedByExternalTrainerId != null;
     const given = providerGiven ? keyOf(providerPair(providedBySupervisorId, providedByGuestTrainerId, providedByExternalTrainerId)) : null;
     if (existingContribs.length > 1) {
-      const total = existingContribs.reduce((t, c) => t + c.minutes, 0);
+      const total = dayMinutes(existingContribs);
       if (Number(requestedDurationMinutes) !== total || (given && given !== existingContribs[0].key)) {
         return { error: "This day has several trainers -- change each trainer's hours in the trainers list instead" };
       }
@@ -403,7 +403,7 @@ async function updateSessionOccasion(db, { occasionId, supervisorId, date, time,
       if (!(contribs[0].minutes > 0)) contribs = []; // a 0-minute day keeps no trainer row
     }
   }
-  if (contribs && contribs.length) durationMinutes = sumMinutes(contribs);
+  if (contribs && contribs.length) durationMinutes = dayMinutes(contribs);
   if (!Number.isFinite(Number(durationMinutes)) || Number(durationMinutes) < 0) {
     return { error: "durationMinutes is required and must be a non-negative number" };
   }

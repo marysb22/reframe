@@ -1,9 +1,11 @@
 // Several trainers on ONE training day (migration 040), across every
 // session shape: Group Session day (single-day and multi-day), standalone
 // one-trainee session, Master Trainer -> all ToTs session and Master
-// Trainer -> one ToT session. A day's trainers are sequential: the day's
-// duration is the sum of their minutes and each trainer is credited only
-// with their own minutes -- exactly once. Also: Admin-managed trainer
+// Trainer -> one ToT session. A day's trainers work at the SAME TIME:
+// each trainer is credited with their own minutes -- exactly once, never a
+// share -- and the day's duration (what trainees attend) is the LONGEST
+// contribution, not the sum (4h + 4h co-delivered = 4h for trainees, 8h of
+// trainer hours). Also: Admin-managed trainer
 // titles (descriptive only), validation, Group isolation, editing one
 // trainer without touching the others, and legacy (no-contribution)
 // records keeping their meaning.
@@ -205,7 +207,7 @@ async function main() {
     assertEqual(res.status, 201, "create");
     threeId = res.body.occasionId;
     const { rows } = await pool.query("SELECT duration_minutes, supervisor_id FROM session_occasions WHERE id = ?", [threeId]);
-    assertEqual(Number(rows[0].duration_minutes), 360, "day total = 3+2+1 = 6h");
+    assertEqual(Number(rows[0].duration_minutes), 180, "day length = longest trainer (3h), not 3+2+1");
     assertEqual(Number(rows[0].supervisor_id), fx.totId, "creator stays the ToT who logged it");
     const c = await contributionsOf("occasion_id", threeId);
     assertEqual(c.length, 3, "three contributions");
@@ -214,7 +216,7 @@ async function main() {
     exp[`s:${fx.mtId}`] += 3;
     exp[`e:${fx.extId}`] += 2;
     exp[`g:${fx.guestId}`] += 1;
-    traineeHours += 6;
+    traineeHours += 3;
     await check("three trainers");
   });
 
@@ -229,11 +231,38 @@ async function main() {
     assertEqual(r2(detail.body.stats.training_hours), 2, "ToT detail stats");
   });
 
-  await test("Trainees receive the whole day (6h), once", async () => {
+  await test("Trainees receive the day's length (3h), once -- not the trainers' 6h", async () => {
     for (const sid of fx.studentIds) {
       const res = await request("GET", `/supervisor/students/${sid}`, tot);
       assertEqual(r2(res.body.progress.hoursByType.find((h) => h.code === "training").hours), r2(traineeHours), `trainee ${sid}`);
     }
+  });
+
+  await test("Two trainers co-deliver 4h each: each trainer 4h (8h of trainer hours), trainees 4h", async () => {
+    const res = await request("POST", "/supervisor/session-occasions", tot, {
+      sessionType: "training",
+      title: "ZZTMT co-delivered",
+      date: "2026-04-16",
+      contributions: [C.mt(240), C.tot(240)],
+    });
+    assertEqual(res.status, 201, "create");
+    const { rows } = await pool.query("SELECT duration_minutes FROM session_occasions WHERE id = ?", [res.body.occasionId]);
+    assertEqual(Number(rows[0].duration_minutes), 240, "the session lasted 4h");
+    const c = await contributionsOf("occasion_id", res.body.occasionId);
+    assertEqual(c.map((x) => x.minutes).join(","), "240,240", "each trainer keeps 4h -- nothing divided");
+    await markOccasionPresent(res.body.occasionId);
+    exp[`s:${fx.mtId}`] += 4;
+    exp[`s:${fx.totId}`] += 4;
+    traineeHours += 4;
+    await check("co-delivered");
+    for (const sid of fx.studentIds) {
+      const r = await request("GET", `/supervisor/students/${sid}`, tot);
+      assertEqual(r2(r.body.progress.hoursByType.find((h) => h.code === "training").hours), r2(traineeHours), `trainee ${sid} got 4h, not 8h`);
+    }
+    const totDelivered = await request("GET", "/supervisor/me/training-delivered", tot);
+    assertEqual(r2(totDelivered.body.totalHours), 2 + 4, "ToT: her 2h + her 4h");
+    const mtDelivered = await request("GET", "/supervisor/me/training-delivered", mt);
+    assertEqual(r2(mtDelivered.body.totalHours), 3 + 4, "Master Trainer: her 3h + her 4h");
   });
 
   await test("Reopen: day detail and lists show every trainer with title and hours", async () => {
@@ -260,11 +289,10 @@ async function main() {
     const c = await contributionsOf("occasion_id", threeId);
     assertEqual(c.map((x) => x.minutes).join(","), "180,90,60", "only the external's minutes changed");
     const { rows } = await pool.query("SELECT duration_minutes FROM session_occasions WHERE id = ?", [threeId]);
-    assertEqual(Number(rows[0].duration_minutes), 330, "day total recalculated");
+    assertEqual(Number(rows[0].duration_minutes), 180, "day length unchanged (longest is still 3h)");
     const { rows: srows } = await pool.query("SELECT DISTINCT duration_minutes FROM sessions WHERE occasion_id = ?", [threeId]);
-    assertEqual(Number(srows[0].duration_minutes), 330, "every attendee row follows");
+    assertEqual(Number(srows[0].duration_minutes), 180, "every attendee row follows");
     exp[`e:${fx.extId}`] -= 0.5;
-    traineeHours -= 0.5;
     await check("after edit");
   });
 
@@ -276,14 +304,13 @@ async function main() {
     assertEqual(res.status, 200, "edit");
     assertEqual((await contributionsOf("occasion_id", threeId)).length, 2, "two left");
     exp[`g:${fx.guestId}`] -= 1;
-    traineeHours -= 1;
     await check("after removal");
   });
 
   await test("An old-style request can't silently re-split a multi-trainer day", async () => {
     const bad = await request("PUT", `/supervisor/session-occasions/${threeId}`, tot, { date: "2026-04-15", durationMinutes: 600 });
     assertEqual(bad.status, 400, "changing the total without trainers -> 400");
-    const ok = await request("PUT", `/supervisor/session-occasions/${threeId}`, tot, { date: "2026-04-15", durationMinutes: 270, title: "ZZTMT April 15 (renamed)" });
+    const ok = await request("PUT", `/supervisor/session-occasions/${threeId}`, tot, { date: "2026-04-15", durationMinutes: 180, title: "ZZTMT April 15 (renamed)" });
     assertEqual(ok.status, 200, "same total, other fields -> fine");
     assertEqual((await contributionsOf("occasion_id", threeId)).length, 2, "trainers kept");
   });
@@ -320,12 +347,12 @@ async function main() {
     assertEqual(res.status, 201, "create");
     seriesId = res.body.seriesId;
     const { rows } = await pool.query("SELECT id, duration_minutes FROM session_occasions WHERE series_id = ? ORDER BY session_date", [seriesId]);
-    assertEqual(rows.map((r) => Number(r.duration_minutes)).join(","), "180,180", "each day's own total");
+    assertEqual(rows.map((r) => Number(r.duration_minutes)).join(","), "120,180", "each day's own length (longest trainer that day)");
     for (const r of rows) await markOccasionPresent(r.id);
     exp[`s:${fx.mtId}`] += 2;
     exp[`s:${fx.totId}`] += 1;
     exp[`e:${fx.extId}`] += 3;
-    traineeHours += 6;
+    traineeHours += 2 + 3;
     await check("multi-day");
     const list = await request("GET", "/master-trainer/group-session-series", mt);
     const s = list.body.series.find((x) => x.id === seriesId);
@@ -351,6 +378,7 @@ async function main() {
     assertEqual(day1.map((x) => x.minutes).join(","), "120,60", "day 1 untouched");
     exp[`e:${fx.extId}`] -= 1;
     exp[`g:${fx.guestId}`] += 1;
+    traineeHours -= 1; // day 2 is now 2h (longest of 2h + 1h), was 3h
     await check("series edit");
   });
 
@@ -362,15 +390,15 @@ async function main() {
       date: "2026-03-10",
       attendanceStatus: "partial",
       minutesCompleted: 60,
-      contributions: [C.tot(60), C.guest(60)],
+      contributions: [C.tot(120), C.guest(120)],
     });
     assertEqual(res.status, 201, `create (${JSON.stringify(res.body)})`);
     const { rows } = await pool.query("SELECT id, duration_minutes FROM sessions WHERE title = 'ZZTMT standalone'");
-    assertEqual(Number(rows[0].duration_minutes), 120, "duration = sum");
+    assertEqual(Number(rows[0].duration_minutes), 120, "duration = longest (both 2h, same time)");
     assertEqual((await contributionsOf("session_id", rows[0].id)).length, 2, "two trainers stored");
-    // trainee attended 60 of 120 minutes -> each trainer credited 30 min
-    exp[`s:${fx.totId}`] += 0.5;
-    exp[`g:${fx.guestId}`] += 0.5;
+    // trainee attended 60 of 120 minutes -> each trainer credited 60 min
+    exp[`s:${fx.totId}`] += 1;
+    exp[`g:${fx.guestId}`] += 1;
     await check("standalone");
     const recs = await request("GET", "/profile/records", trainee);
     const rec = recs.body.records.find((r) => r.title === "ZZTMT standalone");
@@ -387,7 +415,7 @@ async function main() {
     });
     assertEqual(ok.status, 201, "create");
     const { rows } = await pool.query("SELECT duration_minutes FROM tot_session_occasions WHERE id = ?", [ok.body.occasionId]);
-    assertEqual(Number(rows[0].duration_minutes), 180, "duration = sum");
+    assertEqual(Number(rows[0].duration_minutes), 120, "duration = longest (2h), not 2+1");
     const list = await request("GET", "/master-trainer/group-tot-sessions", mt);
     assertEqual(list.body.occasions.find((o) => o.id === ok.body.occasionId).contributions.length, 2, "list carries trainers");
     const bad = await request("POST", "/master-trainer/group-tot-sessions", mt, { title: "x", date: "2026-03-21", contributions: [C.tot(60)] });
@@ -401,11 +429,11 @@ async function main() {
       contributions: [C.mt(60), C.guest(30)],
     });
     assertEqual(res.status, 201, "create");
-    assertEqual(res.body.durationMinutes, 90, "duration = sum");
+    assertEqual(res.body.durationMinutes, 60, "duration = longest (1h), not 1+0.5");
     const put = await request("PUT", `/master-trainer/tots/${fx.totId}/sessions/${res.body.id}`, mt, { contributions: [C.mt(60), C.guest(60)] });
     assertEqual(put.status, 200, "edit");
     const { rows } = await pool.query("SELECT duration_minutes FROM tot_training_sessions WHERE id = ?", [res.body.id]);
-    assertEqual(Number(rows[0].duration_minutes), 120, "updated total");
+    assertEqual(Number(rows[0].duration_minutes), 60, "both 1h at the same time -> 1h");
     const hist = await request("GET", `/master-trainer/tots/${fx.totId}/sessions`, mt);
     assertEqual(hist.body.sessions.find((x) => x.id === res.body.id).contributions.length, 2, "history carries trainers");
   });

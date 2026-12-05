@@ -66,7 +66,7 @@ const {
   attachContributions,
   attachToSessionRows,
   loadContributions,
-  sumMinutes,
+  dayMinutes,
   leadProvider,
 } = require("../utils/contributions");
 const { DOCUMENT_SELECT } = require("../utils/documentsQuery");
@@ -260,7 +260,7 @@ router.post(
         const { rows: myGroupRows } = await db.query("SELECT group_id FROM supervisors WHERE id = ?", [req.user.id]);
         const recordContributions = await prepareSessionContributions(db, { groupId: myGroupRows.length ? myGroupRows[0].group_id : null, body: req.body });
         if (recordContributions.error) return res.status(400).json({ error: recordContributions.error });
-        if (recordContributions.top) durationMinutes = sumMinutes(recordContributions.top);
+        if (recordContributions.top) durationMinutes = dayMinutes(recordContributions.top);
         const recordLead = recordContributions.top ? leadProvider(recordContributions.top) : null;
         // Hours are never a typed number anymore -- they're derived from
         // this session's duration + its attendance status. A session dated
@@ -1178,7 +1178,7 @@ router.put(
       if (!recordContribs && durationMinutes != null && !existing.occasion_id) {
         const current = await existingContributionChoices(db, "session", [recordId]);
         if (current.length) {
-          const { rows: sumRows } = await db.query("SELECT SUM(minutes) AS m FROM session_contributions WHERE session_id = ?", [recordId]);
+          const { rows: sumRows } = await db.query("SELECT MAX(minutes) AS m FROM session_contributions WHERE session_id = ?", [recordId]);
           if (Number(sumRows[0].m) !== Number(durationMinutes)) {
             if (current.length > 1) return res.status(400).json({ error: "This session has several trainers -- change each trainer's hours in the trainers list instead" });
             recordContribs = [{ ...current[0], minutes: Number(durationMinutes) }];
@@ -1186,7 +1186,7 @@ router.put(
         }
       }
       if (recordContribs && recordContribs.length) {
-        durationMinutes = sumMinutes(recordContribs);
+        durationMinutes = dayMinutes(recordContribs);
         const lead = leadProvider(recordContribs);
         await db.query(
           "UPDATE sessions SET provided_by_supervisor_id = ?, provided_by_guest_trainer_id = ?, provided_by_external_trainer_id = ? WHERE id = ?",

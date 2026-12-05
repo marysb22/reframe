@@ -45,7 +45,7 @@ There are 12 UNIQUE keys, one for each parent × provider pair. The same trainer
 
 **Rules the code follows:**
 - A day with **no** contribution rows is a legacy day. Its single provider is still read from the parent's `provided_by_*` columns (035/038/039), exactly as before. **No backfill is done.** No historical trainer assignment is guessed or invented.
-- A day **with** contribution rows has duration = SUM(minutes). The parent's `provided_by_*` columns mirror the first contributor, so older screens keep working. Hours are credited **only** from the contribution rows, so a day is never counted twice.
+- A day **with** contribution rows: its trainers work **at the same time** (rule confirmed 2026-12-05). Each trainer is credited with their own `minutes` (4h + 4h = 8h of trainer hours, nothing divided), and the day's `duration_minutes` (what trainees attend) = MAX(minutes), for example 4h. Days saved before this change keep the SUM they were stored with until they are edited and saved again. The parent's `provided_by_*` columns mirror the first contributor, so older screens keep working. Hours are credited **only** from the contribution rows, so a day is never counted twice.
 - For a standalone session record with several trainers, each trainer is credited minutes × (attended share), the same way the legacy single-provider record was.
 
 ### `learning_materials` (3 new columns)

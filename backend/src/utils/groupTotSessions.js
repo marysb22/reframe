@@ -4,7 +4,7 @@
 // the TOT-level equivalent of groupSessions.js, used by
 // routes/Mastertrainer.js's POST/GET /group-tot-sessions. See migration 024.
 
-const { writeContributions, sumMinutes, leadProvider } = require("./contributions");
+const { writeContributions, dayMinutes, leadProvider } = require("./contributions");
 
 const ATTENDANCE_STATUSES = ["present", "absent", "excused", "partial"];
 
@@ -31,7 +31,7 @@ async function createTotSessionOccasion(db, params) {
   // Several trainers on this day (migration 040): duration = their sum,
   // provided_by_* mirror the first one, attribution reads the contributions.
   const contribs = Array.isArray(contributions) && contributions.length ? contributions : null;
-  const durationMinutes = contribs ? sumMinutes(contribs) : requestedDurationMinutes;
+  const durationMinutes = contribs ? dayMinutes(contribs) : requestedDurationMinutes;
   const lead = contribs ? leadProvider(contribs) : null;
   const providedBySupervisorId = lead ? lead.providedBySupervisorId : params.providedBySupervisorId === undefined ? masterTrainerId : params.providedBySupervisorId;
   const providedByGuestTrainerId = lead ? lead.providedByGuestTrainerId : params.providedByGuestTrainerId ?? null;

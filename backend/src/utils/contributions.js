@@ -1,6 +1,8 @@
 // Several trainers on ONE training day (migration 040). A day's trainers
-// are sequential: each contribution is { provider, title, minutes } and the
-// day's duration is the SUM of its contributions. Every session shape has
+// deliver at the same time: each contribution is { provider, title,
+// minutes }, each trainer is credited with their own minutes, and the
+// day's duration (what trainees attend) is the LONGEST contribution --
+// see dayMinutes(). Every session shape has
 // a parent kind here; a parent with NO contribution rows is a legacy
 // record and keeps its single provided_by_* provider credited with its
 // whole duration -- nothing is backfilled or guessed.
@@ -86,8 +88,21 @@ function keyOf(c) {
   return `s:${Number(c.supervisorId)}`;
 }
 
+/** Total TRAINER minutes on a day: each trainer keeps their own minutes. */
 function sumMinutes(list) {
   return list.reduce((t, c) => t + c.minutes, 0);
+}
+
+/**
+ * The day's own length -- what a trainee attends. Trainers on one day
+ * deliver at the SAME TIME (business rule confirmed 2026-12-05: two
+ * trainers co-delivering 4h each = 4h for the trainees, 4h + 4h = 8h of
+ * trainer hours), so the day lasts as long as its longest contribution,
+ * never the sum. Trainer credit is unaffected: every hours query credits
+ * each trainer with their own minutes (creditRowsSql), never a share.
+ */
+function dayMinutes(list) {
+  return list.reduce((m, c) => Math.max(m, c.minutes), 0);
 }
 
 /** The provider fields of a list's first (lead) contributor -- mirrored onto the parent's provided_by_* columns. */
@@ -460,6 +475,7 @@ module.exports = {
   attachContributions,
   creditRowsSql,
   sumMinutes,
+  dayMinutes,
   leadProvider,
   keyOf,
   providerNameSql,

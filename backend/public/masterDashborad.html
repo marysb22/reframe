@@ -5281,7 +5281,7 @@
 
     <script src="scripts/api-config.js?v=20261104"></script>
     <script src="scripts/library-access.js?v=20261108"></script>
-    <script src="scripts/guest-providers.js?v=20261104"></script>
+    <script src="scripts/guest-providers.js?v=20261205"></script>
     <script src="scripts/trainer-space.js?v=20261104"></script>
     <script src="scripts/charts.js?v=20261104"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.1/socket.io.min.js"></script>
@@ -7078,7 +7078,7 @@
                 <div><label>Date</label><input type="date" class="gs-day-date" value="${date}" required></div>
                 <div><label>Start time <span style="font-weight:400;color:var(--muted);">(optional)</span></label><input type="time" class="gs-day-time" value="${time}"></div>
               </div>
-              <div class="gs-day-trainers-label">Trainers on this day <span>-- each delivers their own part; the day's hours are the total</span></div>
+              <div class="gs-day-trainers-label">Trainers on this day <span>-- they train at the same time; each keeps their own hours</span></div>
               <div class="gs-day-trainers"></div>`;
             list.appendChild(row);
             updateSessionDayRemoveButtons();
@@ -7119,7 +7119,8 @@
         function refreshSessionDayCards() {
             const rows = Array.from(document.querySelectorAll("#gsDaysList .gs-day-row"));
             const totals = new Map();
-            let grand = 0;
+            let grand = 0; // trainer hours: each trainer's own, added up
+            let sessionTotal = 0; // session length: trainers work at the same time
             const round = (n) => Math.round(n * 100) / 100;
             rows.forEach((row, i) => {
                 row.querySelector(".gs-day-badge").textContent = rows.length === 1 ? "Session day" : `Day ${i + 1} of ${rows.length}`;
@@ -7129,7 +7130,8 @@
                 trainerBlock.querySelectorAll(".tr-row").forEach((tr) => {
                     const who = tr.querySelector(".tr-who");
                     const hours = Number(tr.querySelector(".tr-hours").value) || 0;
-                    dayHours += hours;
+                    dayHours = Math.max(dayHours, hours); // same time: the day lasts as long as its longest trainer
+                    grand += hours;
                     const label = TrainerRows.names({ querySelectorAll: () => [who] })[0];
                     if (!label) return;
                     const t = totals.get(who.value) || { who: label, hours: 0, days: new Set() };
@@ -7138,7 +7140,7 @@
                     totals.set(who.value, t);
                 });
                 row.querySelector(".gs-day-who").textContent = names.length ? `Delivered by ${names.join(", ")}${dayHours ? " · " + round(dayHours) + "h" : ""}` : "";
-                grand += dayHours;
+                sessionTotal += dayHours;
             });
             const summary = document.getElementById("gsProviderSummary");
             if (!summary) return;
@@ -7151,7 +7153,7 @@
                 [...totals.values()]
                     .map((t) => `<span dir="auto"><strong>${escapeHtml(t.who)}</strong> ${round(t.hours)}h (${t.days.size} day${t.days.size === 1 ? "" : "s"})</span>`)
                     .join("") +
-                `<span>Total <strong>${round(grand)}h</strong></span>`;
+                `<span>Trainer hours <strong>${round(grand)}h</strong></span><span>Session length <strong>${round(sessionTotal)}h</strong></span>`;
         }
         // Returns the day list for the API, or { error } if a day's trainers are
         // incomplete. Each day: its trainers (contributions), its total minutes,
