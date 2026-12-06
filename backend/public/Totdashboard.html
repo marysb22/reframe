@@ -5697,10 +5697,10 @@
 
     <script src="scripts/api-config.js?v=20261104"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
-    <script src="scripts/assignments-v2.js?v=20261206"></script>
+    <script src="scripts/assignments-v2.js?v=20261208"></script>
     <script src="scripts/library-access.js?v=20261108"></script>
-    <script src="scripts/guest-providers.js?v=20261205"></script>
-    <script src="scripts/trainer-space.js?v=20261205"></script>
+    <script src="scripts/guest-providers.js?v=20261208"></script>
+    <script src="scripts/trainer-space.js?v=20261208"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.1/socket.io.min.js"></script>
     <script>
         const API = window.API_BASE + "/api";
@@ -6714,7 +6714,7 @@
         <div style="display:flex;flex-direction:column;gap:2px;">
           ${data.breakdown.map((p) => `
             <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 2px;border-bottom:1px solid var(--border-soft);">
-              <span dir="auto">${escapeHtml(p.role)} &mdash; ${escapeHtml(p.name)}</span>
+              <span dir="auto">${escapeHtml(p.name)}${p.role && !/^(Master Trainer|ToT)$/.test(p.role) ? " &middot; " + escapeHtml(p.role) : ""}</span>
               <strong>${(Math.round(p.hours * 100) / 100)}h</strong>
             </div>`).join("")}
           <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 2px 2px;font-weight:700;">
@@ -10405,9 +10405,9 @@ async function loadAllDocuments() {
 
   list.innerHTML = allDocs
     .map((d) => {
-      const roleText = d.uploadedByRole ? ` &middot; ${escapeHtml(d.uploadedByRole)}` : "";
+      const roleText = d.uploadedByRole && !/^(Master Trainer|ToT)$/.test(d.uploadedByRole) ? ` &middot; ${escapeHtml(d.uploadedByRole)}` : "";
       const sharedText = d.sharedWith
-        ? ` &middot; Shared with ${escapeHtml(d.sharedWith.name)}${d.sharedWith.type === "supervisor" ? " &middot; " + escapeHtml(d.sharedWith.role) : ""}`
+        ? ` &middot; Shared with ${escapeHtml(d.sharedWith.name)}`
         : "";
       // Group-review rows (from GET /supervisor/group-documents) have no
       // single "recipient student" the way a per-trainee row does -- skip
@@ -11449,7 +11449,7 @@ function openBookDetails(id) {
           ${b.country ? `<dt>Country</dt><dd>${escapeHtml(b.country)}</dd>` : ""}
           ${b.publicationYear ? `<dt>Publication year</dt><dd>${escapeHtml(String(b.publicationYear))}</dd>` : ""}
           ${b.doi ? `<dt>DOI</dt><dd>${escapeHtml(b.doi)}</dd>` : ""}
-          <dt>Added by</dt><dd>${escapeHtml(b.createdByName)} &middot; ${escapeHtml(b.createdByRole)}</dd>
+          <dt>Added by</dt><dd>${escapeHtml(b.createdByName)}${b.createdByRole && !/^(Master Trainer|ToT)$/.test(b.createdByRole) ? " &middot; " + escapeHtml(b.createdByRole) : ""}</dd>
           ${addedDate ? `<dt>Date added</dt><dd>${addedDate}</dd>` : ""}
           <dt>File</dt><dd>${escapeHtml(bookFileInfo(b))} &middot; ${escapeHtml(b.originalName || "")}</dd>
         </dl>
@@ -11479,7 +11479,7 @@ async function openBookReader(id) {
   if (!LibraryAccess.canOpen(b)) { openBookDetails(id); return; }
   document.getElementById("readerTitle").textContent = b.title;
   document.getElementById("readerMeta").textContent =
-    `${b.author ? b.author + " · " : ""}Added by: ${b.createdByName} · ${b.createdByRole}`;
+    `${b.author ? b.author + " · " : ""}Added by: ${b.createdByName}${b.createdByRole && !/^(Master Trainer|ToT)$/.test(b.createdByRole) ? " · " + b.createdByRole : ""}`;
   const fileUrl = `${UPLOADS}/materials/${b.filename}${TOKEN_Q}`;
   const ext = libraryFileExt(b.originalName).toLowerCase();
   const body = document.getElementById("readerBody");

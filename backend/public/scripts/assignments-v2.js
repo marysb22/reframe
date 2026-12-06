@@ -420,7 +420,7 @@
     const prior = (a.submissions || []).filter((s) => !s.isCurrent).reverse();
     document.getElementById("av2ReviewInfo").innerHTML = `
       <strong dir="auto">${esc(a.title)}</strong>
-      <div class="av2-sub">${esc(a.recipientName)} · ${esc(RECIPIENT_LABEL[a.recipientKind] || "")} · due ${esc(day(a.dueDate)) || "no date"}</div>
+      <div class="av2-sub">${esc(a.recipientName)} · due ${esc(day(a.dueDate)) || "no date"}</div>
       <div style="margin-top:10px;">${submissionHtml(a.submission, a.maxScore)}</div>
       ${prior.length ? `<div class="av2-sub" style="margin:8px 0 4px;font-weight:600;">Previous attempts (${prior.length})</div>${prior.map((s) => submissionHtml(s, a.maxScore)).join("")}` : ""}`;
     document.getElementById("av2Score").value = a.submission.score != null ? a.submission.score : "";
@@ -477,7 +477,7 @@
             const s = displayStatus(a);
             return `<tr>
               <td><strong dir="auto">${esc(a.title)}</strong>${a.titleAr ? `<div class="av2-sub" dir="rtl" lang="ar">${esc(a.titleAr)}</div>` : ""}</td>
-              <td><span dir="auto">${esc(a.trainerName)}</span><div class="av2-sub">${esc(a.creatorRole)}</div></td>
+              <td><span dir="auto">${esc(a.trainerName)}</span></td>
               <td data-label="Deadline">${esc(day(a.dueDate)) || "&mdash;"}</td>
               <td><span class="pill ${STATUS_PILL[s] || "pending"}">${esc(STATUS_LABEL[s] || s)}</span></td>
               <td><div class="av2-actions"><button class="btn" type="button" data-open="${Number(a.id)}">Open</button></div></td>
@@ -509,7 +509,7 @@
     const history = (a.submissions || []).slice().reverse();
     document.getElementById("av2RecTitle").textContent = a.title;
     document.getElementById("av2RecInfo").innerHTML = `
-      <div class="av2-sub" style="margin-bottom:10px;">From ${esc(a.trainerName)} (${esc(a.creatorRole)}) · due ${esc(day(a.dueDate)) || "no deadline"} · <span class="pill ${STATUS_PILL[s] || "pending"}">${esc(STATUS_LABEL[s] || s)}</span></div>
+      <div class="av2-sub" style="margin-bottom:10px;">From ${esc(a.trainerName)} · due ${esc(day(a.dueDate)) || "no deadline"} · <span class="pill ${STATUS_PILL[s] || "pending"}">${esc(STATUS_LABEL[s] || s)}</span></div>
       ${textHtml(a)}
       ${a.contentUrl ? `<p style="margin:10px 0 0;"><a href="${esc(a.contentUrl)}" target="_blank" rel="noopener"><i class="fa fa-play-circle"></i> Open resource link</a></p>` : ""}
       ${(a.attachments || []).length ? `<h5 style="margin:14px 0 4px;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;">Attachments</h5>${attachmentsHtml(a)}` : ""}

@@ -5604,7 +5604,7 @@ function renderSpDocuments(documents) {
       return `
     <tr>
       <td>${escapeHtml(d.originalName)}</td>
-      <td>${d.uploadedByName ? escapeHtml(d.uploadedByName) : "&mdash;"}${d.uploadedByRole ? " &middot; " + escapeHtml(d.uploadedByRole) : ""}</td>
+      <td>${d.uploadedByName ? escapeHtml(d.uploadedByName) : "&mdash;"}${d.uploadedByRole && !/^(Master Trainer|ToT)$/.test(d.uploadedByRole) ? " &middot; " + escapeHtml(d.uploadedByRole) : ""}</td>
       <td>${new Date(d.createdAt).toLocaleDateString()}</td>
       <td>
         <a class="icon-btn" title="Open" href="${fileUrl}" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none;"><i class="fa fa-eye"></i></a>
@@ -6635,7 +6635,7 @@ function openBookDetails(id) {
           ${b.country ? `<dt>Country</dt><dd>${escapeHtml(b.country)}</dd>` : ""}
           ${b.publicationYear ? `<dt>Publication year</dt><dd>${escapeHtml(String(b.publicationYear))}</dd>` : ""}
           ${b.doi ? `<dt>DOI</dt><dd>${escapeHtml(b.doi)}</dd>` : ""}
-          <dt>Added by</dt><dd>${escapeHtml(b.createdByName)} &middot; ${escapeHtml(b.createdByRole)}</dd>
+          <dt>Added by</dt><dd>${escapeHtml(b.createdByName)}${b.createdByRole && !/^(Master Trainer|ToT)$/.test(b.createdByRole) ? " &middot; " + escapeHtml(b.createdByRole) : ""}</dd>
           ${addedDate ? `<dt>Date added</dt><dd>${addedDate}</dd>` : ""}
           <dt>File</dt><dd>${escapeHtml(bookFileInfo(b))} &middot; ${escapeHtml(b.originalName || "")}</dd>
         </dl>
@@ -6664,7 +6664,7 @@ async function openBookReader(id) {
   if (!b) return;
   document.getElementById("readerTitle").textContent = b.title;
   document.getElementById("readerMeta").textContent =
-    `${b.author ? b.author + " · " : ""}Added by: ${b.createdByName} · ${b.createdByRole}`;
+    `${b.author ? b.author + " · " : ""}Added by: ${b.createdByName}${b.createdByRole && !/^(Master Trainer|ToT)$/.test(b.createdByRole) ? " · " + b.createdByRole : ""}`;
   const fileUrl = `${UPLOADS}/materials/${b.filename}${TOKEN_Q}`;
   const ext = libraryFileExt(b.originalName).toLowerCase();
   const body = document.getElementById("readerBody");

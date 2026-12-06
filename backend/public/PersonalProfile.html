@@ -4383,7 +4383,7 @@
 
     <script src="scripts/api-config.js?v=20261104"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
-    <script src="scripts/assignments-v2.js?v=20261206"></script>
+    <script src="scripts/assignments-v2.js?v=20261208"></script>
     <script src="scripts/library-access.js?v=20261108"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.1/socket.io.min.js"></script>
     <script>
@@ -5586,7 +5586,7 @@ function renderMaterialRows(list, groupByType) {
 // rendering is unaffected either way.
 function documentShareLabel(m) {
     if (m.sharedWith && m.sharedWith.type === "group") return `Shared with ${escapeHtml(m.sharedWith.name)}`;
-    if (m.sharedWith && m.sharedWith.type === "supervisor") return `Shared with ${escapeHtml(m.sharedWith.name)} &middot; ${escapeHtml(m.sharedWith.role)}`;
+    if (m.sharedWith && m.sharedWith.type === "supervisor") return `Shared with ${escapeHtml(m.sharedWith.name)}`;
     return m.isGroupShared ? "Shared with your group" : "Shared with you";
 }
 
@@ -5606,7 +5606,7 @@ function materialRowHtml(m) {
         ? `${UPLOADS}/documents/${m.filename}${TOKEN_Q}`
         : (m.externalUrl ? escapeHtml(m.externalUrl) : `${UPLOADS}/materials/${m.filename}${TOKEN_Q}`);
     const dateStr = m.createdAt ? new Date(m.createdAt).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
-    const sharedByText = `Shared by ${escapeHtml(m.supervisorName)}${m.uploadedByRole ? " &middot; " + escapeHtml(m.uploadedByRole) : ""}`;
+    const sharedByText = `Shared by ${escapeHtml(m.supervisorName)}${m.uploadedByRole && !/^(Master Trainer|ToT)$/.test(m.uploadedByRole) ? " &middot; " + escapeHtml(m.uploadedByRole) : ""}`;
     const approvalText = documentApprovalLabel(m);
     // Change File / Delete only ever apply to a Document (not a Material,
     // which belongs to the ToT who shared it), and only when the backend
@@ -6939,7 +6939,7 @@ let documentsRaw = [];
 
 function documentShareLabelPlain(d) {
   if (d.sharedWith && d.sharedWith.type === "group") return `Shared with ${d.sharedWith.name}`;
-  if (d.sharedWith && d.sharedWith.type === "supervisor") return `Shared with ${d.sharedWith.name} · ${d.sharedWith.role}`;
+  if (d.sharedWith && d.sharedWith.type === "supervisor") return `Shared with ${d.sharedWith.name}`;
   return d.isGroupShared ? "Shared with your group" : "Shared with you";
 }
 
@@ -6961,7 +6961,7 @@ async function openDocumentPreview(id) {
   document.getElementById("matPreviewTitle").textContent = name;
   const approvalText = documentApprovalLabelPlain(d);
   document.getElementById("matPreviewMeta").textContent =
-    `Shared by ${d.uploadedByName}${d.uploadedByRole ? " · " + d.uploadedByRole : ""} · ${documentShareLabelPlain(d)}${approvalText ? " · " + approvalText : ""}`;
+    `Shared by ${d.uploadedByName}${d.uploadedByRole && !/^(Master Trainer|ToT)$/.test(d.uploadedByRole) ? " · " + d.uploadedByRole : ""} · ${documentShareLabelPlain(d)}${approvalText ? " · " + approvalText : ""}`;
 
   const body = document.getElementById("matPreviewBody");
   const isImage = /\.(png|jpe?g|gif|webp|svg)$/i.test(name);
@@ -7728,7 +7728,7 @@ function openBookDetails(id) {
           ${b.country ? `<dt>Country</dt><dd>${escapeHtml(b.country)}</dd>` : ""}
           ${b.publicationYear ? `<dt>Publication year</dt><dd>${escapeHtml(String(b.publicationYear))}</dd>` : ""}
           ${b.doi ? `<dt>DOI</dt><dd>${escapeHtml(b.doi)}</dd>` : ""}
-          <dt>Added by</dt><dd>${escapeHtml(b.createdByName)} &middot; ${escapeHtml(b.createdByRole)}</dd>
+          <dt>Added by</dt><dd>${escapeHtml(b.createdByName)}${b.createdByRole && !/^(Master Trainer|ToT)$/.test(b.createdByRole) ? " &middot; " + escapeHtml(b.createdByRole) : ""}</dd>
           ${addedDate ? `<dt>Date added</dt><dd>${addedDate}</dd>` : ""}
           <dt>File</dt><dd>${escapeHtml(bookFileInfo(b))} &middot; ${escapeHtml(b.originalName || "")}</dd>
         </dl>
@@ -7757,7 +7757,7 @@ async function openBookReader(id) {
   if (!LibraryAccess.canOpen(b)) { openBookDetails(id); return; }
   document.getElementById("readerTitle").textContent = b.title;
   document.getElementById("readerMeta").textContent =
-    `${b.author ? b.author + " · " : ""}Added by: ${b.createdByName} · ${b.createdByRole}`;
+    `${b.author ? b.author + " · " : ""}Added by: ${b.createdByName}${b.createdByRole && !/^(Master Trainer|ToT)$/.test(b.createdByRole) ? " · " + b.createdByRole : ""}`;
   const fileUrl = `${UPLOADS}/materials/${b.filename}${TOKEN_Q}`;
   const ext = libraryFileExt(b.originalName).toLowerCase();
   const body = document.getElementById("readerBody");

@@ -5298,10 +5298,10 @@
     <script src="scripts/material-files.js?v=20261206"></script>
     <script src="scripts/group-switcher.js?v=20261206"></script>
     <script src="scripts/hours-by-group.js?v=20261207"></script>
-    <script src="scripts/assignments-v2.js?v=20261206"></script>
+    <script src="scripts/assignments-v2.js?v=20261208"></script>
     <script src="scripts/library-access.js?v=20261108"></script>
-    <script src="scripts/guest-providers.js?v=20261205"></script>
-    <script src="scripts/trainer-space.js?v=20261205"></script>
+    <script src="scripts/guest-providers.js?v=20261208"></script>
+    <script src="scripts/trainer-space.js?v=20261208"></script>
     <script src="scripts/charts.js?v=20261104"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.1/socket.io.min.js"></script>
     <script>
@@ -5693,7 +5693,7 @@
         <div style="display:flex;flex-direction:column;gap:2px;">
           ${data.breakdown.map((p) => `
             <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 2px;border-bottom:1px solid var(--border-soft);">
-              <span dir="auto">${escapeHtml(p.role)} &mdash; ${escapeHtml(p.name)}</span>
+              <span dir="auto">${escapeHtml(p.name)}${p.role && !/^(Master Trainer|ToT)$/.test(p.role) ? " &middot; " + escapeHtml(p.role) : ""}</span>
               <strong>${(Math.round(p.hours * 100) / 100)}h</strong>
             </div>`).join("")}
           <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 2px 2px;font-weight:700;">
@@ -6014,7 +6014,7 @@
                 .map((g) => {
                     const meta =
                         g.kind === "internal"
-                            ? [g.role, g.homeGroupName ? `from ${g.homeGroupName}` : "", g.memberCode].filter(Boolean)
+                            ? [g.homeGroupName ? `from ${g.homeGroupName}` : "", g.memberCode].filter(Boolean)
                             : [g.organization, g.specialization, g.email, g.phone].filter(Boolean);
                     const actions =
                         g.kind === "external"
@@ -7683,7 +7683,7 @@
             // real status has actually been recorded (r.status is not
             // null/undefined), that recorded value always wins here.
             const status = r.status || "present";
-            const roleTag = r.role ? ` <span class="member-select-role">${escapeHtml(r.role)}</span>` : "";
+            const roleTag = r.role && !/^(Master Trainer|ToT)$/.test(r.role) ? ` <span class="member-select-role">${escapeHtml(r.role)}</span>` : "";
             return `
     <div class="member-select-row att-row" style="align-items:center;flex-wrap:wrap;gap:8px;" data-person-id="${personId}">
       <span class="member-select-name" style="flex:1 1 160px;">${escapeHtml(r.fullName)}${roleTag}</span>
@@ -8282,7 +8282,7 @@
             const fileHref = m.externalUrl ? escapeHtml(m.externalUrl) : `${UPLOADS}/materials/${m.filename}${TOKEN_Q}`;
             const dateStr = m.createdAt ? new Date(m.createdAt).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
             const sharedText = m.sharedWith
-                ? ` &middot; Shared with ${escapeHtml(m.sharedWith.name)}${m.sharedWith.type === "supervisor" ? " (" + escapeHtml(m.sharedWith.role) + ")" : ""}`
+                ? ` &middot; Shared with ${escapeHtml(m.sharedWith.name)}`
                 : "";
             return `
     <div class="material-row">
@@ -8618,9 +8618,9 @@
             }
             list.innerHTML = allDocumentsRaw.map((d) => {
                 const studentPrefix = d.studentName ? `${escapeHtml(d.studentName)}${d.studentCode ? " (" + escapeHtml(d.studentCode) + ")" : ""} &middot; ` : "";
-                const roleText = d.uploadedByRole ? ` &middot; ${escapeHtml(d.uploadedByRole)}` : "";
+                const roleText = d.uploadedByRole && !/^(Master Trainer|ToT)$/.test(d.uploadedByRole) ? ` &middot; ${escapeHtml(d.uploadedByRole)}` : "";
                 const sharedText = d.sharedWith
-                    ? ` &middot; Shared with ${escapeHtml(d.sharedWith.name)}${d.sharedWith.type === "supervisor" ? " &middot; " + escapeHtml(d.sharedWith.role) : ""}`
+                    ? ` &middot; Shared with ${escapeHtml(d.sharedWith.name)}`
                     : "";
                 const approvalText = d.approvalStatus === "pending"
                     ? ` &middot; <span style="color:var(--warning, #b5730f);font-weight:600;">Pending Approval</span>`
@@ -10642,7 +10642,7 @@ function openBookDetails(id) {
           ${b.country ? `<dt>Country</dt><dd>${escapeHtml(b.country)}</dd>` : ""}
           ${b.publicationYear ? `<dt>Publication year</dt><dd>${escapeHtml(String(b.publicationYear))}</dd>` : ""}
           ${b.doi ? `<dt>DOI</dt><dd>${escapeHtml(b.doi)}</dd>` : ""}
-          <dt>Added by</dt><dd>${escapeHtml(b.createdByName)} &middot; ${escapeHtml(b.createdByRole)}</dd>
+          <dt>Added by</dt><dd>${escapeHtml(b.createdByName)}${b.createdByRole && !/^(Master Trainer|ToT)$/.test(b.createdByRole) ? " &middot; " + escapeHtml(b.createdByRole) : ""}</dd>
           ${addedDate ? `<dt>Date added</dt><dd>${addedDate}</dd>` : ""}
           <dt>File</dt><dd>${escapeHtml(bookFileInfo(b))} &middot; ${escapeHtml(b.originalName || "")}</dd>
         </dl>
@@ -10671,7 +10671,7 @@ async function openBookReader(id) {
   if (!LibraryAccess.canOpen(b)) { openBookDetails(id); return; }
   document.getElementById("readerTitle").textContent = b.title;
   document.getElementById("readerMeta").textContent =
-    `${b.author ? b.author + " · " : ""}Added by: ${b.createdByName} · ${b.createdByRole}`;
+    `${b.author ? b.author + " · " : ""}Added by: ${b.createdByName}${b.createdByRole && !/^(Master Trainer|ToT)$/.test(b.createdByRole) ? " · " + b.createdByRole : ""}`;
   const fileUrl = `${UPLOADS}/materials/${b.filename}${TOKEN_Q}`;
   const ext = libraryFileExt(b.originalName).toLowerCase();
   const body = document.getElementById("readerBody");

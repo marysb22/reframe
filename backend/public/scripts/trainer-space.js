@@ -84,7 +84,7 @@
         <h4 dir="auto">${escapeHtml(item.title)} ${showSection ? `<span class="ts-badge">${escapeHtml(SECTION_LABELS[item.section] || item.section)}</span>` : ""}</h4>
         ${item.description ? `<p dir="auto">${escapeHtml(item.description)}</p>` : ""}
         <div class="ts-meta">
-          <span dir="auto"><i class="fa fa-user"></i> ${escapeHtml(item.uploadedBy.name || "")} (${escapeHtml(item.uploadedBy.role)})</span>
+          <span dir="auto"><i class="fa fa-user"></i> ${escapeHtml(item.uploadedBy.name || "")}</span>
           <span><i class="fa fa-calendar"></i> ${fmtDate(item.createdAt)}</span>
           <span dir="auto"><i class="fa fa-lock"></i> ${escapeHtml(sharedWithText(item))}</span>
           ${filesHtml(item)}
@@ -188,7 +188,7 @@
         trainers.forEach((t) => {
           const o = document.createElement("option");
           o.value = String(t.supervisorId);
-          o.textContent = `Only ${t.name} (${t.role})`;
+          o.textContent = `Only ${t.name}`;
           sel.appendChild(o);
         });
       });

@@ -67,11 +67,12 @@
     }
   }
 
-  // The person's NAME first, then their title/role -- "Bernard Filleul ·
-  // Master Trainer" -- so the list reads as people, not as titles.
+  // Only the person's NAME: "Master Trainer" / "ToT" are never shown next
+  // to it. Any other label (e.g. an external trainer's) still follows the name.
   function optionLabel(p) {
     const org = p.organization ? `, ${p.organization}` : "";
-    return `${p.name}  ·  ${p.role}${org}`;
+    const role = p.role && !/^(Master Trainer|ToT)$/.test(p.role) ? `  ·  ${p.role}` : "";
+    return `${p.name}${role}${org}`;
   }
 
   /**
