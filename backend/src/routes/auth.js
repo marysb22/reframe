@@ -14,9 +14,9 @@ const router = express.Router();
 // server.js's global error handler for the same principle on unexpected
 // failures).
 const RESET_ERROR_MESSAGES = {
-  invalid: "The verification code is incorrect or has expired.",
-  expired: "The verification code is incorrect or has expired.",
-  no_active_code: "The verification code is incorrect or has expired.",
+  invalid: "The verification code is incorrect or has expired. Only the code in the most recent email works.",
+  expired: "The verification code is incorrect or has expired. Only the code in the most recent email works.",
+  no_active_code: "The verification code is incorrect or has expired. Only the code in the most recent email works.",
   too_many_attempts: "Too many attempts. Please request a new verification code.",
 };
 
