@@ -50,6 +50,11 @@
 -- with SHOW CREATE TABLE from the local dev database AFTER applying
 -- 041_library_download_requests.sql to it. The library.approve_downloads
 -- admin_permissions rows are data, granted by the migration, not here.
+--
+-- UPDATED 2026-12-05 for migration 042: assignments and assignment_submissions
+-- (re-taken), assignment_batches and assignment_attachments (new), all with
+-- SHOW CREATE TABLE from the local dev database AFTER applying
+-- 042_assignments_recipients_attachments.sql to it.
 -- =============================================================================
 
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
@@ -142,7 +147,8 @@ CREATE TABLE `announcements` (
 CREATE TABLE `assignment_submissions` (
   `id` bigint NOT NULL AUTO_INCREMENT,
   `assignment_id` bigint NOT NULL,
-  `student_id` bigint NOT NULL,
+  `student_id` bigint DEFAULT NULL,
+  `submitted_by_supervisor_id` bigint DEFAULT NULL,
   `filename` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `original_name` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `notes` text COLLATE utf8mb4_unicode_ci,
@@ -156,20 +162,26 @@ CREATE TABLE `assignment_submissions` (
   KEY `fk_asub_graded_by` (`graded_by`),
   KEY `idx_assignment_submissions_assignment` (`assignment_id`),
   KEY `idx_assignment_submissions_student` (`student_id`),
+  KEY `idx_asub_sup_submitter` (`submitted_by_supervisor_id`),
   CONSTRAINT `fk_asub_assignment` FOREIGN KEY (`assignment_id`) REFERENCES `assignments` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_asub_graded_by` FOREIGN KEY (`graded_by`) REFERENCES `supervisors` (`id`),
   CONSTRAINT `fk_asub_student` FOREIGN KEY (`student_id`) REFERENCES `students` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_asub_sup_submitter` FOREIGN KEY (`submitted_by_supervisor_id`) REFERENCES `supervisors` (`id`) ON DELETE CASCADE,
   CONSTRAINT `assignment_submissions_chk_1` CHECK ((`status` in (_utf8mb4'submitted',_utf8mb4'graded',_utf8mb4'returned')))
-) ENGINE=InnoDB AUTO_INCREMENT=199 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Fills the "students can submit assignments" gap -- previously unmodeled, flagged in earlier dashboard builds.';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Fills the "students can submit assignments" gap -- previously unmodeled, flagged in earlier dashboard builds.';
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `assignments` (
   `id` bigint NOT NULL AUTO_INCREMENT,
-  `student_id` bigint NOT NULL,
+  `student_id` bigint DEFAULT NULL,
+  `recipient_supervisor_id` bigint DEFAULT NULL,
   `supervisor_id` bigint NOT NULL,
+  `batch_id` bigint DEFAULT NULL,
   `title` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `title_ar` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `description` text COLLATE utf8mb4_unicode_ci,
+  `description_ar` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
   `attachment_filename` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `content_url` varchar(2048) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `due_date` date DEFAULT NULL,
@@ -178,12 +190,17 @@ CREATE TABLE `assignments` (
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_assignments_batch_student` (`batch_id`,`student_id`),
+  UNIQUE KEY `uniq_assignments_batch_supervisor` (`batch_id`,`recipient_supervisor_id`),
   KEY `idx_assignments_student` (`student_id`,`due_date`),
   KEY `idx_assignments_supervisor` (`supervisor_id`),
+  KEY `idx_assignments_recipient_sup` (`recipient_supervisor_id`),
+  CONSTRAINT `fk_assignments_batch` FOREIGN KEY (`batch_id`) REFERENCES `assignment_batches` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_assignments_recipient_sup` FOREIGN KEY (`recipient_supervisor_id`) REFERENCES `supervisors` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_assignments_student` FOREIGN KEY (`student_id`) REFERENCES `students` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_assignments_supervisor` FOREIGN KEY (`supervisor_id`) REFERENCES `supervisors` (`id`) ON DELETE RESTRICT,
   CONSTRAINT `assignments_chk_1` CHECK ((`status` in (_utf8mb4'pending',_utf8mb4'submitted',_utf8mb4'completed',_utf8mb4'overdue')))
-) ENGINE=InnoDB AUTO_INCREMENT=1649 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -1484,3 +1501,70 @@ CREATE TABLE `library_download_requests` (
   CONSTRAINT `chk_ldr_decision` CHECK ((((`status` = _utf8mb4'pending') and (`decided_at` is null)) or ((`status` <> _utf8mb4'pending') and (`decided_at` is not null)))),
   CONSTRAINT `chk_ldr_status` CHECK ((`status` in (_utf8mb4'pending',_utf8mb4'approved',_utf8mb4'rejected',_utf8mb4'cancelled')))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Library download approval requests (migration 041). One row per request; decided rows are the audit trail and are never deleted by the app.';
+
+-- ---- Added by migration 042 (taken from the dev database after applying it) ----
+CREATE TABLE `assignment_batches` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `created_by` bigint NOT NULL,
+  `title` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `title_ar` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `description` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  `description_ar` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  `due_date` date DEFAULT NULL,
+  `recipient_kind` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_abatch_creator` (`created_by`,`created_at`),
+  CONSTRAINT `fk_abatch_creator` FOREIGN KEY (`created_by`) REFERENCES `supervisors` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `chk_abatch_kind` CHECK ((`recipient_kind` in (_utf8mb4'trainees',_utf8mb4'tots',_utf8mb4'master_trainer')))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='One assignment as created (migration 042); assignments keeps one row per recipient, linked by batch_id.';
+
+CREATE TABLE `assignment_attachments` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `batch_id` bigint NOT NULL,
+  `filename` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `original_name` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `size_bytes` bigint DEFAULT NULL,
+  `uploaded_by` bigint DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_aattach_filename` (`filename`),
+  KEY `idx_aattach_batch` (`batch_id`),
+  KEY `fk_aattach_uploader` (`uploaded_by`),
+  CONSTRAINT `fk_aattach_batch` FOREIGN KEY (`batch_id`) REFERENCES `assignment_batches` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_aattach_uploader` FOREIGN KEY (`uploaded_by`) REFERENCES `user_credentials` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Files attached to an assignment (migration 042); several per assignment.';
+
+-- ---- Added by migration 043 (taken from the dev database after applying it) ----
+CREATE TABLE `learning_material_files` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `material_id` bigint NOT NULL,
+  `filename` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `original_name` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `size_bytes` bigint DEFAULT NULL,
+  `file_hash` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `sort_order` int NOT NULL DEFAULT '0',
+  `uploaded_by` bigint DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_lmfile_filename` (`filename`),
+  KEY `idx_lmfile_material` (`material_id`,`sort_order`),
+  KEY `fk_lmfile_uploader` (`uploaded_by`),
+  CONSTRAINT `fk_lmfile_material` FOREIGN KEY (`material_id`) REFERENCES `learning_materials` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_lmfile_uploader` FOREIGN KEY (`uploaded_by`) REFERENCES `user_credentials` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Files of a Learning Material that has several (migration 043). learning_materials.filename keeps the first one for compatibility.';
+
+-- ---- Added by migration 044 (taken from the dev database after applying it) ----
+CREATE TABLE `master_trainer_group_accounts` (
+  `account_id` bigint NOT NULL,
+  `owner_id` bigint NOT NULL,
+  `created_by` bigint DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`account_id`),
+  KEY `idx_mtga_owner` (`owner_id`),
+  KEY `fk_mtga_created_by` (`created_by`),
+  CONSTRAINT `fk_mtga_account` FOREIGN KEY (`account_id`) REFERENCES `supervisors` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_mtga_created_by` FOREIGN KEY (`created_by`) REFERENCES `user_credentials` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_mtga_owner` FOREIGN KEY (`owner_id`) REFERENCES `supervisors` (`id`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Migration 044: a Master Trainer''s extra Group accounts, each linked to the one account they sign in with (owner_id).';

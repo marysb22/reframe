@@ -6,6 +6,7 @@ const { requireAuth, asyncRoute } = require("../middleware/auth");
 const { verifyPassword, hashPassword } = require("../utils/authUtils");
 const { requestReset, checkCode, completeReset } = require("../utils/passwordReset");
 const { checkLoginRateLimit, recordFailedLogin, clearLoginAttempts } = require("../utils/loginRateLimit");
+const { ownerOf, isLinkedAccount, accountsOf } = require("../utils/masterAccounts");
 
 const router = express.Router();
 
@@ -58,6 +59,13 @@ router.post("/login", async (req, res, next) => {
     if (user.status !== "active") {
       return res.status(403).json({ error: "This account has been suspended. Contact your administrator." });
     }
+    // A Master Trainer's extra Group account (migration 044) is never signed
+    // into directly -- only switched into from their main account. Its
+    // password is random and never shown; this is the second lock.
+    if (await isLinkedAccount(pool, user.id)) {
+      recordFailedLogin(req.ip, memberCode);
+      return res.status(401).json({ error: "Invalid ID or password" });
+    }
     clearLoginAttempts(req.ip, memberCode);
 
     await pool.query("UPDATE user_credentials SET last_login_at = NOW() WHERE id = ?", [user.id]);
@@ -98,7 +106,10 @@ router.post(
       return res.status(400).json({ error: "New password must be at least 8 characters" });
     }
 
-    const { rows } = await db.query("SELECT password_hash FROM user_credentials WHERE id = ?", [req.user.id]);
+    // From one of a Master Trainer's Group accounts (migration 044) this
+    // changes the password they actually sign in with: their main account's.
+    const accountId = await ownerOf(db, req.user.id);
+    const { rows } = await db.query("SELECT password_hash FROM user_credentials WHERE id = ?", [accountId]);
     const valid = await verifyPassword(currentPassword || "", rows[0].password_hash);
     if (!valid) {
       return res.status(401).json({ error: "Current password is incorrect" });
@@ -107,14 +118,95 @@ router.post(
     const newHash = await hashPassword(newPassword);
     await db.query(
       "UPDATE user_credentials SET password_hash = ?, must_change_password = FALSE, updated_at = NOW() WHERE id = ?",
-      [newHash, req.user.id]
+      [newHash, accountId]
     );
     await db.query(
       "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id) VALUES (?, 'password_changed', 'user_credentials', ?)",
-      [req.user.id, req.user.id]
+      [req.user.id, accountId]
     );
 
     res.json({ success: true });
+  })
+);
+
+// ---- One Master Trainer, several Groups (migration 044) ------------------
+
+/** The Groups the signed-in person leads as Master Trainer, one entry per
+ *  account, with that account's unread notifications. */
+async function myGroupAccounts(db, userId) {
+  const { rows: me } = await db.query("SELECT supervisor_type FROM supervisors WHERE id = ?", [userId]);
+  if (!me.length || me[0].supervisor_type !== "primary") return [];
+  const accounts = (await accountsOf(db, userId)).filter((a) => a.groupId != null && a.status === "active");
+  if (!accounts.length) return [];
+  const { rows: unread } = await db.query(
+    `SELECT recipient_id, COUNT(*) AS n FROM notifications
+      WHERE is_read = 0 AND recipient_id IN (${accounts.map(() => "?").join(",")})
+      GROUP BY recipient_id`,
+    accounts.map((a) => a.accountId)
+  );
+  const unreadBy = new Map(unread.map((r) => [Number(r.recipient_id), Number(r.n)]));
+  return accounts.map((a) => ({
+    accountId: a.accountId,
+    groupId: a.groupId,
+    groupName: a.groupName,
+    current: a.accountId === Number(userId),
+    unreadNotifications: unreadBy.get(a.accountId) || 0,
+  }));
+}
+
+// GET /api/auth/my-groups -- [] for anyone who isn't a Master Trainer.
+router.get(
+  "/my-groups",
+  requireAuth,
+  asyncRoute(async (req, res, db) => {
+    res.json({ groups: await myGroupAccounts(db, req.user.id) });
+  })
+);
+
+// POST /api/auth/switch-group { accountId } -- a new session token for
+// another of the SAME person's Master Trainer Group accounts. Only an
+// account of this person, active, and in a Group. Same lifetime as login.
+router.post(
+  "/switch-group",
+  requireAuth,
+  asyncRoute(async (req, res, db) => {
+    const accountId = Number((req.body || {}).accountId);
+    if (!Number.isInteger(accountId) || accountId <= 0) return res.status(400).json({ error: "Choose a Group" });
+    const groups = await myGroupAccounts(db, req.user.id);
+    const target = groups.find((g) => g.accountId === accountId);
+    if (!target) return res.status(403).json({ error: "You are not the Master Trainer of this Group" });
+
+    const ownerId = await ownerOf(db, req.user.id);
+    const { rows } = await db.query(
+      `SELECT uc.id, uc.role, uc.status, sup.supervisor_type, o.member_code AS owner_code, o.must_change_password AS owner_must_change
+         FROM user_credentials uc
+         JOIN supervisors sup ON sup.id = uc.id
+         JOIN user_credentials o ON o.id = ?
+        WHERE uc.id = ?`,
+      [ownerId, accountId]
+    );
+    const acc = rows[0];
+    if (!acc || acc.status !== "active" || acc.supervisor_type !== "primary") {
+      return res.status(403).json({ error: "This Group account is not available" });
+    }
+    await db.query(
+      "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, new_values) VALUES (?, 'switched_group', 'user_credentials', ?, ?)",
+      [req.user.id, accountId, JSON.stringify({ groupId: target.groupId })]
+    );
+    const token = jwt.sign({ id: acc.id, role: acc.role }, config.jwtSecret, { expiresIn: config.jwtExpiresIn });
+    res.json({
+      token,
+      user: {
+        id: acc.id,
+        // The member code they know and sign in with -- not the internal one
+        // of the Group account.
+        memberCode: acc.owner_code,
+        role: acc.role,
+        mustChangePassword: acc.owner_must_change,
+        supervisorType: acc.supervisor_type,
+      },
+      group: { id: target.groupId, name: target.groupName },
+    });
   })
 );
 

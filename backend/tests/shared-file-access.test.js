@@ -84,6 +84,15 @@ async function cleanup() {
   const ids = "SELECT id FROM user_credentials WHERE member_code LIKE 'ZZSFA%'";
   const { rows: af } = await pool.query(`SELECT DISTINCT attachment_filename AS f FROM assignments WHERE supervisor_id IN (${ids}) AND attachment_filename IS NOT NULL`);
   for (const r of af) fs.rmSync(path.join(cfg.uploadsDir, "assignments", r.f), { force: true });
+  // Migration 042 (when applied): batch attachments and batches.
+  try {
+    const { rows: bf } = await pool.query(`SELECT aa.filename AS f FROM assignment_attachments aa JOIN assignment_batches b ON b.id = aa.batch_id WHERE b.created_by IN (${ids})`);
+    for (const r of bf) fs.rmSync(path.join(cfg.uploadsDir, "assignments", r.f), { force: true });
+    await pool.query(`DELETE FROM assignments WHERE supervisor_id IN (${ids})`);
+    await pool.query(`DELETE FROM assignment_batches WHERE created_by IN (${ids})`);
+  } catch (err) {
+    if (err.code !== "ER_NO_SUCH_TABLE") throw err;
+  }
   await pool.query(`DELETE FROM notifications WHERE recipient_id IN (${ids})`);
   await pool.query(`DELETE FROM audit_logs WHERE actor_id IN (${ids})`);
   await pool.query(`DELETE FROM assignments WHERE supervisor_id IN (${ids})`);
@@ -151,7 +160,13 @@ async function main() {
     const res = await postAssignment(T.tot, "ZZSFA Reading task");
     assertEqual(res.status, 201, `create (${res.raw})`);
     assertEqual(res.body.createdIds.length, 3, "rows created");
-    const { rows } = await pool.query("SELECT DISTINCT attachment_filename AS f FROM assignments WHERE supervisor_id = ?", [fx.tot]);
+    // Older code keeps the file in assignments.attachment_filename; since
+    // migration 042 it is an assignment_attachments row of the batch.
+    const { rows } = await pool.query(
+      `SELECT DISTINCT attachment_filename AS f FROM assignments WHERE supervisor_id = ? AND attachment_filename IS NOT NULL
+       UNION SELECT aa.filename FROM assignment_attachments aa JOIN assignments a ON a.batch_id = aa.batch_id WHERE a.supervisor_id = ?`,
+      [fx.tot, fx.tot]
+    ).catch(() => pool.query("SELECT DISTINCT attachment_filename AS f FROM assignments WHERE supervisor_id = ? AND attachment_filename IS NOT NULL", [fx.tot]));
     assertEqual(rows.length, 1, "distinct attachment files");
     attachment = rows[0].f;
   });

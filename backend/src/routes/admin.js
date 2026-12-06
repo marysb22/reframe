@@ -5,6 +5,8 @@ const config = require("../config");
 const { requireAuth, requireAdmin, asyncRoute } = require("../middleware/auth");
 const { generateNextId } = require("../utils/idGenerator");
 const { hashPassword, generateTempPassword } = require("../utils/authUtils");
+const { ownerOf, isLinkedAccount, groupAccountFor, syncLinkedProfiles, syncLinkedStatus, supervisorEmailSql, memberCodeSql, sharedFileStillUsed } = require("../utils/masterAccounts");
+const { hoursByGroupForPerson, parseRange } = require("../utils/personHours");
 const {
   toArray,
   toPublicUser,
@@ -55,10 +57,10 @@ router.use(requireAuth, requireAdmin);
 // fixes that; sorting is done in JS instead (see parseJsonArray below).
 const USER_SELECT = `
   SELECT
-    uc.id, uc.member_code, uc.role, uc.status, uc.must_change_password,
+    uc.id, ${memberCodeSql("uc")} AS member_code, uc.role, uc.status, uc.must_change_password,
     uc.created_at, uc.updated_at,
     COALESCE(sup.full_name, st.full_name) AS full_name,
-    COALESCE(sup.email, st.email) AS email,
+    COALESCE(${supervisorEmailSql("sup")}, st.email) AS email,
     COALESCE(sup.phone, st.phone) AS phone,
     COALESCE(sup.photo, st.photo) AS photo,
     sup.specialization, sup.bio, sup.supervisor_type,
@@ -75,7 +77,19 @@ const USER_SELECT = `
          FROM supervisor_students ss JOIN supervisors sup2 ON sup2.id = ss.supervisor_id
          WHERE ss.student_id = uc.id),
       JSON_ARRAY()
-    ) AS supervisors
+    ) AS supervisors,
+    -- Migration 044: a Master Trainer leading several Groups. linked_owner_id
+    -- is set on one of their extra Group accounts; other_groups lists, on
+    -- their main account, the further Groups they lead.
+    (SELECT l.owner_id FROM master_trainer_group_accounts l WHERE l.account_id = uc.id) AS linked_owner_id,
+    COALESCE(
+      (SELECT JSON_ARRAYAGG(JSON_OBJECT('accountId', s2.id, 'groupId', g2.id, 'groupName', g2.name))
+         FROM master_trainer_group_accounts l2
+         JOIN supervisors s2 ON s2.id = l2.account_id
+         JOIN trainer_groups g2 ON g2.id = s2.group_id
+        WHERE l2.owner_id = uc.id),
+      JSON_ARRAY()
+    ) AS other_groups
   FROM user_credentials uc
   LEFT JOIN supervisors sup ON sup.id = uc.id
   LEFT JOIN students st ON st.id = uc.id
@@ -373,6 +387,10 @@ router.get(
     const { search = "", role, roles, status, supervisorType, groupId, page = 1, pageSize = 25 } = req.query;
 
     const clauses = ["uc.role != 'admin'"]; // this list is Trainees + Supervisors only
+    // One row per PERSON: a Master Trainer's extra Group accounts
+    // (migration 044) are listed on their main account (otherGroups), not
+    // as separate people.
+    clauses.push("uc.id NOT IN (SELECT account_id FROM master_trainer_group_accounts)");
     const params = [];
 
     if (search) {
@@ -401,8 +419,11 @@ router.get(
       clauses.push(`uc.status = ?`);
     }
     if (groupId && Number.isInteger(Number(groupId))) {
-      params.push(Number(groupId));
-      clauses.push(`COALESCE(sup.group_id, st.group_id) = ?`);
+      params.push(Number(groupId), Number(groupId));
+      clauses.push(
+        `(COALESCE(sup.group_id, st.group_id) = ?
+          OR uc.id IN (SELECT l.owner_id FROM master_trainer_group_accounts l JOIN supervisors gs ON gs.id = l.account_id WHERE gs.group_id = ?))`
+      );
     }
 
     const where = `WHERE ${clauses.join(" AND ")}`;
@@ -485,8 +506,13 @@ router.put(
     if (trainingStartDate && !/^\d{4}-\d{2}-\d{2}$/.test(trainingStartDate)) {
       return res.status(400).json({ error: "Training start date must be a valid date (YYYY-MM-DD)" });
     }
+    // Status and profile belong to the PERSON: for a Master Trainer with
+    // extra Group accounts (migration 044) they are set on the main account
+    // and mirrored to every Group account.
+    const personId = existing.role === "supervisor" ? await ownerOf(db, id) : id;
     if (status !== undefined) {
-      await db.query("UPDATE user_credentials SET status = ?, updated_at = NOW() WHERE id = ?", [status, id]);
+      await db.query("UPDATE user_credentials SET status = ?, updated_at = NOW() WHERE id = ?", [status, personId]);
+      if (existing.role === "supervisor") await syncLinkedStatus(db, personId, status);
     }
 
     // A Trainee's Group can be edited here (Master Trainers/Trainers keep
@@ -564,11 +590,12 @@ router.put(
       profileUpdates.push(`training_start_date = ?`);
     }
     if (profileUpdates.length) {
-      profileParams.push(id);
+      profileParams.push(personId);
       await db.query(
         `UPDATE ${profileTable} SET ${profileUpdates.join(", ")}, updated_at = NOW() WHERE id = ?`,
         profileParams
       );
+      if (profileTable === "supervisors") await syncLinkedProfiles(db, personId);
     }
 
     if (existing.role === "trainee" && groupActuallyChanged) {
@@ -614,11 +641,15 @@ router.patch(
       return res.status(400).json({ error: "Status must be 'active' or 'suspended'" });
     }
 
+    // A Master Trainer's status is the person's: set on their main account
+    // and every extra Group account alike (migration 044).
+    const personId = await ownerOf(db, id);
     const { affectedRows } = await db.query(
       "UPDATE user_credentials SET status = ?, updated_at = NOW() WHERE id = ?",
-      [status, id]
+      [status, personId]
     );
     if (!affectedRows) return res.status(404).json({ error: "Account not found" });
+    await syncLinkedStatus(db, personId, status);
 
     await db.query(
       "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id) VALUES (?, ?, 'user_credentials', ?)",
@@ -725,7 +756,10 @@ router.post(
     const id = parseIdParam(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid account id" });
 
-    const { rows } = await db.query("SELECT member_code FROM user_credentials WHERE id = ?", [id]);
+    // For a Master Trainer's extra Group account (migration 044): the
+    // account they actually sign in with -- their main one.
+    const signInId = await ownerOf(db, id);
+    const { rows } = await db.query("SELECT member_code FROM user_credentials WHERE id = ?", [signInId]);
     if (!rows.length) return res.status(404).json({ error: "Account not found" });
 
     const tempPassword = generateTempPassword();
@@ -733,7 +767,7 @@ router.post(
 
     await db.query(
       "UPDATE user_credentials SET password_hash = ?, must_change_password = TRUE, updated_at = NOW() WHERE id = ?",
-      [passwordHash, id]
+      [passwordHash, signInId]
     );
     await db.query(
       "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id) VALUES (?, 'password_reset_by_admin', 'user_credentials', ?)",
@@ -763,6 +797,29 @@ router.delete(
     const { rows } = await db.query("SELECT id, role FROM user_credentials WHERE id = ?", [id]);
     if (!rows.length) return res.status(404).json({ error: "Account not found" });
     const targetRole = rows[0].role;
+
+    // Migration 044 -- a Master Trainer leading several Groups. Their main
+    // account can't be deleted while they still lead another Group through
+    // an extra Group account; Group accounts left without a Group are
+    // deleted together with the person (below, same history rules).
+    let leftoverGroupAccounts = [];
+    if (targetRole === "supervisor") {
+      const { rows: linkedRows } = await db.query(
+        `SELECT l.account_id, s.group_id, g.name AS group_name
+           FROM master_trainer_group_accounts l
+           JOIN supervisors s ON s.id = l.account_id
+           LEFT JOIN trainer_groups g ON g.id = s.group_id
+          WHERE l.owner_id = ?`,
+        [id]
+      );
+      const stillLeading = linkedRows.filter((r) => r.group_id != null);
+      if (stillLeading.length) {
+        return res.status(409).json({
+          error: `This Master Trainer also leads ${stillLeading.map((r) => r.group_name).join(", ")}. Unassign them from ${stillLeading.length === 1 ? "that Group" : "those Groups"} first, or suspend the account instead.`,
+        });
+      }
+      leftoverGroupAccounts = linkedRows.map((r) => r.account_id);
+    }
 
     // Captured now, before any deletion -- cv_file/photo are plain
     // filenames on disk with no DB-level cascade of their own (unlike
@@ -866,6 +923,11 @@ router.delete(
     }
 
     try {
+      for (const accountId of leftoverGroupAccounts) {
+        await db.query("DELETE FROM messages WHERE sender_id = ?", [accountId]);
+        await db.query("DELETE FROM chat_room_messages WHERE sender_id = ?", [accountId]);
+        await db.query("DELETE FROM user_credentials WHERE id = ?", [accountId]);
+      }
       await db.query("DELETE FROM user_credentials WHERE id = ?", [id]);
     } catch (err) {
       if (err.code === "ER_ROW_IS_REFERENCED_2" || err.errno === 1451) {
@@ -890,6 +952,10 @@ router.delete(
     // deletion into an error response) -- same pattern already used by
     // every other delete route that also removes an on-disk file (e.g.
     // library.js's DELETE /books/:id).
+    // A Master Trainer's Group accounts share one photo/CV file with their
+    // main account (migration 044) -- never remove a file still shown there.
+    if (filesToRemove.cv_file && (await sharedFileStillUsed(db, filesToRemove.cv_file, id))) filesToRemove.cv_file = null;
+    if (filesToRemove.photo && (await sharedFileStillUsed(db, filesToRemove.photo, id))) filesToRemove.photo = null;
     if (filesToRemove.cv_file) {
       fs.unlink(path.join(config.uploadsDir, "cv", filesToRemove.cv_file), (err) => {
         if (err && err.code !== "ENOENT") console.error("Failed to delete deleted account's CV file:", err);
@@ -1783,74 +1849,87 @@ router.post(
 // Assigns, reassigns, or unassigns (groupId: null) an EXISTING trainer.
 // This is the one code path for both the standalone Trainers list's
 // "Reassign" action and Groups -> open group -> "Add Trainer" -> "assign an
-// existing unassigned trainer".
+// existing unassigned trainer". The rules live in setTrainerGroup, shared
+// with POST /groups/:id/master-trainer (migration 044).
+
+/** Places trainer `id` in `newGroupId` (null = unassign) with every rule
+ *  of a Group's team. Returns null on success, or { status, error }. */
+async function setTrainerGroup(db, id, newGroupId, adminUserId) {
+  const { rows: trainerRows } = await db.query(
+    "SELECT id, supervisor_type, group_id FROM supervisors WHERE id = ?",
+    [id]
+  );
+  if (!trainerRows.length) return { status: 404, error: "Trainer not found" };
+  const trainer = trainerRows[0];
+
+  const oldTraineeIds = await getTraineeIdsInGroup(db, trainer.group_id);
+
+  if (newGroupId === null) {
+    // Unassigning a Master Trainer who still has active Trainers (ToT)
+    // reporting to them would orphan that reporting line -- block it.
+    if (trainer.supervisor_type === "primary") {
+      const { rows: dependents } = await db.query(
+        "SELECT id FROM supervisors WHERE primary_supervisor_id = ?",
+        [id]
+      );
+      if (dependents.length) {
+        return {
+          status: 409,
+          error: "This Master Trainer still has Trainers (ToT) reporting to them. Reassign or remove those Trainers first.",
+        };
+      }
+    }
+    await db.query("UPDATE supervisors SET group_id = NULL, updated_at = NOW() WHERE id = ?", [id]);
+    await unlinkTraineesFromTrainer(db, id, oldTraineeIds);
+    return null;
+  }
+
+  const { rows: groupRows } = await db.query("SELECT id FROM trainer_groups WHERE id = ?", [newGroupId]);
+  if (!groupRows.length) return { status: 404, error: "Group not found" };
+
+  const existingMaster = await getActiveMasterTrainer(db, newGroupId);
+  let primarySupervisorId;
+  if (trainer.supervisor_type === "primary") {
+    if (existingMaster && existingMaster.id !== id) {
+      return {
+        status: 409,
+        error: `This group already has a Master Trainer (${existingMaster.full_name}). Reassign or unassign them first.`,
+      };
+    }
+    primarySupervisorId = null;
+  } else {
+    if (!existingMaster) {
+      return { status: 409, error: "This group doesn't have a Master Trainer yet -- assign one before adding a Trainer (ToT)." };
+    }
+    primarySupervisorId = existingMaster.id;
+  }
+
+  await db.query(
+    "UPDATE supervisors SET group_id = ?, primary_supervisor_id = ?, updated_at = NOW() WHERE id = ?",
+    [newGroupId, primarySupervisorId, id]
+  );
+
+  if (trainer.group_id !== newGroupId) {
+    await unlinkTraineesFromTrainer(db, id, oldTraineeIds);
+  }
+  const newTraineeIds = await getTraineeIdsInGroup(db, newGroupId);
+  await linkTraineesToTrainer(db, id, newTraineeIds, adminUserId);
+  return null;
+}
+
 router.patch(
   "/trainers/:id/group",
   asyncRoute(async (req, res, db) => {
     const id = parseIdParam(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid trainer id" });
 
-    const { rows: trainerRows } = await db.query(
-      "SELECT id, supervisor_type, group_id FROM supervisors WHERE id = ?",
-      [id]
-    );
-    if (!trainerRows.length) return res.status(404).json({ error: "Trainer not found" });
-    const trainer = trainerRows[0];
-
     const body = req.body || {};
     const hasGroupId = Object.prototype.hasOwnProperty.call(body, "groupId");
     const newGroupId = hasGroupId && body.groupId !== null ? Number(body.groupId) : null;
     if (!hasGroupId) return res.status(400).json({ error: "groupId is required (use null to unassign)" });
 
-    const oldTraineeIds = await getTraineeIdsInGroup(db, trainer.group_id);
-
-    if (newGroupId === null) {
-      // Unassigning a Master Trainer who still has active Trainers (ToT)
-      // reporting to them would orphan that reporting line -- block it.
-      if (trainer.supervisor_type === "primary") {
-        const { rows: dependents } = await db.query(
-          "SELECT id FROM supervisors WHERE primary_supervisor_id = ?",
-          [id]
-        );
-        if (dependents.length) {
-          return res.status(409).json({
-            error: "This Master Trainer still has Trainers (ToT) reporting to them. Reassign or remove those Trainers first.",
-          });
-        }
-      }
-      await db.query("UPDATE supervisors SET group_id = NULL, updated_at = NOW() WHERE id = ?", [id]);
-      await unlinkTraineesFromTrainer(db, id, oldTraineeIds);
-    } else {
-      const { rows: groupRows } = await db.query("SELECT id FROM trainer_groups WHERE id = ?", [newGroupId]);
-      if (!groupRows.length) return res.status(404).json({ error: "Group not found" });
-
-      const existingMaster = await getActiveMasterTrainer(db, newGroupId);
-      let primarySupervisorId;
-      if (trainer.supervisor_type === "primary") {
-        if (existingMaster && existingMaster.id !== id) {
-          return res.status(409).json({
-            error: `This group already has a Master Trainer (${existingMaster.full_name}). Reassign or unassign them first.`,
-          });
-        }
-        primarySupervisorId = null;
-      } else {
-        if (!existingMaster) {
-          return res.status(409).json({ error: "This group doesn't have a Master Trainer yet -- assign one before adding a Trainer (ToT)." });
-        }
-        primarySupervisorId = existingMaster.id;
-      }
-
-      await db.query(
-        "UPDATE supervisors SET group_id = ?, primary_supervisor_id = ?, updated_at = NOW() WHERE id = ?",
-        [newGroupId, primarySupervisorId, id]
-      );
-
-      if (trainer.group_id !== newGroupId) {
-        await unlinkTraineesFromTrainer(db, id, oldTraineeIds);
-      }
-      const newTraineeIds = await getTraineeIdsInGroup(db, newGroupId);
-      await linkTraineesToTrainer(db, id, newTraineeIds, req.user.id);
-    }
+    const failure = await setTrainerGroup(db, id, newGroupId, req.user.id);
+    if (failure) return res.status(failure.status).json({ error: failure.error });
 
     await db.query(
       "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id) VALUES (?, 'account_updated', 'user_credentials', ?)",
@@ -1859,6 +1938,84 @@ router.patch(
 
     const { rows } = await db.query(`${USER_SELECT} WHERE uc.id = ?`, [id]);
     res.json(toProfileResponse(rows[0]));
+  })
+);
+
+// GET /api/admin/trainers/:id/hours-by-group?from=YYYY-MM-DD&to=YYYY-MM-DD
+// A trainer's own delivered hours, one line per Group (each Group's hours
+// computed separately, never mixed), plus the totals and a reconciliation
+// flag -- see utils/personHours.js. :id may be any of a Master Trainer's
+// accounts; the statement always covers the whole person.
+router.get(
+  "/trainers/:id/hours-by-group",
+  asyncRoute(async (req, res, db) => {
+    const id = parseIdParam(req.params.id);
+    if (!id) return res.status(400).json({ error: "Invalid trainer id" });
+    const range = parseRange(req.query.from, req.query.to);
+    if (range.error) return res.status(400).json({ error: range.error });
+    const statement = await hoursByGroupForPerson(db, id, range);
+    if (!statement) return res.status(404).json({ error: "Trainer not found" });
+    res.json(statement);
+  })
+);
+
+// POST /api/admin/groups/:id/master-trainer  { masterTrainerId }
+// Migration 044 -- makes an EXISTING Master Trainer the Master Trainer of
+// this Group too, WITHOUT taking them out of the Group(s) they already
+// lead. A Master Trainer with no Group yet is simply placed in it (exactly
+// like PATCH /trainers/:id/group). One who already leads a Group gets a
+// linked Group account for this one -- same name, photo and profile, one
+// sign-in, switched between from their console's Group menu.
+router.post(
+  "/groups/:id/master-trainer",
+  asyncRoute(async (req, res, db) => {
+    const groupId = parseIdParam(req.params.id);
+    if (!groupId) return res.status(400).json({ error: "Invalid group id" });
+    const requestedId = Number((req.body || {}).masterTrainerId);
+    if (!Number.isInteger(requestedId) || requestedId <= 0) return res.status(400).json({ error: "Choose a Master Trainer" });
+
+    const { rows: groupRows } = await db.query("SELECT id, name FROM trainer_groups WHERE id = ?", [groupId]);
+    if (!groupRows.length) return res.status(404).json({ error: "Group not found" });
+
+    // Always work from the person's main account, whichever of theirs was sent.
+    const ownerId = await ownerOf(db, requestedId);
+    const { rows: mtRows } = await db.query(
+      `SELECT s.id, s.full_name, s.supervisor_type, s.group_id, uc.status
+         FROM supervisors s JOIN user_credentials uc ON uc.id = s.id WHERE s.id = ?`,
+      [ownerId]
+    );
+    const mt = mtRows[0];
+    if (!mt || mt.supervisor_type !== "primary") return res.status(400).json({ error: "That account is not a Master Trainer" });
+    if (mt.status !== "active") return res.status(409).json({ error: `${mt.full_name}'s account is suspended. Activate it first.` });
+
+    // Already this Group's Master Trainer, through any of their accounts?
+    const { rows: already } = await db.query(
+      `SELECT 1 FROM supervisors s
+        WHERE s.group_id = ? AND (s.id = ? OR s.id IN (SELECT account_id FROM master_trainer_group_accounts WHERE owner_id = ?))`,
+      [groupId, ownerId, ownerId]
+    );
+    if (already.length) return res.status(409).json({ error: `${mt.full_name} is already the Master Trainer of ${groupRows[0].name}.` });
+
+    const existingMaster = await getActiveMasterTrainer(db, groupId);
+    if (existingMaster) {
+      return res.status(409).json({
+        error: `This group already has a Master Trainer (${existingMaster.full_name}). Reassign or unassign them first.`,
+      });
+    }
+
+    let accountId = ownerId;
+    let created = false;
+    if (mt.group_id != null) {
+      ({ accountId, created } = await groupAccountFor(db, { ownerId, groupId, adminId: req.user.id }));
+    }
+    const failure = await setTrainerGroup(db, accountId, groupId, req.user.id);
+    if (failure) return res.status(failure.status).json({ error: failure.error });
+
+    await db.query(
+      "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, new_values) VALUES (?, 'master_trainer_group_added', 'user_credentials', ?, ?)",
+      [req.user.id, ownerId, JSON.stringify({ groupId, accountId, newGroupAccount: created })]
+    );
+    res.status(201).json({ masterTrainerId: ownerId, accountId, groupId, newGroupAccount: created });
   })
 );
 

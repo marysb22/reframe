@@ -3,7 +3,10 @@ const fs = require("fs");
 const path = require("path");
 const config = require("../config");
 const { requireAuth, requireMasterTrainer, asyncRoute } = require("../middleware/auth");
+const { supervisorEmailSql, memberCodeSql } = require("../utils/masterAccounts");
+const { hoursByGroupForPerson, parseRange } = require("../utils/personHours");
 const { toRecord, toDocument, toMaterial, toMessage, computeTrainingProgress, computeHoursByType } = require("../utils/serializers");
+const { attachMaterialFiles } = require("../utils/materialFiles");
 const { broadcastMessage } = require("../realtime/chatSocket");
 const { resolveWeekRange, getCurrentWeekRange, listRecentWeeks, shiftDate } = require("../utils/weekPeriod");
 const { buildTotHoursBreakdownQuery, TRAINEE_ACTIVITY_ENTITY_TYPES } = require("../utils/recordsQuery");
@@ -405,8 +408,8 @@ router.get(
         const { groupId } = req.masterTrainer;
 
         const { rows: selfRows } = await db.query(
-            `SELECT uc.id, uc.member_code, uc.status, uc.must_change_password,
-              sup.full_name, sup.email, sup.phone, sup.photo, sup.bio, sup.specialization,
+            `SELECT uc.id, ${memberCodeSql("uc")} AS member_code, uc.status, uc.must_change_password,
+              sup.full_name, ${supervisorEmailSql("sup")} AS email, sup.phone, sup.photo, sup.bio, sup.specialization,
               sup.group_id, g.name AS group_name
        FROM user_credentials uc
        JOIN supervisors sup ON sup.id = uc.id
@@ -475,11 +478,11 @@ router.get(
         (SELECT COUNT(*) FROM sessions s JOIN supervisors sup ON sup.id = s.supervisor_id
            WHERE sup.group_id = ? AND s.status = 'cancelled') AS sessions_cancelled,
         (SELECT COUNT(*) FROM assignments a JOIN supervisors sup ON sup.id = a.supervisor_id
-           WHERE sup.group_id = ?) AS assignments_total,
+           WHERE a.student_id IS NOT NULL AND sup.group_id = ?) AS assignments_total,
         (SELECT COUNT(*) FROM assignments a JOIN supervisors sup ON sup.id = a.supervisor_id
-           WHERE sup.group_id = ? AND a.status = 'completed') AS assignments_completed,
+           WHERE a.student_id IS NOT NULL AND sup.group_id = ? AND a.status = 'completed') AS assignments_completed,
         (SELECT COUNT(*) FROM assignments a JOIN supervisors sup ON sup.id = a.supervisor_id
-           WHERE sup.group_id = ? AND a.due_date < CURRENT_DATE AND a.status NOT IN ('completed', 'submitted')) AS assignments_overdue,
+           WHERE a.student_id IS NOT NULL AND sup.group_id = ? AND a.due_date < CURRENT_DATE AND a.status NOT IN ('completed', 'submitted')) AS assignments_overdue,
         (SELECT COUNT(*) FROM learning_materials lm JOIN supervisors sup ON sup.id = lm.supervisor_id
            WHERE sup.group_id = ? AND lm.material_type != 'book' AND lm.created_at >= DATE_SUB(CURRENT_DATE, INTERVAL 7 DAY)) AS materials_week,
         (SELECT COUNT(*) FROM attendance att JOIN supervisors sup ON sup.id = att.supervisor_id
@@ -756,11 +759,11 @@ router.get(
                  JOIN tot_training_attendance ta ON ta.session_id = ts.id AND ta.status IN ('present', 'partial')
                  WHERE ts.tot_id = sup.id AND ts.status != 'cancelled') AS sessions_attended,
               (SELECT MAX(al.created_at) FROM audit_logs al WHERE al.actor_id = sup.id) AS last_activity_at,
-              (SELECT COUNT(*) FROM assignments a WHERE a.supervisor_id = sup.id) AS assignments_total,
-              (SELECT COUNT(*) FROM assignments a WHERE a.supervisor_id = sup.id AND a.status = 'completed') AS assignments_completed,
+              (SELECT COUNT(*) FROM assignments a WHERE a.student_id IS NOT NULL AND a.supervisor_id = sup.id) AS assignments_total,
+              (SELECT COUNT(*) FROM assignments a WHERE a.student_id IS NOT NULL AND a.supervisor_id = sup.id AND a.status = 'completed') AS assignments_completed,
               (SELECT CASE WHEN COUNT(*) = 0 THEN NULL
                       ELSE ROUND(100 * SUM(CASE WHEN a2.status = 'completed' THEN 1 ELSE 0 END) / COUNT(*), 1) END
-                 FROM assignments a2 WHERE a2.supervisor_id = sup.id) AS completion_pct,
+                 FROM assignments a2 WHERE a2.student_id IS NOT NULL AND a2.supervisor_id = sup.id) AS completion_pct,
               (SELECT CASE WHEN COUNT(*) = 0 THEN NULL
                       ELSE ROUND(100 * SUM(CASE WHEN att.status IN ('present', 'partial') THEN 1 ELSE 0 END) / COUNT(*), 1) END
                  FROM attendance att WHERE att.supervisor_id = sup.id) AS attendance_rate
@@ -870,8 +873,8 @@ router.get(
          (SELECT COALESCE(SUM(hours), 0) FROM trainee_hour_adjustments WHERE hour_type = 'training' AND added_by = ?)) AS training_hours,
         ((SELECT COALESCE(SUM(hours), 0) FROM supervision_hours WHERE supervisor_id = ?) +
          (SELECT COALESCE(SUM(hours), 0) FROM trainee_hour_adjustments WHERE hour_type = 'supervision' AND added_by = ?)) AS supervision_hours,
-        (SELECT COUNT(*) FROM assignments WHERE supervisor_id = ?) AS assignments_total,
-        (SELECT COUNT(*) FROM assignments WHERE supervisor_id = ? AND status = 'completed') AS assignments_completed,
+        (SELECT COUNT(*) FROM assignments WHERE student_id IS NOT NULL AND supervisor_id = ?) AS assignments_total,
+        (SELECT COUNT(*) FROM assignments WHERE student_id IS NOT NULL AND supervisor_id = ? AND status = 'completed') AS assignments_completed,
         (SELECT COUNT(*) FROM evaluations WHERE supervisor_id = ?) AS evaluation_count,
         (SELECT COUNT(*) FROM meetings WHERE supervisor_id = ?) AS meeting_count,
         (SELECT COUNT(*) FROM learning_materials WHERE supervisor_id = ? AND material_type != 'book') AS material_count`,
@@ -2594,9 +2597,9 @@ router.get(
         (SELECT COUNT(*) FROM sessions s JOIN supervisors sup ON sup.id = s.supervisor_id
            WHERE sup.group_id = ? AND s.session_date BETWEEN ? AND ? AND s.status = 'cancelled') AS sessions_cancelled,
         (SELECT COUNT(*) FROM assignments a JOIN supervisors sup ON sup.id = a.supervisor_id
-           WHERE sup.group_id = ? AND a.due_date BETWEEN ? AND ?) AS assignments_total,
+           WHERE a.student_id IS NOT NULL AND sup.group_id = ? AND a.due_date BETWEEN ? AND ?) AS assignments_total,
         (SELECT COUNT(*) FROM assignments a JOIN supervisors sup ON sup.id = a.supervisor_id
-           WHERE sup.group_id = ? AND a.due_date BETWEEN ? AND ? AND a.status = 'completed') AS assignments_completed,
+           WHERE a.student_id IS NOT NULL AND sup.group_id = ? AND a.due_date BETWEEN ? AND ? AND a.status = 'completed') AS assignments_completed,
         (SELECT COUNT(*) FROM attendance att JOIN supervisors sup ON sup.id = att.supervisor_id
            WHERE sup.group_id = ? AND att.attendance_date BETWEEN ? AND ? AND att.status IN ('present', 'partial')) AS attendance_present,
         (SELECT COUNT(*) FROM attendance att JOIN supervisors sup ON sup.id = att.supervisor_id
@@ -2621,8 +2624,8 @@ router.get(
         const { rows: totRows } = await db.query(
             `SELECT sup.id, sup.full_name,
               (SELECT COUNT(*) FROM sessions s WHERE s.supervisor_id = sup.id AND s.session_date BETWEEN ? AND ? AND s.status = 'completed') AS sessions_completed,
-              (SELECT COUNT(*) FROM assignments a WHERE a.supervisor_id = sup.id AND a.due_date BETWEEN ? AND ?) AS assignments_total,
-              (SELECT COUNT(*) FROM assignments a WHERE a.supervisor_id = sup.id AND a.due_date BETWEEN ? AND ? AND a.status = 'completed') AS assignments_completed,
+              (SELECT COUNT(*) FROM assignments a WHERE a.student_id IS NOT NULL AND a.supervisor_id = sup.id AND a.due_date BETWEEN ? AND ?) AS assignments_total,
+              (SELECT COUNT(*) FROM assignments a WHERE a.student_id IS NOT NULL AND a.supervisor_id = sup.id AND a.due_date BETWEEN ? AND ? AND a.status = 'completed') AS assignments_completed,
               (SELECT COUNT(CASE WHEN att.status IN ('present', 'partial') THEN 1 END) FROM attendance att WHERE att.supervisor_id = sup.id AND att.attendance_date BETWEEN ? AND ?) AS attendance_present,
               (SELECT COUNT(*) FROM attendance att WHERE att.supervisor_id = sup.id AND att.attendance_date BETWEEN ? AND ?) AS attendance_total
        FROM supervisors sup
@@ -2755,7 +2758,7 @@ router.get(
            FROM attendance att JOIN supervisors sup ON sup.id = att.supervisor_id
            WHERE sup.group_id = ? AND att.attendance_date BETWEEN ? AND ?) AS attendance_rate,
         (SELECT COUNT(*) FROM assignments a JOIN supervisors sup ON sup.id = a.supervisor_id
-           WHERE sup.group_id = ? AND a.due_date BETWEEN ? AND ? AND a.status = 'completed') AS assignments_completed,
+           WHERE a.student_id IS NOT NULL AND sup.group_id = ? AND a.due_date BETWEEN ? AND ? AND a.status = 'completed') AS assignments_completed,
         (SELECT COUNT(*) FROM learning_materials lm JOIN supervisors sup ON sup.id = lm.supervisor_id
            WHERE sup.group_id = ? AND lm.material_type != 'book' AND lm.created_at BETWEEN ? AND ?) AS materials_added,
         (SELECT COUNT(*) FROM trainee_milestone_progress tmp JOIN students st ON st.id = tmp.student_id
@@ -2972,6 +2975,19 @@ router.get(
     })
 );
 
+// GET /api/master-trainer/my-hours-by-group?from=&to= -- the signed-in
+// Master Trainer's own delivered hours, one line per Group they delivered
+// to (each computed separately, never mixed) -- the same statement Admin
+// sees. Their own hours only: no other trainer's numbers are exposed.
+router.get(
+    "/my-hours-by-group",
+    asyncRoute(async(req, res, db) => {
+        const range = parseRange(req.query.from, req.query.to);
+        if (range.error) return res.status(400).json({ error: range.error });
+        res.json(await hoursByGroupForPerson(db, req.user.id, range));
+    })
+);
+
 // GET /api/master-trainer/materials — every material shared by any ToT in the group
 router.get(
     "/materials",
@@ -2995,7 +3011,7 @@ router.get(
        ORDER BY lm.created_at DESC
        LIMIT 100`, [groupId]
         );
-        res.json({ materials: rows.map(toMaterial) });
+        res.json({ materials: await attachMaterialFiles(db, rows.map(toMaterial)) });
     })
 );
 
@@ -3296,7 +3312,7 @@ async function recentRecordsForSupervisor(db, supervisorId, limit) {
        FROM attendance WHERE supervisor_id = ?
      UNION ALL
      SELECT id, 'assignment', student_id, supervisor_id, title, due_date, NULL, NULL, description
-       FROM assignments WHERE supervisor_id = ?
+       FROM assignments WHERE student_id IS NOT NULL AND supervisor_id = ?
      UNION ALL
      SELECT id, 'evaluation', student_id, supervisor_id, title, evaluation_date, NULL, NULL, content
        FROM evaluations WHERE supervisor_id = ?

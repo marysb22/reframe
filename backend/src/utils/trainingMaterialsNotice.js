@@ -70,9 +70,20 @@ function noticeRequiredForRole(role) {
 }
 
 async function hasAcceptedCurrentVersion(db, userId) {
+  // One person, one acceptance: a Master Trainer who leads several Groups
+  // (migration 044) has one account per Group -- accepting in any of them
+  // counts for all of them.
   const { rows } = await db.query(
-    "SELECT 1 FROM training_materials_notice_acceptances WHERE user_id = ? AND notice_version = ?",
-    [userId, CURRENT_VERSION]
+    `SELECT 1 FROM training_materials_notice_acceptances
+      WHERE notice_version = ?
+        AND user_id IN (
+          SELECT ? UNION
+          SELECT owner_id FROM master_trainer_group_accounts WHERE account_id = ? UNION
+          SELECT account_id FROM master_trainer_group_accounts
+           WHERE owner_id = COALESCE((SELECT owner_id FROM master_trainer_group_accounts WHERE account_id = ?), ?)
+        )
+      LIMIT 1`,
+    [CURRENT_VERSION, userId, userId, userId, userId]
   );
   return rows.length > 0;
 }

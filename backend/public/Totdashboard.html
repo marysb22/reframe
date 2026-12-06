@@ -4944,6 +4944,7 @@
             <!-- ASSIGNMENTS                                                    -->
             <!-- ============================================================= -->
             <section class="dash-section" id="section-assignments" data-title="Assignments" data-eyebrow="Training">
+                <section class="system-card" id="av2ReceivedRoot"></section>
                 <section class="kpi-grid" id="asgSummaryGrid">
                     <div class="kpi-card"><label>Total</label>
                         <h2 id="asgKpiTotal">&mdash;</h2>
@@ -4966,9 +4967,9 @@
                         <div class="card-title-left"><i class="fa fa-list-check"></i>
                             <h2>Assignments</h2>
                         </div>
-                        <button class="btn" onclick="openAssignmentModal()"><i class="fa fa-plus"></i><span>New assignment</span></button>
+                        <button class="btn" onclick="AssignmentsV2.openCreate({ onDone: loadAssignments })"><i class="fa fa-plus"></i><span>New assignment</span></button>
                     </div>
-                    <p class="card-subtitle">Across your whole caseload. Create once for one or more trainees, review submissions, and grade -- all from here.</p>
+                    <p class="card-subtitle">Everything you sent: to your trainees (all or chosen ones) or to your Master Trainer. Review submissions and grade from here.</p>
                     <div class="toolbar">
                         <input type="text" id="assignmentSearch" placeholder="Search by title or trainee...">
                         <select id="assignmentStatusFilter">
@@ -5436,7 +5437,7 @@
 <option value="reading">Reading</option>
 <option value="link">External link</option>
 </select>
-                <div id="matFileWrap"><label>File</label><input type="file" id="matFile" accept=".pdf,.doc,.docx,.ppt,.pptx,image/*,video/*,audio/*"></div>
+                <div id="matFileWrap"><label for="matFile">Files</label><input type="file" id="matFile" multiple accept=".pdf,.doc,.docx,.ppt,.pptx,image/*,video/*,audio/*"></div>
                 <div id="matUrlWrap" style="display:none;"><label>URL</label><input type="url" id="matUrl" placeholder="https://..."></div>
                 <div class="modal-actions">
                     <button type="button" class="btn btn-secondary" onclick="closeModal('materialModal')">Cancel</button>
@@ -5695,9 +5696,11 @@
     </div>
 
     <script src="scripts/api-config.js?v=20261104"></script>
+    <script src="scripts/material-files.js?v=20261206"></script>
+    <script src="scripts/assignments-v2.js?v=20261206"></script>
     <script src="scripts/library-access.js?v=20261108"></script>
     <script src="scripts/guest-providers.js?v=20261205"></script>
-    <script src="scripts/trainer-space.js?v=20261104"></script>
+    <script src="scripts/trainer-space.js?v=20261205"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.1/socket.io.min.js"></script>
     <script>
         const API = window.API_BASE + "/api";
@@ -6644,6 +6647,13 @@
             loadNotifUnreadCount();
             closeNotifDropdown();
             if (LibraryAccess.handleNotification(relatedEntityType, relatedEntityId)) return;
+            if (relatedEntityType === "received_assignment" && relatedEntityId) {
+                showSection("assignments");
+                await loadAssignments();
+                await AssignmentsV2.reloadReceived();
+                AssignmentsV2.openReceivedById(relatedEntityId);
+                return;
+            }
             if (relatedEntityType === "assignment" && relatedEntityId) {
                 showSection("assignments");
                 await loadAssignments();
@@ -7610,11 +7620,11 @@ function materialRowHtml(m) {
       <div class="mrow-icon"><i class="fa ${MATERIAL_ICONS[m.materialType] || "fa-file"}"></i></div>
       <div class="mrow-body">
         <div class="mrow-title" dir="auto">${escapeHtml(m.title)}</div>
-        <div class="mrow-meta">${escapeHtml(capitalize(m.materialType))}${dateStr ? " &middot; " + dateStr : ""}${sharedText}</div>
+        <div class="mrow-meta">${escapeHtml(capitalize(m.materialType))}${MaterialFiles.isMulti(m) ? " &middot; <strong>" + MaterialFiles.countText(m) + "</strong>" : ""}${dateStr ? " &middot; " + dateStr : ""}${sharedText}</div>
       </div>
       <div class="mrow-actions">
         <button type="button" class="mrow-btn primary" onclick="openMaterialPreview(${m.id})"><i class="fa fa-eye"></i> Open</button>
-        <a class="mrow-btn" href="${m.externalUrl ? fileHref : withDownloadMode(fileHref)}" target="_blank" rel="noopener" download="${escapeHtml(m.originalName || m.title || "")}"><i class="fa fa-download"></i> Download</a>
+        ${MaterialFiles.isMulti(m) ? `<button type="button" class="mrow-btn" onclick="openMaterialPreview(${m.id})" title="Open to view or download each file"><i class="fa fa-layer-group"></i> ${MaterialFiles.countText(m)}</button>` : `<a class="mrow-btn" href="${m.externalUrl ? fileHref : withDownloadMode(fileHref)}" target="_blank" rel="noopener" download="${escapeHtml(m.originalName || m.title || "")}"><i class="fa fa-download"></i> Download</a>`}
         ${m.canDelete === false ? "" : `<button class="icon-btn danger" title="Delete" onclick="confirmDeleteMaterial(${m.id})"><i class="fa fa-trash"></i></button>`}
       </div>
     </div>`;
@@ -7681,9 +7691,11 @@ function withDownloadMode(fileUrl) {
   return fileUrl + (fileUrl.includes("?") ? "&" : "?") + "mode=download";
 }
 
-async function openMaterialPreview(id) {
-  const m = materialsRaw.find((x) => x.id === id);
-  if (!m) return;
+async function openMaterialPreview(id, fileIndex = 0) {
+  const baseMaterial = materialsRaw.find((x) => x.id === id);
+  if (!baseMaterial) return;
+  // A material can hold several files (migration 043): show file `fileIndex`.
+  const m = MaterialFiles.pick(baseMaterial, fileIndex);
 
   // Best-effort link: an 'assignment'-tagged material has no real
   // deadline/status/submission data of its own (it's just a labeled file
@@ -7705,6 +7717,7 @@ async function openMaterialPreview(id) {
   document.getElementById("matPreviewMeta").textContent =
     `${capitalize(m.materialType)}${dateStr ? " · " + dateStr : ""}${m.description ? " — " + m.description : ""}`;
 
+  MaterialFiles.mountStrip(baseMaterial, fileIndex, (i) => openMaterialPreview(id, i));
   const body = document.getElementById("matPreviewBody");
   const fileUrl = m.externalUrl || `${UPLOADS}/materials/${m.filename}${TOKEN_Q}`;
   mpResetToolbar(m.originalName || m.filename || m.title, m.externalUrl ? null : fileUrl, m.materialType === "image");
@@ -7820,6 +7833,7 @@ let materialIdempotencyKey = null;
 function openMaterialModal() {
   document.getElementById("materialForm").reset();
   toggleMaterialTypeFields();
+  MaterialFiles.enhanceInput(document.getElementById("matFile"));
   materialIdempotencyKey = generateIdempotencyKey();
   openModal("materialModal");
 }
@@ -7888,10 +7902,11 @@ document.getElementById("materialForm").addEventListener("submit", async (e) => 
       });
       if (!result) return; // apiRequest already toasted the error
     } else {
-      const file = document.getElementById("matFile").files[0];
-      if (!file) { showToast("Choose a file", "error"); return; }
-      if (file.size > MATERIAL_UPLOAD_MAX_MB_HINT * 1024 * 1024) {
-        showToast(`File is too large. The maximum allowed size is ${MATERIAL_UPLOAD_MAX_MB_HINT}MB.`, "error");
+      const files = MaterialFiles.files(document.getElementById("matFile"));
+      if (!files.length) { showToast("Choose at least one file", "error"); return; }
+      const tooBig = files.find((f) => f.size > MATERIAL_UPLOAD_MAX_MB_HINT * 1024 * 1024);
+      if (tooBig) {
+        showToast(`${tooBig.name} is too large. The maximum allowed size is ${MATERIAL_UPLOAD_MAX_MB_HINT}MB per file.`, "error");
         return;
       }
       const form = new FormData();
@@ -7903,7 +7918,7 @@ document.getElementById("materialForm").addEventListener("submit", async (e) => 
         form.append("shareWithGroup", "true");
         form.append("teamSection", "materials");
       }
-      form.append("file", file);
+      files.forEach((f) => form.append("files", f));
       submitBtn.textContent = "Uploading… 0%";
       try {
         result = await uploadMaterialWithProgress(form, (pct) => {
@@ -8066,6 +8081,8 @@ async function loadAssignments() {
   const data = await apiRequest("/supervisor/assignments");
   if (!data) return;
   allAssignments = data.assignments;
+  const recRoot = document.getElementById("av2ReceivedRoot");
+  if (recRoot) AssignmentsV2.mountReceived(recRoot);
 
   const counts = { total: allAssignments.length, pending: 0, submitted: 0, overdue: 0, graded: 0 };
   allAssignments.forEach((a) => {
@@ -8105,13 +8122,13 @@ function renderAssignments() {
     .map((a) => {
       const displayStatus = assignmentDisplayStatus(a);
       const contentBits = [];
-      if (a.attachmentFilename) contentBits.push(`<a href="${UPLOADS}/assignments/${a.attachmentFilename}${TOKEN_Q}" target="_blank" rel="noopener" title="Attachment"><i class="fa fa-paperclip"></i></a>`);
+      (a.attachments || []).forEach((f) => contentBits.push(`<a href="${UPLOADS}/assignments/${encodeURIComponent(f.filename)}${TOKEN_Q}" target="_blank" rel="noopener" title="${escapeHtml(f.originalName || "Attachment")}"><i class="fa fa-paperclip"></i></a>`));
       if (a.contentUrl) contentBits.push(`<a href="${escapeHtml(a.contentUrl)}" target="_blank" rel="noopener" title="Video/resource link"><i class="fa fa-play-circle"></i></a>`);
       const canReview = a.submission != null;
       return `
       <tr>
         <td><strong dir="auto">${escapeHtml(a.title || "Untitled")}</strong></td>
-        <td>${escapeHtml(a.studentName)}</td>
+        <td>${escapeHtml(a.studentName)}${a.recipientKind === "master_trainer" ? ` <span style="color:var(--faint);font-size:11px;">(Master Trainer)</span>` : ""}</td>
         <td>${a.createdAt ? escapeHtml(String(a.createdAt).slice(0, 10)) : "&mdash;"}</td>
         <td>${a.dueDate ? escapeHtml(String(a.dueDate).slice(0, 10)) : "&mdash;"}</td>
         <td>${contentBits.join(" ") || "&mdash;"}</td>
@@ -8119,7 +8136,7 @@ function renderAssignments() {
         <td>
           <div class="row-actions">
             ${canReview ? `<button class="icon-btn" title="Review submission" onclick="openGradeModal(${a.id})"><i class="fa fa-eye"></i></button>` : ""}
-            <button class="icon-btn" title="Edit" onclick="editAssignment(${a.id})"><i class="fa fa-pen"></i></button>
+            <button class="icon-btn" title="Edit" onclick="AssignmentsV2.openEdit(allAssignments.find((x) => x.id === ${a.id}), { onDone: loadAssignments })"><i class="fa fa-pen"></i></button>
             <button class="icon-btn danger" title="Delete" onclick="confirmDeleteAssignment(${a.id})"><i class="fa fa-trash"></i></button>
           </div>
         </td>

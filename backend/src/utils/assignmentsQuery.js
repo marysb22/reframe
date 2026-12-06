@@ -4,11 +4,17 @@
 // can never drift out of sync with each other.
 
 const ASSIGNMENT_WITH_SUBMISSION_SELECT = `
-  SELECT a.*, st.full_name AS student_name, sup.full_name AS trainer_name,
+  SELECT a.*, COALESCE(st.full_name, rsup.full_name) AS student_name, sup.full_name AS trainer_name,
+         rsup.full_name AS recipient_supervisor_name, rsup.supervisor_type AS recipient_supervisor_type,
+         sup.supervisor_type AS creator_supervisor_type,
          sub.id AS submission_id, sub.filename AS submission_filename, sub.original_name AS submission_original_name,
          sub.notes AS submission_notes, sub.submitted_at, sub.score, sub.feedback, sub.status AS submission_status
   FROM assignments a
-  JOIN students st ON st.id = a.student_id
+  -- LEFT: since migration 042 a row is addressed to a trainee (student_id)
+  -- OR to a supervisor (recipient_supervisor_id); every caller filters on
+  -- one of them, so a trainee view never sees a supervisor's row.
+  LEFT JOIN students st ON st.id = a.student_id
+  LEFT JOIN supervisors rsup ON rsup.id = a.recipient_supervisor_id
   JOIN supervisors sup ON sup.id = a.supervisor_id
   LEFT JOIN assignment_submissions sub ON sub.id = (
     -- id DESC as a tiebreaker: submitted_at has only second-level
@@ -45,6 +51,16 @@ function assignmentRowToApi(r, todayStr) {
     studentName: r.student_name,
     trainerName: r.trainer_name,
     createdAt: r.created_at,
+    // Migration 042: chosen recipients, supervisor recipients, Arabic text.
+    batchId: r.batch_id ?? null,
+    titleAr: r.title_ar ?? null,
+    descriptionAr: r.description_ar ?? null,
+    recipientKind: r.recipient_supervisor_id != null ? (r.recipient_supervisor_type === "primary" ? "master_trainer" : "tot") : "trainee",
+    recipientId: r.recipient_supervisor_id != null ? r.recipient_supervisor_id : r.student_id,
+    recipientName: r.student_name,
+    creatorId: r.supervisor_id,
+    creatorRole: r.creator_supervisor_type === "primary" ? "Master Trainer" : "ToT",
+    updatedAt: r.updated_at,
     submission: r.submission_id
       ? {
           id: r.submission_id,
@@ -108,6 +124,7 @@ async function attachSubmissionHistories(db, items) {
       score: r.score,
       feedback: r.feedback,
       status: r.status,
+      gradedAt: r.graded_at,
       isCurrent: i === subs.length - 1,
     }));
   });

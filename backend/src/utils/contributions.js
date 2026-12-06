@@ -290,10 +290,23 @@ const contribId = "COALESCE(sc.external_trainer_id, sc.guest_trainer_id, sc.supe
  *   internalProviderId: true  -> only this internal trainer (param)
  *   internalProviderGroup: true -> only internal trainers of this Group (param)
  *   studentGroup: true -> only trainees of this Group (param)
+ *   dateFrom / dateTo: true -> only sessions dated on/after, on/before
+ *     (YYYY-MM-DD params; the session's own date, or its Group Session day's)
  * Returns { sql, params } -- params already repeated per branch.
  */
 function creditRowsSql(filters = {}, values = {}) {
   const branches = [];
+  /** Optional date range on `col`, appended last so params stay in order. */
+  const dateRange = (col, where, params) => {
+    if (filters.dateFrom) {
+      where.push(`${col} >= ?`);
+      params.push(values.dateFrom);
+    }
+    if (filters.dateTo) {
+      where.push(`${col} <= ?`);
+      params.push(values.dateTo);
+    }
+  };
 
   // A: standalone, legacy provider
   {
@@ -312,6 +325,7 @@ function creditRowsSql(filters = {}, values = {}) {
       where.push(`${legacyInternal("s", "supervisor_id")} IN (SELECT id FROM supervisors WHERE group_id = ?)`);
       params.push(values.internalProviderGroup);
     }
+    dateRange("s.session_date", where, params);
     branches.push({
       sql: `SELECT ${legacyKind("s")} AS kind, ${legacyId("s", "supervisor_id")} AS provider_id, s.session_type AS code, (${ATTENDED}) / 60 AS hours
             FROM sessions s JOIN attendance a ON a.session_id = s.id AND a.status IN ('present', 'partial') ${join}
@@ -337,6 +351,7 @@ function creditRowsSql(filters = {}, values = {}) {
       where.push("sc.supervisor_id IN (SELECT id FROM supervisors WHERE group_id = ?)");
       params.push(values.internalProviderGroup);
     }
+    dateRange("s.session_date", where, params);
     branches.push({
       sql: `SELECT ${contribKind} AS kind, ${contribId} AS provider_id, s.session_type AS code,
                    sc.minutes * (${ATTENDED}) / NULLIF(s.duration_minutes, 0) / 60 AS hours
@@ -369,6 +384,7 @@ function creditRowsSql(filters = {}, values = {}) {
       params.push(values.internalProviderGroup);
     }
     where.push(attendedOccasion(params));
+    dateRange("so.session_date", where, params);
     branches.push({
       sql: `SELECT ${legacyKind("so")} AS kind, ${legacyId("so", "supervisor_id")} AS provider_id, so.session_type AS code, so.duration_minutes / 60 AS hours
             FROM session_occasions so
@@ -390,10 +406,136 @@ function creditRowsSql(filters = {}, values = {}) {
       params.push(values.internalProviderGroup);
     }
     where.push(attendedOccasion(params));
+    dateRange("so.session_date", where, params);
     branches.push({
       sql: `SELECT ${contribKind} AS kind, ${contribId} AS provider_id, so.session_type AS code, sc.minutes / 60 AS hours
             FROM session_contributions sc
             JOIN session_occasions so ON so.id = sc.occasion_id
+            WHERE ${where.join(" AND ")}`,
+      params,
+    });
+  }
+
+  return {
+    sql: branches.map((b) => b.sql).join("\nUNION ALL\n"),
+    params: branches.flatMap((b) => b.params),
+  };
+}
+
+/**
+ * ToT-training hours a trainer DELIVERED (the Master Trainer -- or a Guest/
+ * External Trainer -- training the Group's ToTs), as credit rows
+ * (kind, provider_id, hours). The exact mirror of creditRowsSql above for
+ * the ToT-side tables, with the same rules:
+ *   - standalone ToT session (tot_training_sessions.occasion_id IS NULL,
+ *     one row per ToT): attendance-weighted; with contributions each
+ *     trainer gets their share of the attended time, else the legacy
+ *     provider (provided_by_* or the session's master_trainer_id) gets it
+ *   - Group ToT day (tot_session_occasions): counted ONCE (not per ToT)
+ *     when at least one ToT attended; with contributions each trainer gets
+ *     their own minutes, else the legacy provider the whole duration
+ * filters (all optional): internalProviderId, totGroup (the ToTs' Group),
+ * dateFrom, dateTo -- same parameter conventions as creditRowsSql.
+ */
+function totCreditRowsSql(filters = {}, values = {}) {
+  const branches = [];
+  const TOT_ATTENDED = "CASE WHEN ta.status = 'present' THEN ts.duration_minutes ELSE COALESCE(ta.minutes_completed, 0) END";
+  const dateRange = (col, where, params) => {
+    if (filters.dateFrom) {
+      where.push(`${col} >= ?`);
+      params.push(values.dateFrom);
+    }
+    if (filters.dateTo) {
+      where.push(`${col} <= ?`);
+      params.push(values.dateTo);
+    }
+  };
+  const totGroupJoin = (params) => {
+    if (!filters.totGroup) return "";
+    params.push(values.totGroup);
+    return "JOIN supervisors tg ON tg.id = ts.tot_id AND tg.group_id = ?";
+  };
+
+  // E: standalone ToT session, legacy provider
+  {
+    const params = [];
+    const join = totGroupJoin(params);
+    const where = ["ts.status != 'cancelled'", "ts.occasion_id IS NULL", "NOT EXISTS (SELECT 1 FROM session_contributions scx WHERE scx.tot_session_id = ts.id)"];
+    if (filters.internalProviderId) {
+      where.push(`${legacyInternal("ts", "master_trainer_id")} = ?`);
+      params.push(values.internalProviderId);
+    }
+    dateRange("ts.session_date", where, params);
+    branches.push({
+      sql: `SELECT ${legacyKind("ts")} AS kind, ${legacyId("ts", "master_trainer_id")} AS provider_id, (${TOT_ATTENDED}) / 60 AS hours
+            FROM tot_training_sessions ts
+            JOIN tot_training_attendance ta ON ta.session_id = ts.id AND ta.status IN ('present', 'partial') ${join}
+            WHERE ${where.join(" AND ")}`,
+      params,
+    });
+  }
+
+  // F: standalone ToT session, with contributions
+  {
+    const params = [];
+    const join = totGroupJoin(params);
+    const where = ["ts.status != 'cancelled'", "ts.occasion_id IS NULL"];
+    if (filters.internalProviderId) {
+      where.push("sc.supervisor_id = ?");
+      params.push(values.internalProviderId);
+    }
+    dateRange("ts.session_date", where, params);
+    branches.push({
+      sql: `SELECT ${contribKind} AS kind, ${contribId} AS provider_id,
+                   sc.minutes * (${TOT_ATTENDED}) / NULLIF(ts.duration_minutes, 0) / 60 AS hours
+            FROM session_contributions sc
+            JOIN tot_training_sessions ts ON ts.id = sc.tot_session_id
+            JOIN tot_training_attendance ta ON ta.session_id = ts.id AND ta.status IN ('present', 'partial') ${join}
+            WHERE ${where.join(" AND ")}`,
+      params,
+    });
+  }
+
+  const attendedTotDay = (params) => {
+    if (filters.totGroup) params.push(values.totGroup);
+    return `EXISTS (SELECT 1 FROM tot_training_sessions ts2
+                   ${filters.totGroup ? "JOIN supervisors tg2 ON tg2.id = ts2.tot_id AND tg2.group_id = ?" : ""}
+                   JOIN tot_training_attendance ta2 ON ta2.session_id = ts2.id AND ta2.status IN ('present', 'partial')
+                   WHERE ts2.occasion_id = o.id AND ts2.status != 'cancelled')`;
+  };
+
+  // G: Group ToT day, legacy provider
+  {
+    const params = [];
+    const where = ["NOT EXISTS (SELECT 1 FROM session_contributions scx WHERE scx.tot_occasion_id = o.id)"];
+    if (filters.internalProviderId) {
+      where.push(`${legacyInternal("o", "master_trainer_id")} = ?`);
+      params.push(values.internalProviderId);
+    }
+    where.push(attendedTotDay(params));
+    dateRange("o.session_date", where, params);
+    branches.push({
+      sql: `SELECT ${legacyKind("o")} AS kind, ${legacyId("o", "master_trainer_id")} AS provider_id, o.duration_minutes / 60 AS hours
+            FROM tot_session_occasions o
+            WHERE ${where.join(" AND ")}`,
+      params,
+    });
+  }
+
+  // H: Group ToT day, with contributions
+  {
+    const params = [];
+    const where = [];
+    if (filters.internalProviderId) {
+      where.push("sc.supervisor_id = ?");
+      params.push(values.internalProviderId);
+    }
+    where.push(attendedTotDay(params));
+    dateRange("o.session_date", where, params);
+    branches.push({
+      sql: `SELECT ${contribKind} AS kind, ${contribId} AS provider_id, sc.minutes / 60 AS hours
+            FROM session_contributions sc
+            JOIN tot_session_occasions o ON o.id = sc.tot_occasion_id
             WHERE ${where.join(" AND ")}`,
       params,
     });
@@ -474,6 +616,7 @@ module.exports = {
   existingContributionChoices,
   attachContributions,
   creditRowsSql,
+  totCreditRowsSql,
   sumMinutes,
   dayMinutes,
   leadProvider,

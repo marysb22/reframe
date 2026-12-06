@@ -4382,6 +4382,8 @@
     </div>
 
     <script src="scripts/api-config.js?v=20261104"></script>
+    <script src="scripts/material-files.js?v=20261206"></script>
+    <script src="scripts/assignments-v2.js?v=20261206"></script>
     <script src="scripts/library-access.js?v=20261108"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.1/socket.io.min.js"></script>
     <script>
@@ -5619,11 +5621,11 @@ function materialRowHtml(m) {
       <div class="mrow-icon"><i class="fa ${MATERIAL_ICONS[m.materialType] || "fa-file"}"></i></div>
       <div class="mrow-body">
         <div class="mrow-title" dir="auto">${escapeHtml(m.title)}</div>
-        <div class="mrow-meta">${escapeHtml(capitalize(m.materialType))} &middot; ${documentShareLabel(m)} &middot; ${sharedByText}${approvalText ? " &middot; " + approvalText : ""}${dateStr ? " &middot; " + dateStr : ""} &middot; Access: Read &amp; Download</div>
+        <div class="mrow-meta">${escapeHtml(capitalize(m.materialType))}${MaterialFiles.isMulti(m) ? " &middot; <strong>" + MaterialFiles.countText(m) + "</strong>" : ""} &middot; ${documentShareLabel(m)} &middot; ${sharedByText}${approvalText ? " &middot; " + approvalText : ""}${dateStr ? " &middot; " + dateStr : ""} &middot; Access: Read &amp; Download</div>
       </div>
       <div class="mrow-actions">
         <button type="button" class="mrow-btn primary" onclick="openLibraryItem('${m.id}')"><i class="fa fa-eye"></i> Open</button>
-        <a class="mrow-btn" href="${m.externalUrl ? fileHref : withDownloadMode(fileHref)}" target="_blank" rel="noopener" download="${escapeHtml(m.originalName || m.title || "")}"><i class="fa fa-download"></i> Download</a>
+        ${MaterialFiles.isMulti(m) ? `<button type="button" class="mrow-btn" onclick="openLibraryItem('${m.id}')" title="Open to view or download each file"><i class="fa fa-layer-group"></i> ${MaterialFiles.countText(m)}</button>` : `<a class="mrow-btn" href="${m.externalUrl ? fileHref : withDownloadMode(fileHref)}" target="_blank" rel="noopener" download="${escapeHtml(m.originalName || m.title || "")}"><i class="fa fa-download"></i> Download</a>`}
         ${manageActions}
       </div>
     </div>`;
@@ -5742,9 +5744,11 @@ function withDownloadMode(fileUrl) {
     return fileUrl + (fileUrl.includes("?") ? "&" : "?") + "mode=download";
 }
 
-async function openMaterialPreview(id) {
-    const m = materialsRaw.find((x) => x.id === id);
-    if (!m) return;
+async function openMaterialPreview(id, fileIndex = 0) {
+    const baseMaterial = materialsRaw.find((x) => x.id === id);
+    if (!baseMaterial) return;
+    // A material can hold several files (migration 043): show file `fileIndex`.
+    const m = MaterialFiles.pick(baseMaterial, fileIndex);
 
     // Best-effort link: an 'assignment'-tagged material has no real
     // deadline/status/submission data of its own (it's just a labeled file
@@ -5763,6 +5767,7 @@ async function openMaterialPreview(id) {
     document.getElementById("matPreviewMeta").textContent =
         `${capitalize(m.materialType)} · ${m.isGroupShared ? "Shared with your group" : "Shared with you"} · Shared by ${m.supervisorName}${dateStr ? " · " + dateStr : ""}${m.description ? " — " + m.description : ""}`;
 
+    MaterialFiles.mountStrip(baseMaterial, fileIndex, (i) => openMaterialPreview(id, i));
     const body = document.getElementById("matPreviewBody");
     const fileUrl = m.externalUrl || `${UPLOADS}/materials/${m.filename}${TOKEN_Q}`;
     mpResetToolbar(m.originalName || m.filename || m.title, m.externalUrl ? null : fileUrl, m.materialType === "image");
@@ -5914,12 +5919,8 @@ function openAssignmentDetail(id) {
          </a>`;
   })() : "";
 
-  const attachmentSection = a.attachmentFilename
-    ? `<a class="content-preview-link" href="${UPLOADS}/assignments/${a.attachmentFilename}${TOKEN_Q}" target="_blank" rel="noopener">
-         <span class="cp-icon"><i class="fa fa-file-arrow-down"></i></span>
-         <div><strong>Download attachment</strong></div>
-       </a>`
-    : "";
+  // Every attached file (migration 042: several per assignment).
+  const attachmentSection = AssignmentsV2.attachmentsHtml(a);
 
   let submissionSection;
   if (a.submission) {
@@ -6006,9 +6007,9 @@ function openAssignmentDetail(id) {
         <span class="pill ${ASSIGNMENT_STATUS_PILL[displayStatus] || "pending"}">${escapeHtml((ASSIGNMENT_STATUS_LABEL[displayStatus] || displayStatus))}</span>
       </div>
     </div>
-    ${a.description ? `<div class="assignment-detail-section"><h5>Instructions</h5><div class="acontent" style="white-space:pre-wrap;">${escapeHtml(a.description)}</div></div>` : ""}
+    ${a.description || a.titleAr || a.descriptionAr ? `<div class="assignment-detail-section">${AssignmentsV2.textHtml(a)}</div>` : ""}
     ${contentSection ? `<div class="assignment-detail-section"><h5>Video / Content</h5>${contentSection}</div>` : ""}
-    ${attachmentSection ? `<div class="assignment-detail-section"><h5>Attachment</h5>${attachmentSection}</div>` : ""}
+    ${attachmentSection ? `<div class="assignment-detail-section"><h5>Attachments</h5>${attachmentSection}</div>` : ""}
     <div class="assignment-detail-section">
       <h5>${a.submission ? "Your Submission" : "Submit Your Work"}</h5>
       ${submissionSection}

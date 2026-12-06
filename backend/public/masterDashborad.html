@@ -3935,6 +3935,19 @@
                     </div>
                 </section>
 
+                <!-- MY HOURS BY GROUP (migration 044): this Master Trainer's own
+                     delivered hours, one line per Group, each calculated
+                     separately -- see GET /master-trainer/my-hours-by-group. -->
+                <section class="system-card">
+                    <div class="card-title">
+                        <div class="card-title-left"><i class="fa fa-layer-group"></i>
+                            <h2>My Hours by Group</h2>
+                        </div>
+                    </div>
+                    <p class="card-subtitle">Your own hours, Group by Group. Each Group is counted on its own and never mixed with another.</p>
+                    <div id="myHoursByGroup"></div>
+                </section>
+
                 <h3 class="section-subheading"><i class="fa fa-chart-line"></i> Training performance</h3>
                 <section class="kpi-grid" id="kpiPerformanceGrid">
                     <div class="kpi-card">
@@ -4528,7 +4541,7 @@
 <option value="reading">Reading</option>
 <option value="link">External link</option>
 </select>
-                        <div id="ammFileWrap"><label>File</label><input type="file" id="ammFile" accept=".pdf,.doc,.docx,.ppt,.pptx,image/*,video/*,audio/*"></div>
+                        <div id="ammFileWrap"><label for="ammFile">Files</label><input type="file" id="ammFile" multiple accept=".pdf,.doc,.docx,.ppt,.pptx,image/*,video/*,audio/*"></div>
                         <div id="ammUrlWrap" style="display:none;"><label>URL</label><input type="url" id="ammUrl" placeholder="https://..."></div>
                         <div class="modal-actions">
                             <button type="button" class="btn btn-secondary" onclick="closeModal('addMtMaterialModal')">Cancel</button>
@@ -4804,6 +4817,8 @@
             <!-- ASSIGNMENTS (group-wide, read-only)                            -->
             <!-- ============================================================= -->
             <section class="dash-section" id="section-assignments" data-title="Assignments" data-eyebrow="Insights">
+                <section class="system-card" id="av2SentRoot"></section>
+                <section class="system-card" id="av2ReceivedRoot"></section>
                 <section class="kpi-grid" id="assignmentsSummaryGrid">
                     <div class="kpi-card">
                         <div class="kpi-top">
@@ -4840,7 +4855,7 @@
                             <h2>Assignments across your Group</h2>
                         </div>
                     </div>
-                    <div class="mt-readonly-note"><i class="fa fa-eye"></i> View-only &mdash; assignments are created and edited by each Trainer in Training from their own dashboard.</div>
+                    <div class="mt-readonly-note"><i class="fa fa-eye"></i> Overview of every trainee assignment in your Group, from every trainer. Assignments you send yourself are managed in "Assignments I sent" above.</div>
                     <div class="toolbar">
                         <input type="text" id="assignmentSearch" placeholder="Search by title or trainee...">
                         <select id="assignmentTotFilter"><option value="">All ToTs</option></select>
@@ -5280,9 +5295,13 @@
     </div>
 
     <script src="scripts/api-config.js?v=20261104"></script>
+    <script src="scripts/material-files.js?v=20261206"></script>
+    <script src="scripts/group-switcher.js?v=20261206"></script>
+    <script src="scripts/hours-by-group.js?v=20261207"></script>
+    <script src="scripts/assignments-v2.js?v=20261206"></script>
     <script src="scripts/library-access.js?v=20261108"></script>
     <script src="scripts/guest-providers.js?v=20261205"></script>
-    <script src="scripts/trainer-space.js?v=20261104"></script>
+    <script src="scripts/trainer-space.js?v=20261205"></script>
     <script src="scripts/charts.js?v=20261104"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.1/socket.io.min.js"></script>
     <script>
@@ -5319,6 +5338,17 @@
         // session -- <img src>/<a href> can't send an Authorization header,
         // so the same token is carried as a query param instead.
         const TOKEN_Q = "?token=" + encodeURIComponent(token);
+
+        // A Master Trainer who leads several Groups switches between them here
+        // (one account per Group, migration 044). Shown only with 2+ Groups.
+        if (token && window.GroupSwitcher) {
+            GroupSwitcher.mount({ api: API, token, mountBefore: document.getElementById("liveClock") });
+        }
+        // apiRequest is a function declaration further down this script, so
+        // it already exists here; defer to after the page's own setup.
+        document.addEventListener("DOMContentLoaded", () => {
+            if (window.HoursByGroup) HoursByGroup.mount(document.getElementById("myHoursByGroup"), { url: "/master-trainer/my-hours-by-group", request: (path) => apiRequest(path) });
+        });
 
         let allTots = [];
         let allTrainees = [];
@@ -5938,6 +5968,16 @@
             await apiRequest(`/profile/notifications/${id}/read`, { method: "PATCH" });
             loadNotifUnreadCount();
             loadNotifList();
+            if ((relatedEntityType === "received_assignment" || relatedEntityType === "assignment") && relatedEntityId) {
+                if (typeof closeNotifDropdown === "function") closeNotifDropdown();
+                showSection("assignments");
+                await loadAssignments();
+                if (relatedEntityType === "received_assignment") {
+                    await AssignmentsV2.reloadReceived();
+                    AssignmentsV2.openReceivedById(relatedEntityId);
+                }
+                return;
+            }
             if (LibraryAccess.handleNotification(relatedEntityType, relatedEntityId)) {
                 if (typeof closeNotifDropdown === "function") closeNotifDropdown();
                 return;
@@ -8017,6 +8057,7 @@
             const form = document.getElementById("addMtMaterialForm");
             form.reset();
             toggleAmmTypeFields();
+            MaterialFiles.enhanceInput(document.getElementById("ammFile"));
             openModal("addMtMaterialModal");
         }
 
@@ -8099,8 +8140,8 @@
                         doneCount++;
                     }
                 } else {
-                    const file = document.getElementById("ammFile").files[0];
-                    if (!file) { showToast("Choose a file", "error"); return; }
+                    const files = MaterialFiles.files(document.getElementById("ammFile"));
+                    if (!files.length) { showToast("Choose at least one file", "error"); return; }
                     let doneCount = 0;
                     for (const totId of targets) {
                         const form = new FormData();
@@ -8110,7 +8151,7 @@
                         form.append("idempotencyKey", generateIdempotencyKey());
                         if (totId) form.append("targetSupervisorId", totId);
                         else form.append("shareWithGroup", "true");
-                        form.append("file", file);
+                        files.forEach((f) => form.append("files", f));
                         submitBtn.textContent = targets.length > 1
                             ? `Uploading… (${doneCount + 1}/${targets.length})`
                             : "Uploading… 0%";
@@ -8248,11 +8289,11 @@
       <div class="mrow-icon"><i class="fa ${MATERIAL_ICONS[m.materialType] || "fa-file"}"></i></div>
       <div class="mrow-body">
         <div class="mrow-title" dir="auto">${escapeHtml(m.title)}</div>
-        <div class="mrow-meta">${escapeHtml(capitalize(m.materialType))} &middot; Shared by ${escapeHtml(m.supervisorName || "")}${dateStr ? " &middot; " + dateStr : ""}${sharedText}</div>
+        <div class="mrow-meta">${escapeHtml(capitalize(m.materialType))}${MaterialFiles.isMulti(m) ? " &middot; <strong>" + MaterialFiles.countText(m) + "</strong>" : ""} &middot; Shared by ${escapeHtml(m.supervisorName || "")}${dateStr ? " &middot; " + dateStr : ""}${sharedText}</div>
       </div>
       <div class="mrow-actions">
         <button type="button" class="mrow-btn primary" onclick="openMaterialPreview(${m.id})"><i class="fa fa-eye"></i> Open</button>
-        <a class="mrow-btn" href="${m.externalUrl ? fileHref : withDownloadMode(fileHref)}" target="_blank" rel="noopener" download="${escapeHtml(m.originalName || m.title || "")}"><i class="fa fa-download"></i> Download</a>
+        ${MaterialFiles.isMulti(m) ? `<button type="button" class="mrow-btn" onclick="openMaterialPreview(${m.id})" title="Open to view or download each file"><i class="fa fa-layer-group"></i> ${MaterialFiles.countText(m)}</button>` : `<a class="mrow-btn" href="${m.externalUrl ? fileHref : withDownloadMode(fileHref)}" target="_blank" rel="noopener" download="${escapeHtml(m.originalName || m.title || "")}"><i class="fa fa-download"></i> Download</a>`}
       </div>
     </div>`;
         }
@@ -8313,9 +8354,11 @@
             return fileUrl + (fileUrl.includes("?") ? "&" : "?") + "mode=download";
         }
 
-        async function openMaterialPreview(id) {
-            const m = materialsRaw.find((x) => x.id === id);
-            if (!m) return;
+        async function openMaterialPreview(id, fileIndex = 0) {
+            const baseMaterial = materialsRaw.find((x) => x.id === id);
+            if (!baseMaterial) return;
+            // A material can hold several files (migration 043): show file `fileIndex`.
+            const m = MaterialFiles.pick(baseMaterial, fileIndex);
 
             // Best-effort link: an 'assignment'-tagged material has no real
             // deadline/status/submission data of its own -- if the backend
@@ -8332,6 +8375,7 @@
             document.getElementById("matPreviewMeta").textContent =
                 `${capitalize(m.materialType)} · Shared by ${m.supervisorName || ""}${dateStr ? " · " + dateStr : ""}${m.description ? " — " + m.description : ""}`;
 
+            MaterialFiles.mountStrip(baseMaterial, fileIndex, (i) => openMaterialPreview(id, i));
             const body = document.getElementById("matPreviewBody");
             const fileUrl = m.externalUrl || `${UPLOADS}/materials/${m.filename}${TOKEN_Q}`;
             mpResetToolbar(m.originalName || m.filename || m.title, m.externalUrl ? null : fileUrl, m.materialType === "image");
@@ -9549,6 +9593,10 @@
         }
 
         async function loadAssignments() {
+            const sentRoot = document.getElementById("av2SentRoot");
+            if (sentRoot) AssignmentsV2.mountSent(sentRoot, { subtitle: "Send to chosen trainees of your Group or to your ToTs; review and grade what they submit." });
+            const recRoot = document.getElementById("av2ReceivedRoot");
+            if (recRoot) AssignmentsV2.mountReceived(recRoot);
             const body = document.getElementById("assignmentsBody");
             body.innerHTML = '<tr class="loading-row"><td colspan="5">Loading assignments...</td></tr>';
             populateAssignmentTotFilter();

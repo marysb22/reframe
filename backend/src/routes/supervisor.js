@@ -17,7 +17,7 @@ const {
   toPublicEvent,
   toEventDetail,
 } = require("../utils/serializers");
-const { documentUpload, materialUpload, MATERIAL_UPLOAD_MAX_BYTES, assignmentAttachmentUpload, sessionAttachmentUpload, noteAttachmentUpload, eventImageUpload } = require("../utils/uploads");
+const { documentUpload, materialUpload, MATERIAL_UPLOAD_MAX_BYTES, assignmentAttachmentUpload, submissionUpload, sessionAttachmentUpload, noteAttachmentUpload, eventImageUpload } = require("../utils/uploads");
 const { createUploadGuard, hashFile } = require("../utils/uploadGuard");
 const { fetchEventChildren, writeEventChildren, generateUniqueSlug } = require("../utils/eventChildren");
 const { optimizeImageIfPossible } = require("../utils/imageOptimize");
@@ -31,8 +31,11 @@ const {
   buildTotHoursBreakdownQuery,
 } = require("../utils/recordsQuery");
 const { createNotification, getUserContactInfo } = require("../utils/notifications");
+const { supervisorEmailSql } = require("../utils/masterAccounts");
 const { broadcastDirectMessage, broadcastMessage } = require("../realtime/chatSocket");
 const { ASSIGNMENT_WITH_SUBMISSION_SELECT, assignmentRowToApi, attachSubmissionHistories } = require("../utils/assignmentsQuery");
+const { MAX_MATERIAL_FILES, attachMaterialFiles, materialFilenames } = require("../utils/materialFiles");
+const { MAX_ATTACHMENTS, whoAmI, allowedRecipients, resolveRecipients, readText, attachBatchInfo } = require("../utils/assignmentBatches");
 const { resolveWeekRange } = require("../utils/weekPeriod");
 const {
   createSessionOccasion,
@@ -2074,84 +2077,371 @@ router.put(
 // submission, which previously had no route at all despite the submission
 // upload itself (routes/profile.js) already working.
 
-// POST /api/supervisor/assignments — create an assignment for a Trainer
-// (ToT)'s WHOLE current caseload at once (one `assignments` row per
-// trainee, looped -- the schema has no group_id of its own, see comment
-// above). No trainee picker on the client: every mutation path that ever
-// builds supervisor_students (admin.js's group-move logic,
-// Mastertrainer.js's per-trainee ToT override) scopes it to exactly one
-// Group's roster, so "my caseload" and "my Group's trainees" are always
-// the same set today -- the Group you're working in already determines
-// who this goes to. Accepts multipart (field "attachment") or plain JSON.
-router.post("/assignments", (req, res) => {
-  const contentType = req.headers["content-type"] || "";
+// ---- Assignments v2 (migration 042) ------------------------------------
+// Chosen recipients, Master Trainer -> ToTs, ToT -> own Master Trainer,
+// several attachments, an optional Arabic version, and editing. Scope rules
+// live in utils/assignmentBatches.js and are re-checked here for every id.
 
-  const handle = async (attachmentFilename) => {
-    const { title, description, dueDate, contentUrl } = req.body || {};
-    if (!title || !String(title).trim()) {
-      return res.status(400).json({ error: "title is required" });
+/** Runs the multipart parser for create/edit and validates every file. */
+function parseAssignmentUpload(req, res) {
+  return new Promise((resolve) => {
+    const contentType = req.headers["content-type"] || "";
+    if (!contentType.includes("multipart/form-data")) return resolve({ files: [] });
+    assignmentAttachmentUpload.fields([
+      { name: "attachment", maxCount: 1 },
+      { name: "attachments", maxCount: MAX_ATTACHMENTS },
+    ])(req, res, async (err) => {
+      const files = [...((req.files && req.files.attachment) || []), ...((req.files && req.files.attachments) || [])];
+      const cleanup = () => files.forEach((f) => fs.unlink(f.path, () => {}));
+      if (err) {
+        cleanup();
+        return resolve({ error: err.code === "LIMIT_UNEXPECTED_FILE" ? `At most ${MAX_ATTACHMENTS} files per assignment` : err.message });
+      }
+      if (files.length > MAX_ATTACHMENTS) {
+        cleanup();
+        return resolve({ error: `At most ${MAX_ATTACHMENTS} files per assignment` });
+      }
+      for (const f of files) {
+        const check = checkFileContent(f.path, ["pdf", "office", "image"]);
+        if (!check.safe) {
+          cleanup();
+          return resolve({ error: `${f.originalname}: ${check.reason}` });
+        }
+      }
+      for (const f of files) await optimizeImageIfPossible(f.path, { maxDimension: 1920 });
+      resolve({ files, cleanup });
+    });
+  });
+}
+
+/** Sends queued assignment emails AFTER the transaction committed; never throws. */
+function sendAssignmentEmails(jobs) {
+  if (!jobs.length) return;
+  const { pool } = require("../db");
+  const { renderEmailTemplate } = require("../utils/emailTemplates");
+  const { sendEmail } = require("../utils/mailer");
+  (async () => {
+    for (const j of jobs) {
+      try {
+        const contact = await getUserContactInfo(pool, j.recipientId);
+        if (!contact || !contact.email) continue;
+        const rendered = renderEmailTemplate(j.template, { recipientName: contact.fullName || "there", ...j.data });
+        if (rendered) sendEmail({ to: contact.email, subject: rendered.subject, text: rendered.text, html: rendered.html }).catch(() => {});
+      } catch (e) {
+        console.error("[assignments] email not sent:", e.message);
+      }
     }
+  })();
+}
 
-    const { pool } = require("../db");
-    const trainer = await getUserContactInfo(pool, req.user.id);
-    const { rows: caseloadRows } = await pool.query(
-      "SELECT student_id FROM supervisor_students WHERE supervisor_id = ?",
+/** Runs fn(db) in one transaction; files are removed if it fails. */
+async function inAssignmentTransaction(files, fn) {
+  const { getRequestClient, commitAndRelease, rollbackAndRelease } = require("../db");
+  const db = await getRequestClient();
+  try {
+    const result = await fn(db);
+    await commitAndRelease(db);
+    return result;
+  } catch (e) {
+    await rollbackAndRelease(db);
+    (files || []).forEach((f) => fs.unlink(f.path, () => {}));
+    throw e;
+  }
+}
+
+// GET /api/supervisor/assignment-recipients -- who the caller may address,
+// from real relationships only (never the whole user base).
+router.get(
+  "/assignment-recipients",
+  asyncRoute(async (req, res, db) => {
+    const me = await whoAmI(db, req.user.id);
+    if (!me) return res.status(403).json({ error: "Supervisor profile not found" });
+    const allowed = await allowedRecipients(db, me);
+    res.json({ role: me.isMaster ? "master_trainer" : "tot", ...allowed });
+  })
+);
+
+// POST /api/supervisor/assignments -- create one assignment for chosen
+// recipients. Multipart (files: "attachments", up to 10; legacy single
+// "attachment" still accepted) or JSON. Fields: title, titleAr,
+// description, descriptionAr, dueDate, contentUrl, recipients =
+// {"kind":"trainees","studentIds":[..]} | {"kind":"tots","totIds":[..]} |
+// {"kind":"master_trainer"}. No recipients field = the whole caseload, as
+// before. All rows, files and notifications commit together or not at all.
+router.post("/assignments", async (req, res) => {
+  const upload = await parseAssignmentUpload(req, res);
+  if (upload.error) return res.status(400).json({ error: upload.error });
+  const files = upload.files;
+  try {
+    const text = readText(req.body);
+    if (text.error) {
+      upload.cleanup && upload.cleanup();
+      return res.status(400).json({ error: text.error });
+    }
+    const contentUrl = req.body && req.body.contentUrl ? String(req.body.contentUrl).trim().slice(0, 2048) : null;
+
+    const emailJobs = [];
+    const result = await inAssignmentTransaction(files, async (db) => {
+      const me = await whoAmI(db, req.user.id);
+      if (!me) return { status: 403, body: { error: "Supervisor profile not found" } };
+      const target = await resolveRecipients(db, me, req.body && req.body.recipients);
+      if (target.error) return { status: target.status || 400, body: { error: target.error } };
+
+      const batch = await db.query(
+        `INSERT INTO assignment_batches (created_by, title, title_ar, description, description_ar, due_date, recipient_kind)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [me.id, text.title, text.titleAr, text.description, text.descriptionAr, text.dueDate, target.kind]
+      );
+      const batchId = batch.insertId;
+      for (const f of files) {
+        await db.query(
+          "INSERT INTO assignment_attachments (batch_id, filename, original_name, size_bytes, uploaded_by) VALUES (?, ?, ?, ?, ?)",
+          [batchId, f.filename, f.originalname, f.size || null, me.id]
+        );
+      }
+
+      const created = [];
+      const rows = [
+        ...target.studentIds.map((id) => ({ studentId: id, supervisorId: null })),
+        ...target.supervisorIds.map((id) => ({ studentId: null, supervisorId: id })),
+      ];
+      for (const r of rows) {
+        const ins = await db.query(
+          `INSERT INTO assignments (student_id, recipient_supervisor_id, supervisor_id, batch_id, title, title_ar, description, description_ar, content_url, due_date, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+          [r.studentId, r.supervisorId, me.id, batchId, text.title, text.titleAr, text.description, text.descriptionAr, contentUrl, text.dueDate]
+        );
+        created.push(ins.insertId);
+        // In-app row inside the transaction; the email only after commit
+        // (see below), so a rolled-back create never emails anyone.
+        const nid = await createNotification(db, {
+          recipientId: r.studentId || r.supervisorId,
+          type: "assignment",
+          title: `New assignment: ${text.title}`,
+          body: text.description || text.descriptionAr || null,
+          relatedEntityType: r.studentId ? "assignment" : "received_assignment",
+          relatedEntityId: ins.insertId,
+        });
+        if (nid) emailJobs.push({ recipientId: r.studentId || r.supervisorId, template: "newAssignment", data: { assignmentTitle: text.title, trainerName: me.name || "Your trainer", dueDate: text.dueDate } });
+      }
+      await db.query(
+        "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, new_values) VALUES (?, 'assignment created', 'assignment_batches', ?, ?)",
+        [me.id, batchId, JSON.stringify({ ...text, recipientKind: target.kind, studentIds: target.studentIds, supervisorIds: target.supervisorIds, attachments: files.map((f) => f.originalname) })]
+      );
+      return { status: 201, body: { batchId, createdIds: created, recipientKind: target.kind } };
+    });
+    if (result.status !== 201) files.forEach((f) => fs.unlink(f.path, () => {}));
+    else sendAssignmentEmails(emailJobs);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    console.error("[assignments] create failed:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// PUT /api/supervisor/assignments/:id -- the creator edits an assignment:
+// title/Arabic title/instructions/Arabic instructions/deadline, adds files
+// ("attachments") and removes files (removeAttachmentIds JSON). Applies to
+// every recipient of the same assignment; recipients, submissions, grades
+// and feedback are never touched. Old and new values go to audit_logs.
+// An assignment from before migration 042 gets its own batch on first edit.
+router.put("/assignments/:id", async (req, res) => {
+  const upload = await parseAssignmentUpload(req, res);
+  if (upload.error) return res.status(400).json({ error: upload.error });
+  const files = upload.files;
+  const removedFiles = [];
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      upload.cleanup && upload.cleanup();
+      return res.status(400).json({ error: "Invalid assignment" });
+    }
+    const text = readText(req.body, { partial: true });
+    if (text.error) {
+      upload.cleanup && upload.cleanup();
+      return res.status(400).json({ error: text.error });
+    }
+    let removeIds = req.body && req.body.removeAttachmentIds;
+    if (typeof removeIds === "string") {
+      try { removeIds = JSON.parse(removeIds); } catch { removeIds = null; }
+    }
+    removeIds = Array.isArray(removeIds) ? removeIds.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+
+    const result = await inAssignmentTransaction(files, async (db) => {
+      const { rows } = await db.query("SELECT * FROM assignments WHERE id = ? AND supervisor_id = ? FOR UPDATE", [id, req.user.id]);
+      if (!rows.length) return { status: 404, body: { error: "Assignment not found" } };
+      const row = rows[0];
+
+      let batchId = row.batch_id;
+      if (!batchId) {
+        const b = await db.query(
+          `INSERT INTO assignment_batches (created_by, title, title_ar, description, description_ar, due_date, recipient_kind)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [row.supervisor_id, row.title, row.title_ar, row.description, row.description_ar, row.due_date, row.student_id ? "trainees" : "tots"]
+        );
+        batchId = b.insertId;
+        await db.query("UPDATE assignments SET batch_id = ? WHERE id = ?", [batchId, id]);
+      }
+      const { rows: batchRows } = await db.query("SELECT * FROM assignment_batches WHERE id = ? FOR UPDATE", [batchId]);
+      const before = batchRows[0];
+
+      const { rows: current } = await db.query("SELECT id, original_name FROM assignment_attachments WHERE batch_id = ?", [batchId]);
+      const unknown = removeIds.filter((rid) => !current.some((c) => Number(c.id) === rid));
+      if (unknown.length) return { status: 400, body: { error: "One or more attachments to remove don't belong to this assignment" } };
+      if (current.length - removeIds.length + files.length > MAX_ATTACHMENTS) {
+        return { status: 400, body: { error: `At most ${MAX_ATTACHMENTS} files per assignment` } };
+      }
+
+      const next = {
+        title: text.title !== undefined ? text.title : before.title,
+        titleAr: text.titleAr !== undefined ? text.titleAr : before.title_ar,
+        description: text.description !== undefined ? text.description : before.description,
+        descriptionAr: text.descriptionAr !== undefined ? text.descriptionAr : before.description_ar,
+        dueDate: text.dueDate !== undefined ? text.dueDate : before.due_date ? String(before.due_date).slice(0, 10) : null,
+      };
+      const prev = {
+        title: before.title,
+        titleAr: before.title_ar,
+        description: before.description,
+        descriptionAr: before.description_ar,
+        dueDate: before.due_date ? String(before.due_date).slice(0, 10) : null,
+      };
+      const changed = Object.keys(next).filter((k) => (next[k] || null) !== (prev[k] || null));
+
+      await db.query(
+        "UPDATE assignment_batches SET title = ?, title_ar = ?, description = ?, description_ar = ?, due_date = ? WHERE id = ?",
+        [next.title, next.titleAr, next.description, next.descriptionAr, next.dueDate, batchId]
+      );
+      await db.query(
+        "UPDATE assignments SET title = ?, title_ar = ?, description = ?, description_ar = ?, due_date = ?, updated_at = NOW() WHERE batch_id = ? AND supervisor_id = ?",
+        [next.title, next.titleAr, next.description, next.descriptionAr, next.dueDate, batchId, req.user.id]
+      );
+      for (const rid of removeIds) {
+        const { rows: f } = await db.query("SELECT filename FROM assignment_attachments WHERE id = ? AND batch_id = ?", [rid, batchId]);
+        await db.query("DELETE FROM assignment_attachments WHERE id = ? AND batch_id = ?", [rid, batchId]);
+        if (f.length) removedFiles.push(f[0].filename);
+      }
+      for (const f of files) {
+        await db.query(
+          "INSERT INTO assignment_attachments (batch_id, filename, original_name, size_bytes, uploaded_by) VALUES (?, ?, ?, ?, ?)",
+          [batchId, f.filename, f.originalname, f.size || null, req.user.id]
+        );
+      }
+
+      await db.query(
+        "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, old_values, new_values) VALUES (?, 'assignment edited', 'assignment_batches', ?, ?, ?)",
+        [
+          req.user.id,
+          batchId,
+          JSON.stringify({ ...prev, attachments: current.map((c) => c.original_name) }),
+          JSON.stringify({ ...next, removedAttachmentIds: removeIds, addedAttachments: files.map((f) => f.originalname) }),
+        ]
+      );
+
+      // Tell every recipient once when what they must do, or by when, changed.
+      const material = changed.length || files.length || removeIds.length;
+      if (material) {
+        const { rows: recips } = await db.query(
+          "SELECT id, student_id, recipient_supervisor_id FROM assignments WHERE batch_id = ? AND supervisor_id = ?",
+          [batchId, req.user.id]
+        );
+        for (const r of recips) {
+          await createNotification(db, {
+            recipientId: r.student_id || r.recipient_supervisor_id,
+            type: "assignment",
+            title: `Assignment updated: ${next.title}`,
+            body: changed.includes("dueDate") ? `New deadline: ${next.dueDate || "none"}` : "The instructions or files were updated.",
+            relatedEntityType: r.student_id ? "assignment" : "received_assignment",
+            relatedEntityId: r.id,
+          });
+        }
+      }
+      return { status: 200, body: { success: true, batchId, changed, attachmentsAdded: files.length, attachmentsRemoved: removeIds.length } };
+    });
+    if (result.status !== 200) files.forEach((f) => fs.unlink(f.path, () => {}));
+    else {
+      // Each attachment file belongs to exactly one row (UNIQUE filename), so
+      // a removed row's file is referenced by nothing else.
+      for (const name of removedFiles) {
+        fs.unlink(path.join(config.uploadsDir, "assignments", name), (e) => {
+          if (e && e.code !== "ENOENT") console.error("[assignments] could not delete removed attachment:", e.message);
+        });
+      }
+    }
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    console.error("[assignments] edit failed:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// GET /api/supervisor/received-assignments -- assignments addressed TO the
+// caller (a ToT from their Master Trainer, a Master Trainer from their ToT).
+router.get(
+  "/received-assignments",
+  asyncRoute(async (req, res, db) => {
+    const { rows } = await db.query(
+      `${ASSIGNMENT_WITH_SUBMISSION_SELECT} WHERE a.recipient_supervisor_id = ? ORDER BY a.due_date IS NULL, a.due_date ASC, a.id DESC LIMIT 500`,
       [req.user.id]
     );
-    const ids = caseloadRows.map((r) => r.student_id);
-    if (!ids.length) {
-      return res.status(400).json({ error: "You don't have any trainees assigned yet" });
-    }
+    const { rows: todayRows } = await db.query("SELECT CURDATE() AS today");
+    const items = rows.map((r) => assignmentRowToApi(r, todayRows[0].today));
+    await attachSubmissionHistories(db, items);
+    await attachBatchInfo(db, items);
+    res.json({ assignments: items });
+  })
+);
 
-    const created = [];
-    for (const studentId of ids) {
-      const insert = await pool.query(
-        `INSERT INTO assignments (student_id, supervisor_id, title, description, attachment_filename, content_url, due_date, status)
-         VALUES (?,?,?,?,?,?,?,'pending')`,
-        [studentId, req.user.id, title.trim(), description || null, attachmentFilename || null, contentUrl || null, dueDate || null]
-      );
-      await pool.query(
-        "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, new_values) VALUES (?, 'assignment added', 'assignment', ?, ?)",
-        [req.user.id, insert.insertId, JSON.stringify({ studentId })]
-      );
-      await createNotification(pool, {
-        recipientId: studentId,
-        type: "assignment",
-        title: `New assignment: ${title.trim()}`,
-        body: description || null,
-        relatedEntityType: "assignment",
-        relatedEntityId: insert.insertId,
-        email: {
-          template: "newAssignment",
-          data: { assignmentTitle: title.trim(), trainerName: (trainer && trainer.fullName) || "Your trainer", dueDate },
-        },
+// POST /api/supervisor/received-assignments/:id/submission (multipart
+// "submission" + notes) -- the supervisor recipient submits, exactly like a
+// trainee does on /profile/records/:id/submission; every attempt is a new
+// row, so earlier attempts and their feedback are kept.
+router.post("/received-assignments/:id/submission", (req, res) => {
+  submissionUpload.single("submission")(req, res, async (err) => {
+    if (err) return res.status(400).json({ error: err.message });
+    if (!req.file) return res.status(400).json({ error: "No file uploaded" });
+    const check = checkFileContent(req.file.path, ["pdf", "office", "image"]);
+    if (!check.safe) {
+      fs.unlink(req.file.path, () => {});
+      return res.status(400).json({ error: check.reason });
+    }
+    await optimizeImageIfPossible(req.file.path, { maxDimension: 1920 });
+    try {
+      const result = await inAssignmentTransaction([req.file], async (db) => {
+        const { rows } = await db.query(
+          "SELECT id, supervisor_id, title FROM assignments WHERE id = ? AND recipient_supervisor_id = ? FOR UPDATE",
+          [Number(req.params.id), req.user.id]
+        );
+        if (!rows.length) return { status: 404, body: { error: "Assignment not found" } };
+        const a = rows[0];
+        const notes = req.body && req.body.notes ? String(req.body.notes).slice(0, 5000) : null;
+        const ins = await db.query(
+          `INSERT INTO assignment_submissions (assignment_id, student_id, submitted_by_supervisor_id, filename, original_name, notes)
+           VALUES (?, NULL, ?, ?, ?, ?)`,
+          [a.id, req.user.id, req.file.filename, req.file.originalname, notes]
+        );
+        await db.query("UPDATE assignments SET status = 'submitted', updated_at = NOW() WHERE id = ?", [a.id]);
+        await db.query(
+          "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id) VALUES (?, 'assignment_submitted', 'assignment_submissions', ?)",
+          [req.user.id, ins.insertId]
+        );
+        const me = await whoAmI(db, req.user.id);
+        await createNotification(db, {
+          recipientId: a.supervisor_id,
+          type: "assignment",
+          title: `${(me && me.name) || "A trainer"} submitted: ${a.title}`,
+          relatedEntityType: "assignment",
+          relatedEntityId: a.id,
+        });
+        return { status: 201, body: { success: true, submissionId: ins.insertId } };
       });
-      created.push(insert.insertId);
+      if (result.status !== 201) fs.unlink(req.file.path, () => {});
+      res.status(result.status).json(result.body);
+    } catch (e) {
+      console.error("[assignments] supervisor submission failed:", e);
+      res.status(500).json({ error: "Internal server error" });
     }
-
-    res.status(201).json({ createdIds: created });
-  };
-
-  if (contentType.includes("multipart/form-data")) {
-    assignmentAttachmentUpload.single("attachment")(req, res, async (err) => {
-      if (err) return res.status(400).json({ error: err.message });
-      if (req.file) {
-        const check = checkFileContent(req.file.path, ["pdf", "office", "image"]);
-        if (!check.safe) {
-          fs.unlink(req.file.path, () => {});
-          return res.status(400).json({ error: check.reason });
-        }
-        await optimizeImageIfPossible(req.file.path, { maxDimension: 1920 });
-      }
-      try {
-        await handle(req.file ? req.file.filename : null);
-      } catch (err) {
-        res.status(500).json({ error: "Internal server error" });
-      }
-    });
-  } else {
-    handle(null).catch(() => res.status(500).json({ error: "Internal server error" }));
-  }
+  });
 });
 
 // GET /api/supervisor/assignments?status=&studentId= — full overview,
@@ -2182,6 +2472,7 @@ router.get(
     let items = rows.map((r) => assignmentRowToApi(r, todayStr));
     if (req.query.status) items = items.filter((i) => i.status === req.query.status);
     await attachSubmissionHistories(db, items);
+    await attachBatchInfo(db, items);
 
     res.json({ assignments: items });
   })
@@ -2199,6 +2490,7 @@ router.get(
     const { rows: todayRows } = await db.query("SELECT CURDATE() AS today");
     const item = assignmentRowToApi(rows[0], todayRows[0].today);
     await attachSubmissionHistories(db, [item]);
+    await attachBatchInfo(db, [item]);
     res.json(item);
   })
 );
@@ -2238,11 +2530,11 @@ router.put(
       [req.user.id, submissionRows[0].id, JSON.stringify({ score, feedback })]
     );
     await createNotification(db, {
-      recipientId: assignment.student_id,
+      recipientId: assignment.student_id || assignment.recipient_supervisor_id,
       type: "assignment",
       title: `Your assignment was graded: ${assignment.title}`,
       body: feedback || null,
-      relatedEntityType: "assignment",
+      relatedEntityType: assignment.student_id ? "assignment" : "received_assignment",
       relatedEntityId: assignmentId,
       email: {
         template: "assignmentGraded",
@@ -2300,11 +2592,11 @@ router.put(
       [req.user.id, submissionRows[0].id, JSON.stringify({ feedback })]
     );
     await createNotification(db, {
-      recipientId: assignment.student_id,
+      recipientId: assignment.student_id || assignment.recipient_supervisor_id,
       type: "assignment",
       title: `Changes requested on your assignment: ${assignment.title}`,
       body: feedback,
-      relatedEntityType: "assignment",
+      relatedEntityType: assignment.student_id ? "assignment" : "received_assignment",
       relatedEntityId: assignmentId,
       email: {
         template: "assignmentReturned",
@@ -2892,7 +3184,7 @@ router.post(
 /** Resolves this ToT's own Master Trainer (their Group's supervisor_type='primary' row), or null if no Group is assigned yet. */
 async function loadMyMasterTrainer(db, totId) {
   const { rows } = await db.query(
-    `SELECT mt.id, mt.full_name, mt.email, mt.phone, mt.photo
+    `SELECT mt.id, mt.full_name, ${supervisorEmailSql("mt")} AS email, mt.phone, mt.photo
      FROM supervisors tot
      JOIN supervisors mt ON mt.group_id = tot.group_id AND mt.supervisor_type = 'primary'
      WHERE tot.id = ?`,
@@ -3071,7 +3363,7 @@ router.get(
       [req.user.id, req.user.id, req.user.id]
     );
     res.json({
-      materials: rows.map((r) => ({ ...toMaterial(r), canDelete: Number(r.supervisor_id) === Number(req.user.id) })),
+      materials: await attachMaterialFiles(db, rows.map((r) => ({ ...toMaterial(r), canDelete: Number(r.supervisor_id) === Number(req.user.id) }))),
     });
   })
 );
@@ -3201,14 +3493,27 @@ router.post("/materials", (req, res) => {
     if (!materialsUploadGuard.markStarted(req.user.id)) {
       return res.status(409).json({ error: "Upload already in progress." });
     }
-    materialUpload.single("file")(req, res, async (err) => {
+    // Up to MAX_MATERIAL_FILES files in one material (migration 043):
+    // "files" (several) and/or the original single "file" field, which
+    // older pages and the Trainer Space form still send.
+    materialUpload.fields([
+      { name: "file", maxCount: 1 },
+      { name: "files", maxCount: MAX_MATERIAL_FILES },
+    ])(req, res, async (err) => {
+      const uploaded = [...((req.files && req.files.file) || []), ...((req.files && req.files.files) || [])];
+      const discard = () => uploaded.forEach((f) => fs.unlink(f.path, () => {}));
       if (err) {
+        discard();
         materialsUploadGuard.markFinished(req.user.id);
         if (err.code === "LIMIT_FILE_SIZE") {
-          return res.status(400).json({ error: `File is too large. The maximum allowed size is ${config.materialUploadMaxMb}MB.` });
+          return res.status(400).json({ error: `File is too large. The maximum allowed size is ${config.materialUploadMaxMb}MB per file.` });
+        }
+        if (err.code === "LIMIT_UNEXPECTED_FILE") {
+          return res.status(400).json({ error: `At most ${MAX_MATERIAL_FILES} files per material` });
         }
         return res.status(400).json({ error: err.message });
       }
+      let committed = false; // after commit, the files belong to the material: never discard them
       // Everything from here on always reaches the finally block below,
       // so a thrown error (a DB blip, anything unexpected) still sends a
       // real response instead of leaving the request hanging forever --
@@ -3216,24 +3521,28 @@ router.post("/materials", (req, res) => {
       // their click "didn't work" and click Add/Share again.
       try {
         const { title, description, materialType, studentId, idempotencyKey, targetSupervisorId, shareWithGroup, teamSection } = req.body || {};
-        if (!title || !materialType) {
-          fs.unlink(req.file.path, () => {});
+        if (!uploaded.length) return res.status(400).json({ error: "Choose at least one file" });
+        if (uploaded.length > MAX_MATERIAL_FILES) {
+          discard();
+          return res.status(400).json({ error: `At most ${MAX_MATERIAL_FILES} files per material` });
+        }
+        if (!title || !String(title).trim() || !materialType) {
+          discard();
           return res.status(400).json({ error: "title and materialType are required" });
         }
         // The schema's own CHECK constraint on learning_materials.material_type
         // is silently unenforced on MySQL below 8.0.16 (its own header
-        // comment says so) -- this route never validated independently, so a
-        // bad value would either fail with a raw DB error on a version that
-        // does enforce it, or corrupt the column silently on one that doesn't.
+        // comment says so) -- validated here independently.
         if (!MATERIAL_TYPES.includes(materialType)) {
-          fs.unlink(req.file.path, () => {});
+          discard();
           return res.status(400).json({ error: `materialType must be one of: ${MATERIAL_TYPES.join(", ")}` });
         }
 
         const existing = await findByIdempotencyKey(pool, idempotencyKey);
         if (existing) {
-          fs.unlink(req.file.path, () => {});
-          return res.status(200).json(toMaterial({ ...existing, supervisor_name: req.user.member_code }));
+          discard();
+          const [again] = await attachMaterialFiles(pool, [toMaterial({ ...existing, supervisor_name: req.user.member_code })]);
+          return res.status(200).json(again);
         }
 
         // Share with one specific ToT, or the caller's whole Group, instead
@@ -3241,52 +3550,77 @@ router.post("/materials", (req, res) => {
         // resolveMaterialTarget's comment.
         const target = await resolveMaterialTarget(pool, req.user.id, targetSupervisorId, shareWithGroup, teamSection);
         if (target.error) {
-          fs.unlink(req.file.path, () => {});
+          discard();
           return res.status(target.status).json({ error: target.error });
         }
 
-        const check = checkFileContent(req.file.path, ["pdf", "office", "image", "media"]);
-        if (!check.safe) {
-          fs.unlink(req.file.path, () => {});
-          return res.status(400).json({ error: check.reason });
+        // Every file is checked by its real content before anything is
+        // written; one bad file refuses the whole material.
+        for (const f of uploaded) {
+          const check = checkFileContent(f.path, ["pdf", "office", "image", "media"]);
+          if (!check.safe) {
+            discard();
+            return res.status(400).json({ error: uploaded.length > 1 ? `${f.originalname}: ${check.reason}` : check.reason });
+          }
         }
-        await optimizeImageIfPossible(req.file.path, { maxDimension: 1920 });
-        const fileHash = await hashFile(req.file.path);
-
+        for (const f of uploaded) {
+          await optimizeImageIfPossible(f.path, { maxDimension: 1920 });
+          f.hash = await hashFile(f.path);
+          try { f.finalSize = fs.statSync(f.path).size; } catch { f.finalSize = f.size || null; }
+        }
+        const first = uploaded[0];
         const finalStudentId = target.groupId || target.sharedWithSupervisorId ? null : studentId || null;
-        let insert;
+
+        // The material and all its file rows commit together or not at all.
+        const { getRequestClient, commitAndRelease, rollbackAndRelease } = require("../db");
+        const db = await getRequestClient();
+        let insertId;
         try {
-          insert = await pool.query(
+          const insert = await db.query(
             `INSERT INTO learning_materials (supervisor_id, student_id, group_id, shared_with_supervisor_id, visibility, team_section, title, description, material_type, filename, original_name, file_hash, idempotency_key)
              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-            [req.user.id, finalStudentId, target.groupId, target.sharedWithSupervisorId, target.visibility, target.teamSection, title, description || null, materialType, req.file.filename, req.file.originalname, fileHash, idempotencyKey || null]
+            [req.user.id, finalStudentId, target.groupId, target.sharedWithSupervisorId, target.visibility, target.teamSection, String(title).trim(), description || null, materialType, first.filename, first.originalname, first.hash, idempotencyKey || null]
           );
+          insertId = insert.insertId;
+          if (uploaded.length > 1) {
+            for (const [i, f] of uploaded.entries()) {
+              await db.query(
+                "INSERT INTO learning_material_files (material_id, filename, original_name, size_bytes, file_hash, sort_order, uploaded_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [insertId, f.filename, f.originalname, f.finalSize, f.hash, i, req.user.id]
+              );
+            }
+          }
+          await db.query(
+            "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, new_values) VALUES (?, 'material added', 'learning_materials', ?, ?)",
+            [req.user.id, insertId, JSON.stringify({ files: uploaded.map((f) => f.originalname) })]
+          );
+          await commitAndRelease(db);
+          committed = true;
         } catch (dbErr) {
+          await rollbackAndRelease(db);
           // Lost a race against a near-simultaneous request carrying the
-          // SAME idempotency key (both passed the findByIdempotencyKey
-          // check above before either committed) -- the database's own
-          // unique constraint is what actually closes that race; return
-          // the winner's row instead of a confusing duplicate-key error.
+          // SAME idempotency key -- the unique constraint closes that race;
+          // return the winner's material instead of a duplicate-key error.
           if (dbErr.code === "ER_DUP_ENTRY" && idempotencyKey) {
-            fs.unlink(req.file.path, () => {});
+            discard();
             const winner = await findByIdempotencyKey(pool, idempotencyKey);
-            if (winner) return res.status(200).json(toMaterial({ ...winner, supervisor_name: req.user.member_code }));
+            if (winner) {
+              const [w] = await attachMaterialFiles(pool, [toMaterial({ ...winner, supervisor_name: req.user.member_code })]);
+              return res.status(200).json(w);
+            }
           }
           throw dbErr;
         }
 
-        const { rows } = await pool.query("SELECT * FROM learning_materials WHERE id = ?", [insert.insertId]);
-        await pool.query(
-          "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id) VALUES (?, 'material added', 'learning_materials', ?)",
-          [req.user.id, insert.insertId]
-        );
-        res.status(201).json(toMaterial({ ...rows[0], supervisor_name: req.user.member_code }));
-        notifyMaterialRecipients(pool, req.user.id, finalStudentId, title, insert.insertId, target).catch((notifyErr) => {
+        const { rows } = await pool.query("SELECT * FROM learning_materials WHERE id = ?", [insertId]);
+        const [created] = await attachMaterialFiles(pool, [toMaterial({ ...rows[0], supervisor_name: req.user.member_code })]);
+        res.status(201).json(created);
+        notifyMaterialRecipients(pool, req.user.id, finalStudentId, String(title).trim(), insertId, target).catch((notifyErr) => {
           console.error("Failed to notify material recipients:", notifyErr);
         });
       } catch (e) {
         console.error("POST /materials failed:", e);
-        if (req.file) fs.unlink(req.file.path, () => {});
+        if (!committed) discard();
         if (!res.headersSent) res.status(500).json({ error: "Internal server error" });
       } finally {
         materialsUploadGuard.markFinished(req.user.id);
@@ -3359,10 +3693,12 @@ router.delete(
     // Re-asserting supervisor_id here (not just id) means this statement's
     // own safety no longer depends on the SELECT above never changing --
     // each is independently scoped to the caller's own materials.
+    // Every file of the material (migration 043: it may have several);
+    // learning_material_files rows go with it (ON DELETE CASCADE).
+    const filenames = await materialFilenames(db, existingRows[0]);
     await db.query("DELETE FROM learning_materials WHERE id = ? AND supervisor_id = ?", [req.params.materialId, req.user.id]);
-    if (existingRows[0].filename) {
-      const filePath = path.join(config.uploadsDir, "materials", existingRows[0].filename);
-      fs.unlink(filePath, (err) => {
+    for (const name of filenames) {
+      fs.unlink(path.join(config.uploadsDir, "materials", name), (err) => {
         if (err && err.code !== "ENOENT") console.error("Failed to delete material file:", err);
       });
     }
@@ -3421,8 +3757,7 @@ router.get(
         LIMIT 300`,
       params
     );
-    res.json({
-      items: rows.map((r) => ({
+    const teamItems = rows.map((r) => ({
         id: r.id,
         title: r.title,
         description: r.description,
@@ -3439,8 +3774,8 @@ router.get(
           : { kind: "team", groupId: r.group_id, name: r.shared_group_name },
         canEdit: Number(r.supervisor_id) === Number(req.user.id),
         canDelete: Number(r.supervisor_id) === Number(req.user.id),
-      })),
-    });
+      }));
+    res.json({ items: await attachMaterialFiles(db, teamItems) });
   })
 );
 

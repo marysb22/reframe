@@ -37,6 +37,20 @@ function parseSupervisorsField(value) {
   return [...arr].sort((a, b) => String(a.full_name || "").localeCompare(String(b.full_name || "")));
 }
 
+/** Same MariaDB/MySQL-tolerant JSON parse, for a list sorted by groupName. */
+function parseJsonList(value) {
+  let arr = value;
+  if (typeof arr === "string") {
+    try {
+      arr = JSON.parse(arr);
+    } catch {
+      arr = [];
+    }
+  }
+  if (!Array.isArray(arr)) return [];
+  return [...arr].sort((a, b) => String(a.groupName || "").localeCompare(String(b.groupName || "")));
+}
+
 function toPublicUser(row) {
   // currentYear: the same computed training-program year toProfileResponse()
   // calls `trainingYear` (Start Date + "today", via trainingTimeline.js) --
@@ -88,6 +102,12 @@ function toPublicUser(row) {
     // Supervisor-only (null for a student/admin row)
     specialization: row.specialization,
     bio: row.bio,
+    // Migration 044 -- a Master Trainer leading several Groups: on one of
+    // their extra Group accounts, the main account it belongs to; on the
+    // main account, the further Groups they lead. Undefined when the query
+    // didn't select them.
+    linkedOwnerId: row.linked_owner_id == null ? null : Number(row.linked_owner_id),
+    otherGroups: row.other_groups === undefined ? undefined : parseJsonList(row.other_groups),
   };
 }
 

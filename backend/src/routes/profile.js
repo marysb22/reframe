@@ -26,7 +26,10 @@ const { createNotification } = require("../utils/notifications");
 const { broadcastDirectMessage } = require("../realtime/chatSocket");
 const { resolveWeekRange, listRecentWeeks } = require("../utils/weekPeriod");
 const { ASSIGNMENT_WITH_SUBMISSION_SELECT, assignmentRowToApi, attachSubmissionHistories } = require("../utils/assignmentsQuery");
+const { attachBatchInfo } = require("../utils/assignmentBatches");
+const { attachMaterialFiles } = require("../utils/materialFiles");
 const { DOCUMENT_SELECT } = require("../utils/documentsQuery");
+const { ownerOf, syncLinkedProfiles, supervisorEmailSql, memberCodeSql } = require("../utils/masterAccounts");
 const {
   NOTICE,
   BANNER,
@@ -45,10 +48,10 @@ router.use(requireAuth);
 // earlier /admin/me duplicated this; removed in favor of this one).
 const PROFILE_SELECT = `
   SELECT
-    uc.id, uc.member_code, uc.role, uc.status, uc.must_change_password,
+    uc.id, ${memberCodeSql("uc")} AS member_code, uc.role, uc.status, uc.must_change_password,
     uc.created_at, uc.updated_at,
     COALESCE(a.full_name, sup.full_name, st.full_name, d.full_name) AS full_name,
-    COALESCE(a.email, sup.email, st.email, d.email) AS email,
+    COALESCE(a.email, ${supervisorEmailSql("sup")}, st.email, d.email) AS email,
     COALESCE(a.phone, sup.phone, st.phone, d.phone) AS phone,
     COALESCE(a.photo, sup.photo, st.photo, d.photo) AS photo,
     st.gender, st.date_of_birth, st.marital_status, st.address,
@@ -280,10 +283,15 @@ router.put(
       return res.status(400).json({ error: "Full name is required" });
     }
 
+    // A Master Trainer working in one of their extra Group accounts
+    // (migration 044) edits the ONE profile of the person -- their main
+    // account -- and every Group account then mirrors it.
+    const profileId = isSupervisor ? await ownerOf(db, req.user.id) : req.user.id;
+
     if (email) {
       const { rows: existing } = await db.query(`SELECT id FROM ${table} WHERE email = ? AND id != ?`, [
         email,
-        req.user.id,
+        profileId,
       ]);
       if (existing.length) return res.status(409).json({ error: "That email is already in use" });
     }
@@ -346,9 +354,10 @@ router.put(
           specialization || null,
           String(trainingStartDate).trim(),
           Number(trainingDurationYears),
-          req.user.id,
+          profileId,
         ]
       );
+      await syncLinkedProfiles(db, profileId);
     } else if (table === "designers") {
       await db.query(
         `UPDATE designers SET full_name = ?, email = ?, phone = ?, updated_at = NOW() WHERE id = ?`,
@@ -442,11 +451,15 @@ router.post("/photo", requireAuth, (req, res) => {
 
     const table = profileTableForRole(req.user.role);
     const { pool } = require("../db");
-    const { rows: prevRows } = await pool.query(`SELECT photo FROM ${table} WHERE id = ?`, [req.user.id]);
+    // One photo per person: a Master Trainer Group account sets its owner's
+    // (migration 044), mirrored to every Group account.
+    const photoOwnerId = table === "supervisors" ? await ownerOf(pool, req.user.id) : req.user.id;
+    const { rows: prevRows } = await pool.query(`SELECT photo FROM ${table} WHERE id = ?`, [photoOwnerId]);
     await pool.query(`UPDATE ${table} SET photo = ?, updated_at = NOW() WHERE id = ?`, [
       photoFilename,
-      req.user.id,
+      photoOwnerId,
     ]);
+    if (table === "supervisors") await syncLinkedProfiles(pool, photoOwnerId);
     const previousPhoto = prevRows[0] && prevRows[0].photo;
     if (previousPhoto && previousPhoto !== photoFilename) {
       fs.unlink(path.join(config.uploadsDir, "photos", previousPhoto), (err) => {
@@ -491,11 +504,13 @@ router.post("/cv", (req, res, next) => {
 
     const table = req.user.role === "trainee" ? "students" : "supervisors";
     const { pool } = require("../db");
-    const { rows: prevRows } = await pool.query(`SELECT cv_file FROM ${table} WHERE id = ?`, [req.user.id]);
+    const cvOwnerId = table === "supervisors" ? await ownerOf(pool, req.user.id) : req.user.id;
+    const { rows: prevRows } = await pool.query(`SELECT cv_file FROM ${table} WHERE id = ?`, [cvOwnerId]);
     await pool.query(`UPDATE ${table} SET cv_file = ?, updated_at = NOW() WHERE id = ?`, [
       cvFilename,
-      req.user.id,
+      cvOwnerId,
     ]);
+    if (table === "supervisors") await syncLinkedProfiles(pool, cvOwnerId);
     const previousCv = prevRows[0] && prevRows[0].cv_file;
     if (previousCv && previousCv !== cvFilename) {
       fs.unlink(path.join(config.uploadsDir, "cv", previousCv), (err) => {
@@ -1031,6 +1046,7 @@ router.get(
     let items = rows.map((r) => assignmentRowToApi(r, todayStr));
     if (req.query.status) items = items.filter((i) => i.status === req.query.status);
     await attachSubmissionHistories(db, items);
+    await attachBatchInfo(db, items);
     res.json({ assignments: items });
   })
 );
@@ -1048,6 +1064,7 @@ router.get(
     const { rows: todayRows } = await db.query("SELECT CURDATE() AS today");
     const item = assignmentRowToApi(rows[0], todayRows[0].today);
     await attachSubmissionHistories(db, [item]);
+    await attachBatchInfo(db, [item]);
     res.json(item);
   })
 );
@@ -1456,7 +1473,7 @@ router.get(
        ORDER BY lm.created_at DESC`,
       params
     );
-    res.json({ materials: rows.map(toMaterial) });
+    res.json({ materials: await attachMaterialFiles(db, rows.map(toMaterial)) });
   })
 );
 

@@ -140,7 +140,7 @@ async function getAssignmentsInRange(db, scope, start, end) {
   const { clause, params } = scopeSql(col, scope);
   const { rows } = await db.query(
     `SELECT id, title, due_date AS date FROM assignments
-     WHERE ${clause} AND due_date IS NOT NULL AND due_date BETWEEN ? AND ?`,
+     WHERE ${clause} AND student_id IS NOT NULL AND due_date IS NOT NULL AND due_date BETWEEN ? AND ?`,
     [...params, start, end]
   );
   return rows.map((r) => ({ type: "assignment", id: r.id, date: String(r.date), title: r.title || "Assignment" }));

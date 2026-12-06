@@ -12,6 +12,7 @@
 
 const { sendEmail } = require("./mailer");
 const { renderEmailTemplate } = require("./emailTemplates");
+const { supervisorEmailSql } = require("./masterAccounts");
 
 const NOTIFICATION_PREFERENCE_COLUMN = {
   message: "notify_messages",
@@ -35,7 +36,7 @@ async function getUserContactInfo(db, userId) {
   const { rows } = await db.query(
     `SELECT
        COALESCE(a.full_name, sup.full_name, st.full_name, d.full_name) AS full_name,
-       COALESCE(a.email, sup.email, st.email, d.email) AS email
+       COALESCE(a.email, ${supervisorEmailSql("sup")}, st.email, d.email) AS email
      FROM user_credentials uc
      LEFT JOIN admin_users a ON a.id = uc.id
      LEFT JOIN supervisors sup ON sup.id = uc.id

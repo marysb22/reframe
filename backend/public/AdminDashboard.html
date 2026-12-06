@@ -3000,6 +3000,19 @@
         </div>
     </div>
 
+    <!-- HOURS BY GROUP (migration 044): one trainer's own delivered hours,
+         one line per Group, each calculated separately. -->
+    <div class="modal-overlay" id="trainerHoursModal">
+        <div class="modal-box" style="max-width:880px;">
+            <h3 id="trainerHoursTitle" style="margin-bottom:4px;">Hours by Group</h3>
+            <p class="hint" style="margin:0 0 14px;">Each Group's hours are calculated separately and never mixed.</p>
+            <div id="trainerHoursBody"></div>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-secondary" onclick="document.getElementById('trainerHoursModal').classList.remove('show')">Close</button>
+            </div>
+        </div>
+    </div>
+
     <div class="modal-overlay" id="addTrainerModal">
         <div class="modal-box">
             <h3>Add Trainer</h3>
@@ -3007,7 +3020,7 @@
 
             <div class="modal-tabs">
                 <button type="button" class="modal-tab active" data-modal-tab="create" onclick="switchAddTrainerTab('create')">Create new</button>
-                <button type="button" class="modal-tab" data-modal-tab="assign" onclick="switchAddTrainerTab('assign')">Assign existing unassigned</button>
+                <button type="button" class="modal-tab" data-modal-tab="assign" onclick="switchAddTrainerTab('assign')">Assign existing</button>
             </div>
 
             <form id="addTrainerCreateForm" class="add-trainer-tab" data-tab="create">
@@ -3029,11 +3042,11 @@
             </form>
 
             <form id="addTrainerAssignForm" class="add-trainer-tab" data-tab="assign" style="display:none;">
-                <label style="margin-top:0;">Unassigned trainer</label>
+                <label style="margin-top:0;" for="atExistingTrainer">Existing trainer</label>
                 <select id="atExistingTrainer" required>
         <option value="">Select a trainer...</option>
       </select>
-                <div class="field-hint">Only Trainers not currently assigned to any group are listed.</div>
+                <div class="field-hint" id="atExistingHint">Only Trainers not currently assigned to any group are listed.</div>
                 <div class="modal-actions">
                     <button type="button" class="btn btn-secondary" onclick="closeAddTrainerModal()">Cancel</button>
                     <button type="submit" class="btn">Assign to group</button>
@@ -3214,6 +3227,7 @@
     </div>
 
     <script src="scripts/api-config.js?v=20261104"></script>
+    <script src="scripts/hours-by-group.js?v=20261207"></script>
     <script src="scripts/library-access.js?v=20261108"></script>
     <script>
         const API_BASE = window.API_BASE;
@@ -4514,6 +4528,26 @@ async function assignTrainerToGroup(trainerId, groupId) {
   });
 }
 
+// A Master Trainer can lead several Groups (migration 044): their main
+// Group plus otherGroups (each through its own linked Group account).
+function trainerGroupsCell(u) {
+  const names = [u.groupName, ...((u.otherGroups || []).map((g) => g.groupName))].filter(Boolean);
+  if (!names.length) return '<span class="pill unassigned">Unassigned</span>';
+  return names.map((n) => escapeHtml(n)).join("<br>");
+}
+
+// One trainer's own hours, Group by Group (migration 044) -- the figures
+// pay is based on. Each Group is calculated separately on the server.
+function openTrainerHours(trainerId) {
+  const u = allUsers.find((x) => x.id === trainerId);
+  document.getElementById("trainerHoursTitle").textContent = `Hours by Group${u ? " — " + u.full_name : ""}`;
+  HoursByGroup.mount(document.getElementById("trainerHoursBody"), {
+    url: `/admin/trainers/${Number(trainerId)}/hours-by-group`,
+    request: (path) => apiRequest(path),
+  });
+  document.getElementById("trainerHoursModal").classList.add("show");
+}
+
 function renderTrainersList() {
   const search = (document.getElementById("trainerSearch").value || "").toLowerCase();
   const roleFilter = document.getElementById("trainerRoleFilter").value;
@@ -4542,11 +4576,12 @@ function renderTrainersList() {
       <td><strong>${escapeHtml(u.full_name)}</strong></td>
       <td>${escapeHtml(u.memberCode)}</td>
       <td><span class="pill ${u.supervisorType === "in_training" ? "tot" : "master-trainer"}">${escapeHtml(roleDisplayLabel(u))}</span></td>
-      <td>${u.groupName ? escapeHtml(u.groupName) : '<span class="pill unassigned">Unassigned</span>'}</td>
+      <td>${trainerGroupsCell(u)}</td>
       <td><span class="pill ${u.status}">${escapeHtml(u.status)}</span></td>
       <td>${u.bio || u.specialization ? '<span class="pill active">Yes</span>' : '<span class="pill unassigned">No</span>'}</td>
       <td>
         <button class="icon-btn" title="Reassign group" onclick="openReassignTrainer(${u.id}, '${escapeHtml(u.full_name)}', ${u.groupId || "null"})"><i class="fa fa-people-arrows"></i></button>
+        <button class="icon-btn" title="Hours by Group" aria-label="Hours by Group for ${escapeHtml(u.full_name)}" onclick="openTrainerHours(${u.id})"><i class="fa fa-clock"></i></button>
         <button class="icon-btn" title="View CV" onclick="showSection('cvs'); openCvDetail(${u.id});"><i class="fa fa-id-card-clip"></i></button>
         <button class="icon-btn" title="Reset password" onclick="confirmResetPassword(${u.id}, '${escapeHtml(u.full_name)}')"><i class="fa fa-key"></i></button>
         <button class="icon-btn" title="${u.status === "active" ? "Suspend" : "Activate"}" onclick="confirmToggleStatus(${u.id}, '${u.status}', '${escapeHtml(u.full_name)}')"><i class="fa ${u.status === "active" ? "fa-user-slash" : "fa-user-check"}"></i></button>
@@ -4713,9 +4748,33 @@ function openAddTrainerModal(groupId, forceRole) {
   }
 
   const unassigned = allUsers.filter((u) => u.role === "supervisor" && !u.groupId);
+  // Migration 044: a Group with no Master Trainer can also get one who
+  // already leads other Groups -- this Group is ADDED to theirs, they keep
+  // the others and switch between them from their console.
+  const groupHasMaster = !!(group && group.masterTrainer);
+  const leading = groupHasMaster
+    ? []
+    : allUsers.filter(
+        (u) =>
+          u.role === "supervisor" && u.supervisorType === "primary" && u.status === "active" && u.groupId &&
+          u.groupId !== groupId && !(u.otherGroups || []).some((g) => g.groupId === groupId)
+      );
   const select = document.getElementById("atExistingTrainer");
   select.innerHTML = '<option value="">Select a trainer...</option>' +
-    unassigned.map((u) => `<option value="${u.id}">${escapeHtml(u.full_name)} (${escapeHtml(roleDisplayLabel(u))})</option>`).join("");
+    (unassigned.length
+      ? `<optgroup label="Not in any group">${unassigned.map((u) => `<option value="${u.id}">${escapeHtml(u.full_name)} (${escapeHtml(roleDisplayLabel(u))})</option>`).join("")}</optgroup>`
+      : "") +
+    (leading.length
+      ? `<optgroup label="Master Trainers who already lead a group">${leading
+          .map((u) => {
+            const groups = [u.groupName, ...(u.otherGroups || []).map((g) => g.groupName)].filter(Boolean).join(", ");
+            return `<option value="${u.id}" data-add-group="1">${escapeHtml(u.full_name)} — also leads ${escapeHtml(groups)}</option>`;
+          })
+          .join("")}</optgroup>`
+      : "");
+  document.getElementById("atExistingHint").textContent = leading.length
+    ? "A Master Trainer who already leads a group keeps it: this group is added to theirs, and they switch between their groups from their console."
+    : "Only Trainers not currently assigned to any group are listed.";
 
   switchAddTrainerTab(unassigned.length ? "create" : "create");
   document.getElementById("addTrainerModal").classList.add("show");
@@ -4753,13 +4812,35 @@ document.getElementById("addTrainerCreateForm").addEventListener("submit", async
 
 document.getElementById("addTrainerAssignForm").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const trainerId = Number(document.getElementById("atExistingTrainer").value);
+  const select = document.getElementById("atExistingTrainer");
+  const trainerId = Number(select.value);
   if (!trainerId) return showToast("Select a trainer", "error");
+  const chosen = select.selectedOptions[0];
+
+  if (chosen && chosen.dataset.addGroup) {
+    // Keeps their current group(s) and adds this one (migration 044).
+    const person = allUsers.find((u) => u.id === trainerId);
+    const group = allGroups.find((g) => g.id === addTrainerGroupId);
+    const added = await apiRequest(`/admin/groups/${addTrainerGroupId}/master-trainer`, {
+      method: "POST",
+      body: JSON.stringify({ masterTrainerId: trainerId }),
+    });
+    if (!added) return;
+    showSuccessNotification(
+      "Master Trainer Added",
+      `${person ? person.full_name : "The Master Trainer"} now also leads ${group ? group.name : "this group"}. They keep their other groups and switch between them from the Group menu in their console.`,
+      7000
+    );
+    closeAddTrainerModal();
+    await Promise.all([loadUsers(), loadGroups()]);
+    renderGroupDetail();
+    return;
+  }
 
   const result = await assignTrainerToGroup(trainerId, addTrainerGroupId);
   if (!result) return;
 
-  showSuccessNotification("Trainer Added", "The Trainer (ToT) has been added to the group successfully.");
+  showSuccessNotification("Trainer Added", "The Trainer has been added to the group successfully.");
   closeAddTrainerModal();
   await Promise.all([loadUsers(), loadGroups()]);
   renderGroupDetail();

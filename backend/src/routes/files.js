@@ -203,10 +203,16 @@ const AUTHORIZERS = Object.assign(Object.create(null), {
   materials: async (user, filename, ctx = {}) => {
     // A row's cover_image is a second, independent filename (the Library
     // feature's book cover) -- matched here too, since it's served from
-    // this same /uploads/materials/ folder.
+    // this same /uploads/materials/ folder. A material with several files
+    // (migration 043) keeps its extra files in learning_material_files:
+    // such a file resolves to ITS material and gets exactly the same rules
+    // as the material's main file -- never broader.
     const { rows } = await pool.query(
-      "SELECT id, material_type, supervisor_id, admin_id, student_id, group_id, shared_with_supervisor_id, visibility, filename, cover_image, file_hash FROM learning_materials WHERE filename = ? OR cover_image = ?",
-      [filename, filename]
+      `SELECT id, material_type, supervisor_id, admin_id, student_id, group_id, shared_with_supervisor_id, visibility, filename, cover_image, file_hash
+         FROM learning_materials
+        WHERE filename = ? OR cover_image = ?
+           OR id = (SELECT material_id FROM learning_material_files WHERE filename = ? LIMIT 1)`,
+      [filename, filename, filename]
     );
     if (!rows.length) return false;
     const {
@@ -287,30 +293,64 @@ const AUTHORIZERS = Object.assign(Object.create(null), {
     return false;
   },
 
+  // A submission: the trainee who submitted it, or -- for an assignment
+  // addressed to a supervisor (migration 042) -- the supervisor who
+  // submitted it; plus the assignment's creator, who reviews it.
   submissions: async (user, filename) => {
     const { rows } = await pool.query(
-      `SELECT a.student_id, a.supervisor_id FROM assignment_submissions s
+      `SELECT a.student_id, a.supervisor_id, s.submitted_by_supervisor_id FROM assignment_submissions s
        JOIN assignments a ON a.id = s.assignment_id WHERE s.filename = ?`,
       [filename]
     );
     if (!rows.length) return false;
-    const { student_id: studentId, supervisor_id: supervisorId } = rows[0];
+    const { student_id: studentId, supervisor_id: supervisorId, submitted_by_supervisor_id: submitter } = rows[0];
     if (user.role === "admin") return true;
-    if (user.role === "trainee") return Number(user.id) === studentId;
-    if (user.role === "supervisor") return Number(user.id) === supervisorId;
+    if (user.role === "trainee") return studentId != null && Number(user.id) === Number(studentId);
+    if (user.role === "supervisor") {
+      return Number(user.id) === Number(supervisorId) || (submitter != null && Number(user.id) === Number(submitter));
+    }
     return false;
   },
 
-  // One assignment sent to several trainees is one row PER TRAINEE, all
-  // pointing at the same attachment file -- so every row must be checked,
-  // not only the first one found (which refused every trainee but one).
-  assignments: async (user, filename) => fileOwnedByRow("assignments", user, filename),
+  // An assignment's instructions file: its creator or any of ITS recipients.
+  // Two sources: the single attachment_filename of an older assignment (one
+  // file shared by every recipient row -- checked across ALL of them, not
+  // just the first row found), or an assignment_attachments row (migration
+  // 042), which belongs to one assignment batch.
+  assignments: async (user, filename) => {
+    if (user.role === "admin") {
+      const { rows: any } = await pool.query(
+        `SELECT 1 FROM assignments WHERE attachment_filename = ?
+         UNION ALL SELECT 1 FROM assignment_attachments WHERE filename = ? LIMIT 1`,
+        [filename, filename]
+      );
+      return any.length > 0;
+    }
+    const recipientCol = user.role === "trainee" ? "a.student_id" : user.role === "supervisor" ? "a.recipient_supervisor_id" : null;
+    if (!recipientCol) return false;
+    const creatorClause = user.role === "supervisor" ? "OR a.supervisor_id = ?" : "";
+    const params = user.role === "supervisor" ? [user.id, user.id] : [user.id];
+    const { rows: legacy } = await pool.query(
+      `SELECT 1 FROM assignments a WHERE a.attachment_filename = ? AND (${recipientCol} = ? ${creatorClause}) LIMIT 1`,
+      [filename, ...params]
+    );
+    if (legacy.length) return true;
+    const { rows: batched } = await pool.query(
+      `SELECT 1 FROM assignment_attachments aa
+         JOIN assignments a ON a.batch_id = aa.batch_id
+        WHERE aa.filename = ? AND (${recipientCol} = ? ${creatorClause}) LIMIT 1`,
+      [filename, ...params]
+    );
+    return batched.length > 0;
+  },
 
   // Training/supervision activity attachments (the group-based "Add
   // Session" flow) -- same ownership shape as assignments above: the
   // trainee it's for, or the exact supervisor (ToT/Master Trainer) who
   // logged it.
-  // A group session's attachment is likewise shared by every trainee row.
+  // A group session's attachment is shared by every trainee row, so every
+  // row is checked -- not only the first one found (which refused every
+  // trainee of the session but one).
   sessions: async (user, filename) => fileOwnedByRow("sessions", user, filename),
 
   // A Notes record's own optional "Memo" attachment -- same ownership

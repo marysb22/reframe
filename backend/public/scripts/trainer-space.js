@@ -87,7 +87,7 @@
           <span dir="auto"><i class="fa fa-user"></i> ${escapeHtml(item.uploadedBy.name || "")} (${escapeHtml(item.uploadedBy.role)})</span>
           <span><i class="fa fa-calendar"></i> ${fmtDate(item.createdAt)}</span>
           <span dir="auto"><i class="fa fa-lock"></i> ${escapeHtml(sharedWithText(item))}</span>
-          ${item.originalName ? `<span dir="auto"><i class="fa fa-paperclip"></i> ${escapeHtml(item.originalName)}</span>` : ""}
+          ${filesHtml(item)}
         </div>
       </div>
       <div class="ts-actions">
@@ -96,6 +96,17 @@
         ${item.canDelete ? `<button type="button" class="ts-del"><i class="fa fa-trash"></i> Delete</button>` : ""}
       </div>
     </li>`;
+  }
+
+  // Every file of the item, each its own download link (one file: its name,
+  // as before).
+  function filesHtml(item) {
+    const files = Array.isArray(item.files) && item.files.length ? item.files : item.filename ? [{ filename: item.filename, originalName: item.originalName }] : [];
+    if (!files.length) return "";
+    if (files.length === 1) return `<span dir="auto"><i class="fa fa-paperclip"></i> ${escapeHtml(files[0].originalName || "")}</span>`;
+    return `<span><i class="fa fa-layer-group"></i> ${files.length} files:</span>` + files
+      .map((f) => `<a dir="auto" href="${UPLOADS}/materials/${encodeURIComponent(f.filename)}${TOKEN_Q}" target="_blank" rel="noopener" style="color:var(--primary);">${escapeHtml(f.originalName || f.filename)}</a>`)
+      .join("");
   }
 
   async function load(container) {
@@ -151,7 +162,7 @@
         <label>Content<select name="kind"><option value="file">Upload a file</option><option value="link">A link</option></select></label>
       </div>
       <div class="ts-row ts-file-row">
-        <label>File<input type="file" name="file"></label>
+        <label>Files<input type="file" name="file" multiple></label>
         <label>File type<select name="materialType">${FILE_TYPES.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label>
       </div>
       <label class="ts-link-row" style="display:none;">Link (https://...)<input type="url" name="externalUrl" dir="ltr"></label>`
@@ -164,6 +175,8 @@
     const form = host.querySelector("form");
     form.querySelector(".ts-cancel").onclick = () => (host.innerHTML = "");
     if (!editing) {
+      // Several files in one item (migration 043).
+      if (window.MaterialFiles) MaterialFiles.enhanceInput(form.elements.file);
       const kind = form.elements.kind;
       kind.onchange = () => {
         form.querySelector(".ts-file-row").style.display = kind.value === "file" ? "" : "none";
@@ -210,13 +223,13 @@
               body: JSON.stringify({ title, description, materialType: "link", externalUrl, teamSection: section, idempotencyKey, ...target }),
             });
           } else {
-            const file = form.elements.file.files[0];
-            if (!file) return showToast("Choose a file to upload", "error");
+            const chosen = window.MaterialFiles ? MaterialFiles.files(form.elements.file) : Array.from(form.elements.file.files || []);
+            if (!chosen.length) return showToast("Choose at least one file to upload", "error");
             const fd = new FormData();
             Object.entries({ title, description, materialType: form.elements.materialType.value, teamSection: section, idempotencyKey, ...target }).forEach(
               ([k, v]) => fd.append(k, v)
             );
-            fd.append("file", file);
+            chosen.forEach((f) => fd.append("files", f));
             r = await apiRequest("/supervisor/materials", { method: "POST", body: fd });
           }
           if (!r) return;
