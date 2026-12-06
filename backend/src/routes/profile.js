@@ -247,13 +247,23 @@ router.put(
     // stay optional). Checked before any write so a rejected save never
     // partially applies, and reported together in one response so the
     // person sees every gap at once instead of fixing one field per submit.
+    // A Master Trainer is not in training: their Settings form has no
+    // Training Information, so those two fields are optional for them
+    // (checked and saved when sent, otherwise left as they are). Trainees
+    // and ToTs must still fill them in.
+    let isMasterTrainer = false;
+    if (isSupervisor) {
+      const { rows: typeRows } = await db.query("SELECT supervisor_type FROM supervisors WHERE id = ?", [req.user.id]);
+      isMasterTrainer = !!typeRows[0] && typeRows[0].supervisor_type === "primary";
+    }
+    const hasStart = trainingStartDate !== undefined && trainingStartDate !== null && String(trainingStartDate).trim() !== "";
+    const hasDuration = trainingDurationYears !== undefined && trainingDurationYears !== null && String(trainingDurationYears).trim() !== "";
+    const trainingRequired = isStudent || (isSupervisor && !isMasterTrainer);
     if (isStudent || isSupervisor) {
       const missingFields = [];
       if (!full_name || !String(full_name).trim()) missingFields.push("Full name");
-      if (!trainingStartDate || !String(trainingStartDate).trim()) missingFields.push("Training Start Date");
-      if (trainingDurationYears === undefined || trainingDurationYears === null || String(trainingDurationYears).trim() === "") {
-        missingFields.push("Training Duration");
-      }
+      if (trainingRequired && !hasStart) missingFields.push("Training Start Date");
+      if (trainingRequired && !hasDuration) missingFields.push("Training Duration");
       if (isStudent) {
         if (!emergencyContactName || !String(emergencyContactName).trim()) missingFields.push("Emergency contact name");
         if (!emergencyContactRelationship || !String(emergencyContactRelationship).trim()) missingFields.push("Relationship");
@@ -270,11 +280,11 @@ router.put(
       // present but not well-formed must fail the save just as clearly as
       // absent. Client-side pre-checks this too, but that can be bypassed
       // (devtools, a direct API call), so this is the authoritative check.
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(trainingStartDate).trim())) {
+      if (hasStart && !/^\d{4}-\d{2}-\d{2}$/.test(String(trainingStartDate).trim())) {
         return res.status(400).json({ error: "Training Start Date must be a valid date (YYYY-MM-DD)" });
       }
       const durationNum = Number(trainingDurationYears);
-      if (!Number.isInteger(durationNum) || durationNum < 1 || durationNum > 10) {
+      if (hasDuration && (!Number.isInteger(durationNum) || durationNum < 1 || durationNum > 10)) {
         return res.status(400).json({ error: "Training Duration must be a whole number of years between 1 and 10" });
       }
     } else if (!full_name || !String(full_name).trim()) {
@@ -344,7 +354,7 @@ router.put(
       await db.query(
         `UPDATE supervisors SET
           full_name = ?, email = ?, phone = ?, bio = ?, specialization = ?,
-          training_start_date = ?, training_duration_years = ?,
+          training_start_date = COALESCE(?, training_start_date), training_duration_years = COALESCE(?, training_duration_years),
           updated_at = NOW()
          WHERE id = ?`,
         [
@@ -353,8 +363,9 @@ router.put(
           phone || null,
           bio || null,
           specialization || null,
-          String(trainingStartDate).trim(),
-          Number(trainingDurationYears),
+          // Not sent (a Master Trainer's Settings form): keep the stored values.
+          hasStart ? String(trainingStartDate).trim() : null,
+          hasDuration ? Number(trainingDurationYears) : null,
           profileId,
         ]
       );
