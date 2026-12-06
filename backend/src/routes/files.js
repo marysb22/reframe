@@ -75,6 +75,35 @@ async function isCaseloadMatch(supervisorId, studentId) {
   return rows.length > 0;
 }
 
+/** True if `userId` is the Master Trainer (supervisor_type 'primary') of the
+ *  Group that supervisor `authorId` belongs to. */
+async function isMasterTrainerOf(userId, authorId) {
+  const { rows } = await pool.query(
+    `SELECT 1 FROM supervisors mt JOIN supervisors author ON author.group_id = mt.group_id
+      WHERE mt.id = ? AND mt.supervisor_type = 'primary' AND author.id = ? AND mt.group_id IS NOT NULL`,
+    [userId, authorId]
+  );
+  return rows.length > 0;
+}
+
+/** For a table whose rows each carry (student_id, supervisor_id,
+ *  attachment_filename), where one file may be shared by MANY rows: allowed
+ *  if ANY row with this file belongs to the user -- the trainee it is for,
+ *  or the supervisor who created it. `table` is a fixed literal, never input. */
+async function fileOwnedByRow(table, user, filename) {
+  if (user.role === "admin") {
+    const { rows } = await pool.query(`SELECT 1 FROM ${table} WHERE attachment_filename = ? LIMIT 1`, [filename]);
+    return rows.length > 0;
+  }
+  const column = user.role === "trainee" ? "student_id" : user.role === "supervisor" ? "supervisor_id" : null;
+  if (!column) return false;
+  const { rows } = await pool.query(
+    `SELECT 1 FROM ${table} WHERE attachment_filename = ? AND ${column} = ? LIMIT 1`,
+    [filename, user.id]
+  );
+  return rows.length > 0;
+}
+
 // One authorizer per upload subfolder -- (user, filename) -> boolean.
 // Each mirrors the exact same ownership/caseload rule already enforced by
 // the route that lists or manages that file type elsewhere in the app.
@@ -240,7 +269,14 @@ const AUTHORIZERS = Object.assign(Object.create(null), {
     // still be refused server-side, same spirit as every other ownership
     // check in this function.
     if (noticeRequiredForRole(user.role) && !(await hasAcceptedCurrentVersion(pool, user.id))) return false;
-    if (user.role === "supervisor") return Number(user.id) === supervisorId;
+    if (user.role === "supervisor") {
+      if (Number(user.id) === Number(supervisorId)) return true;
+      // The Master Trainer of the author's Group: GET /master-trainer/materials
+      // lists every material of the Group's trainers, so its Open/Download
+      // must work for them too (it used to answer 403 for every material a
+      // ToT had shared). Other ToTs of the Group stay refused.
+      return isMasterTrainerOf(user.id, supervisorId);
+    }
     if (user.role === "trainee") {
       // NULL student_id = shared with the whole caseload, not one specific
       // trainee -- authorized if this trainee is currently assigned to
@@ -265,35 +301,17 @@ const AUTHORIZERS = Object.assign(Object.create(null), {
     return false;
   },
 
-  assignments: async (user, filename) => {
-    const { rows } = await pool.query(
-      "SELECT student_id, supervisor_id FROM assignments WHERE attachment_filename = ?",
-      [filename]
-    );
-    if (!rows.length) return false;
-    const { student_id: studentId, supervisor_id: supervisorId } = rows[0];
-    if (user.role === "admin") return true;
-    if (user.role === "trainee") return Number(user.id) === studentId;
-    if (user.role === "supervisor") return Number(user.id) === supervisorId;
-    return false;
-  },
+  // One assignment sent to several trainees is one row PER TRAINEE, all
+  // pointing at the same attachment file -- so every row must be checked,
+  // not only the first one found (which refused every trainee but one).
+  assignments: async (user, filename) => fileOwnedByRow("assignments", user, filename),
 
   // Training/supervision activity attachments (the group-based "Add
   // Session" flow) -- same ownership shape as assignments above: the
   // trainee it's for, or the exact supervisor (ToT/Master Trainer) who
   // logged it.
-  sessions: async (user, filename) => {
-    const { rows } = await pool.query(
-      "SELECT student_id, supervisor_id FROM sessions WHERE attachment_filename = ?",
-      [filename]
-    );
-    if (!rows.length) return false;
-    const { student_id: studentId, supervisor_id: supervisorId } = rows[0];
-    if (user.role === "admin") return true;
-    if (user.role === "trainee") return Number(user.id) === studentId;
-    if (user.role === "supervisor") return Number(user.id) === supervisorId;
-    return false;
-  },
+  // A group session's attachment is likewise shared by every trainee row.
+  sessions: async (user, filename) => fileOwnedByRow("sessions", user, filename),
 
   // A Notes record's own optional "Memo" attachment -- same ownership
   // shape as a session/assignment attachment: the trainee it's about, or
