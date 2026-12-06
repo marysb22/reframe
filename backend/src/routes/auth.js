@@ -221,7 +221,8 @@ router.post(
     if (!identifier || !String(identifier).trim()) {
       return res.status(400).json({ error: "Enter your email address or Member ID" });
     }
-    const { message } = await requestReset(db, { identifier, ip: req.ip });
+    const { message, status, error } = await requestReset(db, { identifier, ip: req.ip });
+    if (error) return res.status(status || 400).json({ error });
     res.json({ message });
   })
 );

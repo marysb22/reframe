@@ -34,6 +34,9 @@ const MAX_VERIFY_ATTEMPTS = 5;
 const GENERIC_SENT_MESSAGE = "If an account matches the information provided, a verification code has been sent.";
 const EMAIL_UNAVAILABLE_MESSAGE =
   "Password reset via email is currently unavailable. Please contact your administrator for help resetting your password.";
+const NO_EMAIL_MESSAGE =
+  "No email address is registered for this account, so a code can't be sent. Ask your administrator to add your email, then try again.";
+const SEND_FAILED_MESSAGE = "We couldn't send the email right now. Please try again in a few minutes.";
 
 /**
  * Resolves a Member ID or email address to an account, across every role
@@ -63,20 +66,28 @@ function generateCode() {
 }
 
 /**
- * Step 1: request a reset code. ALWAYS resolves (never throws for "not
- * found") -- the caller (auth.js) sends the same response either way. Only
- * actually creates a code + sends an email when every check passes:
- * identifier resolves to a real account, that account has an email on
- * file, and none of the rate limits are currently tripped.
+ * Step 1: request a reset code. The code only ever goes to the account's
+ * own email -- it is never returned to the page. Returns { message } when a
+ * code was sent (or for an identifier that matches no account, which stays
+ * indistinguishable), or { status, error } when nothing can be sent:
+ *   - email sending isn't set up on the server (503);
+ *   - the account has no email on file (400) -- the person must have one
+ *     added by their administrator first; nothing is shown on screen
+ *     instead;
+ *   - the email could not be sent (502).
+ * Rate-limited requests keep the generic message.
  */
 async function requestReset(db, { identifier, ip }) {
   if (!isEmailConfigured()) {
-    return { message: EMAIL_UNAVAILABLE_MESSAGE };
+    return { status: 503, error: EMAIL_UNAVAILABLE_MESSAGE };
   }
 
   const user = await findUserByIdentifier(db, identifier);
-  if (!user || !user.email) {
+  if (!user) {
     return { message: GENERIC_SENT_MESSAGE };
+  }
+  if (!user.email) {
+    return { status: 400, error: NO_EMAIL_MESSAGE };
   }
 
   const { rows: recentForUser } = await db.query(
@@ -122,6 +133,9 @@ async function requestReset(db, { identifier, ip }) {
     [user.id, user.id]
   );
 
+  // Sent before answering, so the page only moves on to "enter the code"
+  // when the email really left; a failed send removes the unusable code.
+  let sent = false;
   try {
     const contact = await getUserContactInfo(db, user.id);
     const rendered = renderEmailTemplate("passwordReset", {
@@ -129,11 +143,16 @@ async function requestReset(db, { identifier, ip }) {
       code,
       expiresInMinutes: CODE_EXPIRY_MINUTES,
     });
-    if (rendered && contact && contact.email) {
-      sendEmail({ to: contact.email, subject: rendered.subject, text: rendered.text, html: rendered.html }).catch(() => {});
+    const to = (contact && contact.email) || user.email;
+    if (rendered && to) {
+      sent = (await sendEmail({ to, subject: rendered.subject, text: rendered.text, html: rendered.html })).sent === true;
     }
   } catch (err) {
     console.error("[passwordReset] Could not send reset email:", err.message);
+  }
+  if (!sent) {
+    await db.query("DELETE FROM password_reset_tokens WHERE user_id = ? AND used_at IS NULL", [user.id]);
+    return { status: 502, error: SEND_FAILED_MESSAGE };
   }
 
   return { message: GENERIC_SENT_MESSAGE };
