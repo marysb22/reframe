@@ -544,8 +544,17 @@ router.get(
        ORDER BY sup.full_name`, [groupId]
         );
         const { rows: countRows } = await db.query("SELECT COUNT(*) AS count FROM students WHERE group_id = ?", [groupId]);
+        // The other Master Trainers leading this Group with her (as equals --
+        // they share everything in it; utils/groupTeam.js).
+        const { rows: coMasterTrainers } = await db.query(
+            `SELECT uc.id, uc.member_code, uc.status, sup.full_name, sup.phone, sup.photo
+       FROM supervisors sup
+       JOIN user_credentials uc ON uc.id = sup.id
+       WHERE sup.group_id = ? AND sup.supervisor_type = 'primary' AND sup.id <> ?
+       ORDER BY sup.full_name`, [groupId, req.masterTrainer.id]
+        );
 
-        res.json({ groupLabel: groupRows[0]?.name || "My Group", tots, traineeCount: countRows[0].count });
+        res.json({ groupLabel: groupRows[0]?.name || "My Group", tots, coMasterTrainers, traineeCount: countRows[0].count });
     })
 );
 
@@ -1436,7 +1445,14 @@ router.patch(
             return res.status(403).json({ error: "One or more selected TOTs are not in your Group" });
         }
 
-        await db.query("DELETE FROM supervisor_students WHERE student_id = ?", [studentId]);
+        // Only the ToT links are replaced: the Group's Master Trainers keep
+        // their own link to the trainee (it used to be deleted here too).
+        await db.query(
+          `DELETE ss FROM supervisor_students ss
+             JOIN supervisors s ON s.id = ss.supervisor_id
+            WHERE ss.student_id = ? AND s.supervisor_type = 'in_training'`,
+          [studentId]
+        );
         for (const totId of totIds) {
             await db.query(
                 "INSERT INTO supervisor_students (supervisor_id, student_id, assigned_by) VALUES (?, ?, ?)",
@@ -1630,10 +1646,10 @@ router.get(
        JOIN hour_types ht ON ht.code = so.session_type
        LEFT JOIN sessions s ON s.occasion_id = so.id
        LEFT JOIN attendance a ON a.session_id = s.id
-       WHERE so.supervisor_id = ? AND so.series_id IS NULL
+       WHERE so.supervisor_id IN (?) AND so.series_id IS NULL
        GROUP BY so.id
        ORDER BY so.session_date DESC, so.created_at DESC`,
-            [req.masterTrainer.id]
+            [req.masterTrainer.teamIds]
         );
         res.json({
             occasions: await attachContributions(db, rows.map((r) => ({
@@ -1671,8 +1687,8 @@ router.get(
        LEFT JOIN supervisors provider ON provider.id = so.provided_by_supervisor_id
        LEFT JOIN guest_trainers guest_provider ON guest_provider.id = so.provided_by_guest_trainer_id
        LEFT JOIN external_trainers external_provider ON external_provider.id = so.provided_by_external_trainer_id
-       WHERE so.id = ? AND so.supervisor_id = ?`,
-            [occasionId, req.masterTrainer.id]
+       WHERE so.id = ? AND so.supervisor_id IN (?)`,
+            [occasionId, req.masterTrainer.teamIds]
         );
         if (!occRows.length) return res.status(404).json({ error: "Session occasion not found" });
         const o = occRows[0];
@@ -1722,7 +1738,7 @@ router.put(
 
         const result = await recordSessionOccasionAttendance(db, {
             occasionId,
-            supervisorId: req.masterTrainer.id,
+            supervisorId: req.masterTrainer.teamIds,
             recordedBy: req.masterTrainer.id,
             entries,
         });
@@ -1749,13 +1765,13 @@ router.put(
         const providers = await resolveProviders(db, {
             groupId: req.masterTrainer.groupId,
             body: req.body,
-            existing: await existingProvidersForOccasion(db, occasionId, req.masterTrainer.id),
+            existing: await existingProvidersForOccasion(db, occasionId, req.masterTrainer.teamIds),
         });
         if (providers.error) return res.status(400).json({ error: providers.error });
 
         const result = await updateSessionOccasion(db, {
             occasionId,
-            supervisorId: req.masterTrainer.id,
+            supervisorId: req.masterTrainer.teamIds,
             date,
             time,
             durationMinutes,
@@ -1778,7 +1794,7 @@ router.put(
 router.delete(
     "/group-sessions/:id",
     asyncRoute(async (req, res, db) => {
-        const result = await deleteSessionOccasion(db, { occasionId: Number(req.params.id), supervisorId: req.masterTrainer.id });
+        const result = await deleteSessionOccasion(db, { occasionId: Number(req.params.id), supervisorId: req.masterTrainer.teamIds });
         if (result.error) return res.status(404).json({ error: result.error });
         if (result.attachmentFilename) {
             const filePath = path.join(config.uploadsDir, "sessions", result.attachmentFilename);
@@ -1822,9 +1838,9 @@ router.get(
               ss.provided_by_guest_trainer_id AS provided_by_guest_id, ss.provided_by_external_trainer_id AS provided_by_external_id
        FROM session_series ss
        JOIN hour_types ht ON ht.code = ss.session_type
-       WHERE ss.supervisor_id = ?
+       WHERE ss.supervisor_id IN (?)
        ORDER BY start_date DESC, ss.created_at DESC`,
-            [req.masterTrainer.id]
+            [req.masterTrainer.teamIds]
         );
         // Who delivered each Session is summarized from its days -- see
         // utils/seriesProviders.js for why the series row's own provider isn't.
@@ -1870,8 +1886,8 @@ router.get(
        LEFT JOIN supervisors provider ON provider.id = ss.provided_by_supervisor_id
        LEFT JOIN guest_trainers guest_provider ON guest_provider.id = ss.provided_by_guest_trainer_id
        LEFT JOIN external_trainers external_provider ON external_provider.id = ss.provided_by_external_trainer_id
-       WHERE ss.id = ? AND ss.supervisor_id = ?`,
-            [seriesId, req.masterTrainer.id]
+       WHERE ss.id = ? AND ss.supervisor_id IN (?)`,
+            [seriesId, req.masterTrainer.teamIds]
         );
         if (!seriesRows.length) return res.status(404).json({ error: "Session not found" });
         const sr = seriesRows[0];
@@ -1969,7 +1985,7 @@ router.put(
             groupId: req.masterTrainer.groupId,
             body: req.body,
             days: prepared.days,
-            existing: await existingProvidersForSeries(db, seriesId, req.masterTrainer.id),
+            existing: await existingProvidersForSeries(db, seriesId, req.masterTrainer.teamIds),
         });
         if (providers.error) return res.status(400).json({ error: providers.error });
 
@@ -1979,7 +1995,7 @@ router.put(
         );
         const result = await updateSessionSeries(db, {
             seriesId,
-            supervisorId: req.masterTrainer.id,
+            supervisorId: req.masterTrainer.teamIds,
             sessionType,
             title,
             notes,
@@ -1998,7 +2014,7 @@ router.put(
 router.delete(
     "/group-session-series/:id",
     asyncRoute(async (req, res, db) => {
-        const result = await deleteSessionSeries(db, { seriesId: Number(req.params.id), supervisorId: req.masterTrainer.id });
+        const result = await deleteSessionSeries(db, { seriesId: Number(req.params.id), supervisorId: req.masterTrainer.teamIds });
         if (result.error) return res.status(404).json({ error: result.error });
         for (const filename of result.attachmentFilenames) {
             const filePath = path.join(config.uploadsDir, "sessions", filename);
@@ -2112,10 +2128,10 @@ router.get(
        LEFT JOIN external_trainers external_provider ON external_provider.id = tso.provided_by_external_trainer_id
        LEFT JOIN tot_training_sessions ts ON ts.occasion_id = tso.id
        LEFT JOIN tot_training_attendance ta ON ta.session_id = ts.id
-       WHERE tso.master_trainer_id = ?
+       WHERE tso.master_trainer_id IN (?)
        GROUP BY tso.id
        ORDER BY tso.session_date DESC, tso.created_at DESC`,
-            [req.masterTrainer.id]
+            [req.masterTrainer.teamIds]
         );
         res.json({
             occasions: await attachContributions(db, rows.map((r) => ({
@@ -2151,8 +2167,8 @@ router.get(
        LEFT JOIN supervisors provider ON provider.id = tso.provided_by_supervisor_id
        LEFT JOIN guest_trainers guest_provider ON guest_provider.id = tso.provided_by_guest_trainer_id
        LEFT JOIN external_trainers external_provider ON external_provider.id = tso.provided_by_external_trainer_id
-       WHERE tso.id = ? AND tso.master_trainer_id = ?`,
-            [occasionId, req.masterTrainer.id]
+       WHERE tso.id = ? AND tso.master_trainer_id IN (?)`,
+            [occasionId, req.masterTrainer.teamIds]
         );
         if (!occRows.length) return res.status(404).json({ error: "Session occasion not found" });
         const o = occRows[0];
@@ -2198,7 +2214,7 @@ router.put(
 
         const result = await recordTotSessionOccasionAttendance(db, {
             occasionId,
-            masterTrainerId: req.masterTrainer.id,
+            masterTrainerId: req.masterTrainer.teamIds,
             recordedBy: req.masterTrainer.id,
             entries,
         });
@@ -3271,7 +3287,7 @@ router.put(
     asyncRoute(async(req, res, db) => {
         const { id: masterTrainerId } = req.masterTrainer;
         const eventId = req.params.id;
-        const { rows: existingRows } = await db.query("SELECT * FROM calendar_events WHERE id = ? AND owner_id = ?", [eventId, masterTrainerId]);
+        const { rows: existingRows } = await db.query("SELECT * FROM calendar_events WHERE id = ? AND owner_id IN (?)", [eventId, req.masterTrainer.teamIds]);
         if (!existingRows.length) return res.status(404).json({ error: "Event not found" });
 
         const { title, description, date, time } = req.body || {};
@@ -3292,7 +3308,7 @@ router.delete(
     "/calendar-events/:id",
     asyncRoute(async(req, res, db) => {
         const { id: masterTrainerId } = req.masterTrainer;
-        const { affectedRows } = await db.query("DELETE FROM calendar_events WHERE id = ? AND owner_id = ?", [req.params.id, masterTrainerId]);
+        const { affectedRows } = await db.query("DELETE FROM calendar_events WHERE id = ? AND owner_id IN (?)", [req.params.id, req.masterTrainer.teamIds]);
         if (!affectedRows) return res.status(404).json({ error: "Event not found" });
         res.json({ success: true });
     })

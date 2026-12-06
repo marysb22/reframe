@@ -1,6 +1,7 @@
 ﻿const jwt = require("jsonwebtoken");
 const config = require("../config");
 const { pool, getRequestClient, commitAndRelease, rollbackAndRelease } = require("../db");
+const { teamIds: teamIdsOf } = require("../utils/groupTeam");
 
 /**
  * Verifies the bearer token, then re-checks the account's live status in
@@ -102,7 +103,11 @@ async function requireMasterTrainer(req, res, next) {
     if (!rows.length || rows[0].supervisor_type !== "primary") {
       return res.status(403).json({ error: "Master Trainer access only" });
     }
-    req.masterTrainer = { id: rows[0].id, groupId: rows[0].group_id, fullName: rows[0].full_name };
+    // teamIds: this account plus its Group's co-Master Trainers
+    // (utils/groupTeam.js) -- whose work this Master Trainer sees and
+    // manages as the Group's own.
+    const teamIds = await teamIdsOf(pool, rows[0].id);
+    req.masterTrainer = { id: rows[0].id, groupId: rows[0].group_id, fullName: rows[0].full_name, teamIds };
     next();
   } catch (err) {
     next(err);

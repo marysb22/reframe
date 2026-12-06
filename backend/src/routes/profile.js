@@ -29,6 +29,7 @@ const { ASSIGNMENT_WITH_SUBMISSION_SELECT, assignmentRowToApi, attachSubmissionH
 const { attachBatchInfo } = require("../utils/assignmentBatches");
 const { attachMaterialFiles } = require("../utils/materialFiles");
 const { DOCUMENT_SELECT } = require("../utils/documentsQuery");
+const { teamIds } = require("../utils/groupTeam");
 const { ownerOf, syncLinkedProfiles, supervisorEmailSql, memberCodeSql } = require("../utils/masterAccounts");
 const {
   NOTICE,
@@ -573,8 +574,10 @@ router.post("/records/:id/submission", requireStudent, (req, res) => {
 
       const { rows: studentRows } = await pool.query("SELECT full_name FROM students WHERE id = ?", [req.user.id]);
       const traineeName = (studentRows[0] && studentRows[0].full_name) || "A trainee";
-      await createNotification(pool, {
-        recipientId: assignmentRows[0].supervisor_id,
+      // The creator, and any co-Master Trainer of theirs who reviews it with
+      // them (utils/groupTeam.js); for a ToT's assignment, just the ToT.
+      for (const reviewerId of await teamIds(pool, assignmentRows[0].supervisor_id)) await createNotification(pool, {
+        recipientId: reviewerId,
         type: "assignment",
         title: `${traineeName} submitted: ${assignmentRows[0].title}`,
         relatedEntityType: "assignment",

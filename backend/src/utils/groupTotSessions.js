@@ -102,7 +102,8 @@ async function recordTotSessionOccasionAttendance(db, { occasionId, masterTraine
     "SELECT id, master_trainer_id, duration_minutes FROM tot_session_occasions WHERE id = ?",
     [occasionId]
   );
-  if (!occRows.length || Number(occRows[0].master_trainer_id) !== Number(masterTrainerId)) {
+  const allowed = (Array.isArray(masterTrainerId) ? masterTrainerId : [masterTrainerId]).map(Number);
+  if (!occRows.length || !allowed.includes(Number(occRows[0].master_trainer_id))) {
     return { error: "Session occasion not found" };
   }
   const occasionDurationMinutes = Number(occRows[0].duration_minutes);

@@ -146,10 +146,11 @@ async function main() {
     const { rows: a } = await pool.query("SELECT COUNT(*) AS n FROM supervisor_students WHERE supervisor_id = ?", [fx.mt]);
     assertEqual(Number(a[0].n), 2, "owner keeps exactly Group A's 2 trainees");
   });
-  await test("Adding the same Group again -> 409; a Group that has a Master Trainer -> 409; a ToT -> 400", async () => {
+  // A Group that already has a Master Trainer may get another one (co-Master
+  // Trainers) -- covered by tests/co-master-trainers.test.js.
+  await test("Adding the same Group again -> 409; a ToT -> 400", async () => {
     assertEqual((await request("POST", `/admin/groups/${fx.groupB}/master-trainer`, admin, { masterTrainerId: fx.mt })).status, 409, "again");
     assertEqual((await request("POST", `/admin/groups/${fx.groupB}/master-trainer`, admin, { masterTrainerId: fx.mtB })).status, 409, "again via the Group account");
-    assertEqual((await request("POST", `/admin/groups/${fx.groupC}/master-trainer`, admin, { masterTrainerId: fx.mt })).status, 409, "Group C has one");
     assertEqual((await request("POST", `/admin/groups/${fx.groupB}/master-trainer`, admin, { masterTrainerId: fx.totA })).status, 400, "a ToT");
   });
   await test("Only Admin can do it", async () => {

@@ -13,7 +13,9 @@
 //     - ToTs whose primary_supervisor_id is them, or who are in their Group
 //   ToT (supervisor_type 'in_training'):
 //     - trainees in their own caseload (supervisor_students)
-//     - their OWN Master Trainer (supervisors.primary_supervisor_id) only
+//     - their Group's Master Trainers (a Group may have several, as equals;
+//       an assignment "to the Master Trainer" goes to each of them, and each
+//       answers their own copy), or their own primary_supervisor_id
 // Suspended accounts are never offered and never accepted.
 // A batch goes to ONE kind of recipient: 'trainees' | 'tots' | 'master_trainer'.
 
@@ -37,7 +39,7 @@ async function whoAmI(db, supervisorId) {
 
 /** Every recipient this supervisor may address, by kind. */
 async function allowedRecipients(db, me) {
-  const out = { trainees: [], tots: [], masterTrainer: null };
+  const out = { trainees: [], tots: [], masterTrainer: null, masterTrainers: [] };
   if (me.isMaster) {
     const { rows } = await db.query(
       `SELECT DISTINCT st.id, st.full_name
@@ -70,14 +72,17 @@ async function allowedRecipients(db, me) {
       [me.id]
     );
     out.trainees = rows.map((r) => ({ id: Number(r.id), name: r.full_name }));
-    if (me.masterId) {
+    if (me.masterId || me.groupId) {
       const { rows: mt } = await db.query(
         `SELECT s.id, s.full_name FROM supervisors s
            JOIN user_credentials uc ON uc.id = s.id AND uc.status = 'active'
-          WHERE s.id = ? AND s.supervisor_type = 'primary'`,
-        [me.masterId]
+          WHERE s.supervisor_type = 'primary'
+            AND (s.id = ? OR (s.group_id IS NOT NULL AND s.group_id = ?))
+          ORDER BY s.id`,
+        [me.masterId || 0, me.groupId || 0]
       );
-      if (mt.length) out.masterTrainer = { id: Number(mt[0].id), name: mt[0].full_name };
+      out.masterTrainers = mt.map((r) => ({ id: Number(r.id), name: r.full_name }));
+      out.masterTrainer = out.masterTrainers[0] || null;
     }
   }
   return out;
@@ -139,7 +144,7 @@ async function resolveRecipients(db, me, raw) {
   if (kind === "master_trainer") {
     if (me.isMaster) return { error: "A Master Trainer can't send an assignment to a Master Trainer", status: 403 };
     if (!allowed.masterTrainer) return { error: "You don't have an active Master Trainer to send this to", status: 403 };
-    return { kind, studentIds: [], supervisorIds: [allowed.masterTrainer.id] };
+    return { kind, studentIds: [], supervisorIds: allowed.masterTrainers.map((m) => m.id) };
   }
   return { error: "recipients.kind must be 'trainees', 'tots' or 'master_trainer'" };
 }

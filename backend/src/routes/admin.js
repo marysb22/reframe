@@ -248,10 +248,28 @@ async function getActiveMasterTrainer(db, groupId) {
     `SELECT sup.id, sup.full_name FROM supervisors sup
      JOIN user_credentials uc ON uc.id = sup.id
      WHERE sup.group_id = ? AND sup.supervisor_type = 'primary' AND uc.status = 'active'
+     ORDER BY sup.id
      LIMIT 1`,
     [groupId]
   );
   return rows[0] || null;
+}
+
+/**
+ * Every active Master Trainer of a Group. A Group may have several, as
+ * equals (co-Master Trainers): each one is linked to every trainee of the
+ * Group, exactly like its ToTs.
+ */
+async function getActiveMasterTrainerIds(db, groupId) {
+  if (!groupId) return [];
+  const { rows } = await db.query(
+    `SELECT sup.id FROM supervisors sup
+     JOIN user_credentials uc ON uc.id = sup.id
+     WHERE sup.group_id = ? AND sup.supervisor_type = 'primary' AND uc.status = 'active'
+     ORDER BY sup.id`,
+    [groupId]
+  );
+  return rows.map((r) => Number(r.id));
 }
 
 // ---- Accounts (Trainees + Master Trainers/Trainers) ---------------------
@@ -610,9 +628,9 @@ router.put(
            WHERE ss.student_id = ? AND (sup.group_id IS NULL OR sup.group_id != ?)`,
           [id, effectiveGroupId]
         );
-        const master = await getActiveMasterTrainer(db, effectiveGroupId);
+        const masterIds = await getActiveMasterTrainerIds(db, effectiveGroupId);
         const totIds = await getTrainerIdsInGroup(db, effectiveGroupId);
-        await linkTraineeToSupervisors(db, id, [master ? master.id : null, ...totIds].filter(Boolean), req.user.id);
+        await linkTraineeToSupervisors(db, id, [...masterIds, ...totIds], req.user.id);
       } else {
         // Unassigned from every Group -- no team to link to.
         await db.query("DELETE FROM supervisor_students WHERE student_id = ?", [id]);
@@ -1067,8 +1085,19 @@ router.get(
           )
           FROM supervisors member JOIN user_credentials cred ON cred.id = member.id
           WHERE member.group_id = g.id AND member.supervisor_type = 'primary'
+          ORDER BY member.id
           LIMIT 1
         ) AS master_trainer,
+        (
+          SELECT JSON_ARRAYAGG(JSON_OBJECT(
+            'id', member.id, 'full_name', member.full_name, 'member_code', cred.member_code,
+            'status', cred.status, 'must_change_password', cred.must_change_password,
+            'email', member.email, 'phone', member.phone,
+            'specialization', member.specialization, 'bio', member.bio
+          ))
+          FROM supervisors member JOIN user_credentials cred ON cred.id = member.id
+          WHERE member.group_id = g.id AND member.supervisor_type = 'primary'
+        ) AS master_trainers,
         ${memberListSql("supervisors", supervisorExtraFields)} AS trainers,
         ${memberListSql("students", traineeExtraFields)} AS trainees
       FROM trainer_groups g
@@ -1083,6 +1112,9 @@ router.get(
         name: g.name,
         createdAt: g.created_at,
         masterTrainer: normalizeMember(parseJsonValue(g.master_trainer, null)),
+        // Every Master Trainer of the Group (several may lead it together),
+        // oldest account first -- the same one masterTrainer holds.
+        masterTrainers: parseJsonArray(g.master_trainers).map(normalizeMember).sort((a, b) => Number(a.id) - Number(b.id)),
         trainers: sortByFullName(parseJsonArray(g.trainers).map(normalizeMember)),
         trainees: sortByFullName(parseJsonArray(g.trainees).map(normalizeMember)),
       })),
@@ -1756,9 +1788,9 @@ router.post(
       // Master Trainer (if one exists yet) plus every Trainer (ToT) in the
       // group. The Group is the source of truth for who supervises whom;
       // there is no per-trainee selection.
-      const master = await getActiveMasterTrainer(db, groupId);
+      const masterIds = await getActiveMasterTrainerIds(db, groupId);
       const totIds = await getTrainerIdsInGroup(db, groupId);
-      await linkTraineeToSupervisors(db, traineeId, [master ? master.id : null, ...totIds].filter(Boolean), req.user.id);
+      await linkTraineeToSupervisors(db, traineeId, [...masterIds, ...totIds], req.user.id);
 
       await db.query(
         "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id) VALUES (?, 'account_created', 'user_credentials', ?)",
@@ -1790,12 +1822,9 @@ router.post(
       if (!groupRows.length) return res.status(404).json({ error: "Group not found" });
       group = groupRows[0];
 
+      // A Group may have several Master Trainers (co-Master Trainers), so a
+      // new one is simply added next to any already there.
       const existingMaster = await getActiveMasterTrainer(db, groupId);
-      if (role === "primary" && existingMaster) {
-        return res.status(409).json({
-          error: `This group already has a Master Trainer (${existingMaster.full_name}). Reassign or unassign them first.`,
-        });
-      }
       if (role === "in_training") {
         if (!existingMaster) {
           return res.status(409).json({
@@ -1873,10 +1902,21 @@ async function setTrainerGroup(db, id, newGroupId, adminUserId) {
         [id]
       );
       if (dependents.length) {
-        return {
-          status: 409,
-          error: "This Master Trainer still has Trainers (ToT) reporting to them. Reassign or remove those Trainers first.",
-        };
+        // With a co-Master Trainer still in the Group, the ToTs simply report
+        // to them from now on; with none, the reporting line would be orphaned.
+        const { rows: others } = await db.query(
+          `SELECT sup.id FROM supervisors sup JOIN user_credentials uc ON uc.id = sup.id
+            WHERE sup.group_id = ? AND sup.supervisor_type = 'primary' AND uc.status = 'active' AND sup.id <> ?
+            ORDER BY sup.id LIMIT 1`,
+          [trainer.group_id, id]
+        );
+        if (!others.length) {
+          return {
+            status: 409,
+            error: "This Master Trainer still has Trainers (ToT) reporting to them. Reassign or remove those Trainers first.",
+          };
+        }
+        await db.query("UPDATE supervisors SET primary_supervisor_id = ? WHERE primary_supervisor_id = ?", [others[0].id, id]);
       }
     }
     await db.query("UPDATE supervisors SET group_id = NULL, updated_at = NOW() WHERE id = ?", [id]);
@@ -1890,12 +1930,7 @@ async function setTrainerGroup(db, id, newGroupId, adminUserId) {
   const existingMaster = await getActiveMasterTrainer(db, newGroupId);
   let primarySupervisorId;
   if (trainer.supervisor_type === "primary") {
-    if (existingMaster && existingMaster.id !== id) {
-      return {
-        status: 409,
-        error: `This group already has a Master Trainer (${existingMaster.full_name}). Reassign or unassign them first.`,
-      };
-    }
+    // Several Master Trainers may lead one Group, as equals.
     primarySupervisorId = null;
   } else {
     if (!existingMaster) {
@@ -1996,13 +2031,7 @@ router.post(
     );
     if (already.length) return res.status(409).json({ error: `${mt.full_name} is already the Master Trainer of ${groupRows[0].name}.` });
 
-    const existingMaster = await getActiveMasterTrainer(db, groupId);
-    if (existingMaster) {
-      return res.status(409).json({
-        error: `This group already has a Master Trainer (${existingMaster.full_name}). Reassign or unassign them first.`,
-      });
-    }
-
+    // The Group may already have other Master Trainers: they lead it together.
     let accountId = ownerId;
     let created = false;
     if (mt.group_id != null) {
@@ -2072,7 +2101,7 @@ router.get(
     );
     const activePaymentYear = paymentYears.find((y) => y.trainingYear === paymentActiveYear);
 
-    const { masterTrainer, totTrainers, trainingHours } = await getTrainersAndHours(db, id, profile.full_name);
+    const { masterTrainer, masterTrainers, totTrainers, trainingHours } = await getTrainersAndHours(db, id, profile.full_name);
 
     res.json({
       profile,
@@ -2083,6 +2112,7 @@ router.get(
       paymentTransactions: activePaymentYear.transactions,
       paymentActiveYear,
       masterTrainer,
+      masterTrainers,
       totTrainers,
       trainingHours,
     });
@@ -2249,7 +2279,14 @@ router.patch(
       }
     }
 
-    await db.query("DELETE FROM supervisor_students WHERE student_id = ?", [id]);
+    // Only the ToT links are replaced: the Group's Master Trainers keep
+    // their own link to the trainee (it used to be deleted here too).
+    await db.query(
+      `DELETE ss FROM supervisor_students ss
+         JOIN supervisors s ON s.id = ss.supervisor_id
+        WHERE ss.student_id = ? AND s.supervisor_type = 'in_training'`,
+      [id]
+    );
     for (const totId of totIds) {
       await db.query(
         "INSERT INTO supervisor_students (supervisor_id, student_id, assigned_by) VALUES (?, ?, ?)",
@@ -2376,10 +2413,13 @@ async function getTrainersAndHours(db, studentId, studentFullName) {
     };
   }
 
-  const masterTrainerRow = supervisorRows.find((s) => s.supervisor_type === "primary");
+  // A Group may have several Master Trainers: every one of them is listed,
+  // each with their own hours (none may go missing from the statement).
+  const masterTrainerRows = supervisorRows.filter((s) => s.supervisor_type === "primary").sort((a, b) => Number(a.id) - Number(b.id));
   const totTrainerRows = supervisorRows.filter((s) => s.supervisor_type === "in_training");
 
-  const masterTrainer = masterTrainerRow ? toTrainerInfo(masterTrainerRow) : null;
+  const masterTrainers = masterTrainerRows.map(toTrainerInfo);
+  const masterTrainer = masterTrainers[0] || null;
   const totTrainers = totTrainerRows.map(toTrainerInfo);
 
   // Supervision hours this trainee received from anyone outside their own
@@ -2406,11 +2446,13 @@ async function getTrainersAndHours(db, studentId, studentFullName) {
 
   return {
     masterTrainer,
+    masterTrainers,
     totTrainers,
     otherProviders,
     trainingHours: {
       trainee: { fullName: studentFullName, hours: traineeHours, hoursByType },
       masterTrainer: masterTrainer ? { fullName: masterTrainer.fullName, hours: masterTrainer.hours } : null,
+      masterTrainers: masterTrainers.map((m) => ({ fullName: m.fullName, hours: m.hours })),
       totTrainers: totTrainers.map((t) => ({ fullName: t.fullName, hours: t.hours })),
       otherProviders: otherProviders.map((p) => ({ fullName: p.fullName, hours: p.hours, kind: p.kind })),
     },

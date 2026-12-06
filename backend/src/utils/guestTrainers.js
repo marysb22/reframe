@@ -372,18 +372,18 @@ function applyDayProviders(days, dayChoices) {
  */
 async function existingProvidersForOccasion(db, occasionId, creatorId) {
   const { rows } = await db.query(
-    `SELECT provided_by_supervisor_id AS s, provided_by_guest_trainer_id AS g, provided_by_external_trainer_id AS e FROM session_occasions WHERE id = ? AND supervisor_id = ?`,
+    `SELECT provided_by_supervisor_id AS s, provided_by_guest_trainer_id AS g, provided_by_external_trainer_id AS e FROM session_occasions WHERE id = ? AND supervisor_id IN (?)`,
     [occasionId, creatorId]
   );
   return rows.map((r) => ({ supervisorId: r.s, guestTrainerId: r.g, externalTrainerId: r.e }));
 }
 async function existingProvidersForSeries(db, seriesId, creatorId) {
   const { rows } = await db.query(
-    `SELECT provided_by_supervisor_id AS s, provided_by_guest_trainer_id AS g, provided_by_external_trainer_id AS e FROM session_series WHERE id = ? AND supervisor_id = ?
+    `SELECT provided_by_supervisor_id AS s, provided_by_guest_trainer_id AS g, provided_by_external_trainer_id AS e FROM session_series WHERE id = ? AND supervisor_id IN (?)
      UNION ALL
      SELECT so.provided_by_supervisor_id, so.provided_by_guest_trainer_id, so.provided_by_external_trainer_id FROM session_occasions so
        JOIN session_series ss ON ss.id = so.series_id
-      WHERE so.series_id = ? AND ss.supervisor_id = ?`,
+      WHERE so.series_id = ? AND ss.supervisor_id IN (?)`,
     [seriesId, creatorId, seriesId, creatorId]
   );
   return rows.map((r) => ({ supervisorId: r.s, guestTrainerId: r.g, externalTrainerId: r.e }));

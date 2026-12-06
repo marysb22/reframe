@@ -16,6 +16,17 @@ const { writeContributions, loadContributions, dayMinutes, leadProvider, keyOf }
 
 const ATTENDANCE_STATUSES = ["present", "absent", "excused", "partial"];
 
+// `allowed` is one supervisor id or a list of them (a Master Trainer and
+// their co-Master Trainers, utils/groupTeam.js). Returns the row's own
+// owner id when it is allowed, so everything written afterwards stays
+// under the original owner; null when the row is missing or not allowed.
+function allowedOwner(row, allowed) {
+  if (!row) return null;
+  const owner = Number(row.supervisor_id);
+  const list = (Array.isArray(allowed) ? allowed : [allowed]).map(Number);
+  return list.includes(owner) ? owner : null;
+}
+
 /**
  * @param {object} db - transactional db client (asyncRoute)
  * @param {object} params
@@ -168,7 +179,8 @@ async function recordSessionOccasionAttendance(db, { occasionId, supervisorId, r
     "SELECT id, supervisor_id, session_date, duration_minutes FROM session_occasions WHERE id = ?",
     [occasionId]
   );
-  if (!occRows.length || Number(occRows[0].supervisor_id) !== Number(supervisorId)) {
+  supervisorId = allowedOwner(occRows[0], supervisorId);
+  if (supervisorId == null) {
     return { error: "Session occasion not found" };
   }
   const attendanceDate = occRows[0].session_date;
@@ -365,7 +377,8 @@ async function updateSessionOccasion(db, { occasionId, supervisorId, date, time,
     "SELECT id, supervisor_id, session_type, provided_by_supervisor_id, provided_by_guest_trainer_id, provided_by_external_trainer_id FROM session_occasions WHERE id = ?",
     [occasionId]
   );
-  if (!rows.length || Number(rows[0].supervisor_id) !== Number(supervisorId)) {
+  supervisorId = allowedOwner(rows[0], supervisorId);
+  if (supervisorId == null) {
     return { error: "Session occasion not found" };
   }
   if (!date) return { error: "date is required" };
@@ -483,7 +496,8 @@ async function deleteSessionOccasion(db, { occasionId, supervisorId }) {
     "SELECT id, supervisor_id, attachment_filename FROM session_occasions WHERE id = ?",
     [occasionId]
   );
-  if (!rows.length || Number(rows[0].supervisor_id) !== Number(supervisorId)) {
+  supervisorId = allowedOwner(rows[0], supervisorId);
+  if (supervisorId == null) {
     return { error: "Session occasion not found" };
   }
   await db.query("DELETE FROM attendance WHERE session_id IN (SELECT id FROM sessions WHERE occasion_id = ?)", [occasionId]);
@@ -506,7 +520,8 @@ async function updateSessionSeries(db, { seriesId, supervisorId, sessionType, ti
     "SELECT id, supervisor_id, provided_by_supervisor_id, provided_by_guest_trainer_id, provided_by_external_trainer_id FROM session_series WHERE id = ?",
     [seriesId]
   );
-  if (!seriesRows.length || Number(seriesRows[0].supervisor_id) !== Number(supervisorId)) {
+  supervisorId = allowedOwner(seriesRows[0], supervisorId);
+  if (supervisorId == null) {
     return { error: "Session not found" };
   }
   if (!Array.isArray(days) || !days.length) {
@@ -631,7 +646,8 @@ async function currentSeriesType(db, seriesId) {
  */
 async function deleteSessionSeries(db, { seriesId, supervisorId }) {
   const { rows } = await db.query("SELECT id, supervisor_id FROM session_series WHERE id = ?", [seriesId]);
-  if (!rows.length || Number(rows[0].supervisor_id) !== Number(supervisorId)) {
+  supervisorId = allowedOwner(rows[0], supervisorId);
+  if (supervisorId == null) {
     return { error: "Session not found" };
   }
   const { rows: occRows } = await db.query("SELECT id, attachment_filename FROM session_occasions WHERE series_id = ?", [

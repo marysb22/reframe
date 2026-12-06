@@ -147,13 +147,20 @@
 
   let state = { mode: "create", kind: "trainees", editing: null, onDone: null, remove: new Set() };
 
+  // Older servers sent one masterTrainer; newer ones the whole list.
+  function masterList(r) {
+    if (r && Array.isArray(r.masterTrainers) && r.masterTrainers.length) return r.masterTrainers;
+    return r && r.masterTrainer ? [r.masterTrainer] : [];
+  }
+
   function renderKinds() {
     const r = recipients || { trainees: [], tots: [], masterTrainer: null };
     const kinds = [["trainees", r.trainees.length]];
     if (r.role === "master_trainer") kinds.push(["tots", r.tots.length]);
-    if (r.role === "tot" && r.masterTrainer) kinds.push(["master_trainer", 1]);
+    const masters = masterList(r);
+    if (r.role === "tot" && masters.length) kinds.push(["master_trainer", masters.length]);
     document.getElementById("av2Kinds").innerHTML = kinds
-      .map(([k, n]) => `<button type="button" data-kind="${k}" aria-pressed="${state.kind === k}">${KIND_LABEL[k]}${k === "master_trainer" ? "" : ` (${n})`}</button>`)
+      .map(([k, n]) => `<button type="button" data-kind="${k}" aria-pressed="${state.kind === k}">${k === "master_trainer" && n > 1 ? "My Master Trainers" : KIND_LABEL[k]}${k === "master_trainer" ? "" : ` (${n})`}</button>`)
       .join("");
     document.querySelectorAll("#av2Kinds button").forEach((b) =>
       b.addEventListener("click", () => {
@@ -168,7 +175,10 @@
     const r = recipients;
     const pick = document.getElementById("av2Pick");
     if (state.kind === "master_trainer") {
-      pick.innerHTML = `<label><input type="checkbox" checked disabled> ${esc(r.masterTrainer.name)} <span class="av2-count">· your Master Trainer</span></label>`;
+      // A Group may have several Master Trainers; each one gets their own copy.
+      pick.innerHTML = masterList(r)
+        .map((m) => `<label><input type="checkbox" checked disabled> <span dir="auto">${esc(m.name)}</span></label>`)
+        .join("");
       return;
     }
     const people = state.kind === "tots" ? r.tots : r.trainees;

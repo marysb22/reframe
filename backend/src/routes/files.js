@@ -20,6 +20,11 @@ const config = require("../config");
 const { pool } = require("../db");
 const { noticeRequiredForRole, hasAcceptedCurrentVersion } = require("../utils/trainingMaterialsNotice");
 const { canReceiveBookFile } = require("../utils/libraryAccess");
+// A Master Trainer's co-Master Trainers (same Group) reach the same files
+// they do: the Group's work is shared between them (utils/groupTeam.js).
+// For a ToT, team is just themself, so nothing changes for them.
+const { teamIds } = require("../utils/groupTeam");
+const inTeam = async (userId, otherId) => otherId != null && (await teamIds(pool, userId)).includes(Number(otherId));
 
 const router = express.Router();
 
@@ -97,9 +102,10 @@ async function fileOwnedByRow(table, user, filename) {
   }
   const column = user.role === "trainee" ? "student_id" : user.role === "supervisor" ? "supervisor_id" : null;
   if (!column) return false;
+  const owners = user.role === "supervisor" ? await teamIds(pool, user.id) : [user.id];
   const { rows } = await pool.query(
-    `SELECT 1 FROM ${table} WHERE attachment_filename = ? AND ${column} = ? LIMIT 1`,
-    [filename, user.id]
+    `SELECT 1 FROM ${table} WHERE attachment_filename = ? AND ${column} IN (?) LIMIT 1`,
+    [filename, owners]
   );
   return rows.length > 0;
 }
@@ -151,7 +157,13 @@ const AUTHORIZERS = Object.assign(Object.create(null), {
     const { id: supervisorId, primary_supervisor_id: masterTrainerId } = supRows[0];
     if (user.role === "admin") return true;
     if (user.role === "supervisor") {
-      return Number(user.id) === Number(supervisorId) || (masterTrainerId != null && Number(user.id) === Number(masterTrainerId));
+      // Any Master Trainer of the trainer's Group counts (a Group may have
+      // several, as equals), as well as the one they report to.
+      return (
+        Number(user.id) === Number(supervisorId) ||
+        (masterTrainerId != null && Number(user.id) === Number(masterTrainerId)) ||
+        (await isMasterTrainerOf(user.id, supervisorId))
+      );
     }
     return false;
   },
@@ -174,6 +186,7 @@ const AUTHORIZERS = Object.assign(Object.create(null), {
     // shared it with -- closes the gap a Trainee-uploaded, ToT-only-shared
     // document would otherwise fall into (matches neither branch below).
     if (Number(user.id) === Number(uploadedBy)) return true;
+    if (user.role === "supervisor" && (await inTeam(user.id, uploadedBy))) return true;
     if (user.role === "trainee") {
       // NULL student_id = shared with the whole group instead of one
       // trainee -- authorized if this trainee actually belongs to it AND
@@ -188,7 +201,7 @@ const AUTHORIZERS = Object.assign(Object.create(null), {
     if (user.role === "supervisor") {
       // A Trainee -> ToT share: only the exact supervisor it was shared
       // with may access it -- never inferred from caseload or group.
-      if (sharedWithSupervisorId) return Number(user.id) === Number(sharedWithSupervisorId);
+      if (sharedWithSupervisorId) return Number(user.id) === Number(sharedWithSupervisorId) || (await inTeam(user.id, sharedWithSupervisorId));
       if (studentId) return isCaseloadMatch(user.id, studentId);
       if (!groupId) return false;
       // Deliberately NOT gated on approval_status -- a Group's supervisors
@@ -235,8 +248,8 @@ const AUTHORIZERS = Object.assign(Object.create(null), {
       if (user.role === "admin") return true;
       if (user.role !== "supervisor") return false;
       if (noticeRequiredForRole(user.role) && !(await hasAcceptedCurrentVersion(pool, user.id))) return false;
-      if (Number(user.id) === Number(supervisorId)) return true;
-      if (sharedWithSupervisorId != null) return Number(user.id) === Number(sharedWithSupervisorId);
+      if (Number(user.id) === Number(supervisorId) || (await inTeam(user.id, supervisorId))) return true;
+      if (sharedWithSupervisorId != null) return Number(user.id) === Number(sharedWithSupervisorId) || (await inTeam(user.id, sharedWithSupervisorId));
       if (groupId == null) return false;
       const { rows: memberRows } = await pool.query("SELECT 1 FROM supervisors WHERE id = ? AND group_id = ?", [user.id, groupId]);
       return memberRows.length > 0;
@@ -307,7 +320,11 @@ const AUTHORIZERS = Object.assign(Object.create(null), {
     if (user.role === "admin") return true;
     if (user.role === "trainee") return studentId != null && Number(user.id) === Number(studentId);
     if (user.role === "supervisor") {
-      return Number(user.id) === Number(supervisorId) || (submitter != null && Number(user.id) === Number(submitter));
+      return (
+        Number(user.id) === Number(supervisorId) ||
+        (submitter != null && Number(user.id) === Number(submitter)) ||
+        (await inTeam(user.id, supervisorId))
+      );
     }
     return false;
   },
@@ -328,8 +345,8 @@ const AUTHORIZERS = Object.assign(Object.create(null), {
     }
     const recipientCol = user.role === "trainee" ? "a.student_id" : user.role === "supervisor" ? "a.recipient_supervisor_id" : null;
     if (!recipientCol) return false;
-    const creatorClause = user.role === "supervisor" ? "OR a.supervisor_id = ?" : "";
-    const params = user.role === "supervisor" ? [user.id, user.id] : [user.id];
+    const creatorClause = user.role === "supervisor" ? "OR a.supervisor_id IN (?)" : "";
+    const params = user.role === "supervisor" ? [user.id, await teamIds(pool, user.id)] : [user.id];
     const { rows: legacy } = await pool.query(
       `SELECT 1 FROM assignments a WHERE a.attachment_filename = ? AND (${recipientCol} = ? ${creatorClause}) LIMIT 1`,
       [filename, ...params]
@@ -365,7 +382,7 @@ const AUTHORIZERS = Object.assign(Object.create(null), {
     const { student_id: studentId, supervisor_id: supervisorId } = rows[0];
     if (user.role === "admin") return true;
     if (user.role === "trainee") return Number(user.id) === studentId;
-    if (user.role === "supervisor") return Number(user.id) === supervisorId;
+    if (user.role === "supervisor") return Number(user.id) === Number(supervisorId) || (await inTeam(user.id, supervisorId));
     return false;
   },
 

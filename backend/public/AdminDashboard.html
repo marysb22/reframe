@@ -3846,7 +3846,7 @@
                     (g) => `
     <tr class="${g.id === lastCreatedGroupId ? "just-created" : ""}" style="${g.id === lastCreatedGroupId ? "background:var(--success-bg);" : ""}">
       <td><strong>${escapeHtml(g.name)}</strong></td>
-      <td>${g.masterTrainer ? escapeHtml(g.masterTrainer.full_name) : "&mdash;"}</td>
+      <td>${groupMasters(g).length ? groupMasters(g).map((m) => escapeHtml(m.full_name)).join(", ") : "&mdash;"}</td>
       <td>${g.trainers.length}</td>
       <td>${g.trainees.length}</td>
       <td>${new Date(g.createdAt).toLocaleDateString()}</td>
@@ -3855,6 +3855,14 @@
   `
                 )
                 .join("");
+        }
+
+        // Every Master Trainer of a Group -- a Group may have several, who
+        // lead it together and share everything in it.
+        function groupMasters(g) {
+            if (!g) return [];
+            if (Array.isArray(g.masterTrainers) && g.masterTrainers.length) return g.masterTrainers;
+            return g.masterTrainer ? [g.masterTrainer] : [];
         }
 
         function openGroupDetail(id) {
@@ -3889,18 +3897,23 @@
     <button class="icon-btn danger" title="Delete account" onclick="confirmDeleteUser(${m.id}, '${escapeHtml(m.full_name)}', '${deleteRole}')"><i class="fa fa-trash"></i></button>
   `;
 
-            const masterTrainerCard = g.masterTrainer ?
-                `
+            const masters = groupMasters(g);
+            const masterTrainerCard = masters.length ?
+                `<div class="trainer-grid">${masters
+                .map(
+                    (m) => `
     <div class="trainer-card">
       <div class="trainer-name-row">
-        <div><strong>${escapeHtml(g.masterTrainer.full_name)}</strong> <span class="pill supervisor">${escapeHtml(g.masterTrainer.member_code)}</span> <span class="pill ${g.masterTrainer.status}">${escapeHtml(g.masterTrainer.status)}</span></div>
+        <div><strong>${escapeHtml(m.full_name)}</strong> <span class="pill supervisor">${escapeHtml(m.member_code)}</span> <span class="pill ${m.status}">${escapeHtml(m.status)}</span></div>
         <div>
-          <button class="btn btn-secondary btn-sm" onclick="changeGroupMasterTrainer(${g.id}, ${g.masterTrainer.id}, '${escapeHtml(g.masterTrainer.full_name)}')">Change</button>
-          <button class="btn btn-secondary btn-sm" onclick="confirmRemoveTrainerFromGroup(${g.masterTrainer.id}, '${escapeHtml(g.masterTrainer.full_name)}')">Remove</button>
+          <button class="btn btn-secondary btn-sm" onclick="changeGroupMasterTrainer(${g.id}, ${m.id}, '${escapeHtml(m.full_name)}')">Change</button>
+          <button class="btn btn-secondary btn-sm" onclick="confirmRemoveTrainerFromGroup(${m.id}, '${escapeHtml(m.full_name)}')">Remove</button>
         </div>
       </div>
-      <div class="trainer-detail">${memberActions(g.masterTrainer, "supervisor")}</div>
-    </div>` :
+      <div class="trainer-detail">${memberActions(m, "supervisor")}</div>
+    </div>`
+                )
+                .join("")}</div>` :
                 `<div class="empty-state">No Master Trainer assigned. <button class="btn btn-sm" style="width:auto;margin-top:8px;" onclick="openAddTrainerModal(${g.id}, 'primary')">Assign Master Trainer</button></div>`;
 
             const trainersCards = g.trainers.length ?
@@ -3954,7 +3967,11 @@
       <button class="btn btn-secondary btn-sm" onclick="closeGroupDetail()"><i class="fa fa-arrow-left"></i> Back to all groups</button>
     </div>
 
-    <h4 style="margin:0 0 10px;font-size:13px;color:var(--muted);">Master Trainer</h4>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <h4 style="margin:0;font-size:13px;color:var(--muted);">${masters.length > 1 ? "Master Trainers" : "Master Trainer"}</h4>
+      ${masters.length ? `<button class="btn btn-sm" style="width:auto;margin-top:0;" onclick="openAddTrainerModal(${g.id}, 'primary')"><i class="fa fa-plus"></i> Add Master Trainer</button>` : ""}
+    </div>
+    ${masters.length > 1 ? `<p class="hint" style="margin:0 0 10px;">They lead this group together: each sees and manages everything the others add. Each one's hours are counted separately.</p>` : ""}
     <div style="margin-bottom:22px;">${masterTrainerCard}</div>
 
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
@@ -4748,17 +4765,16 @@ function openAddTrainerModal(groupId, forceRole) {
   }
 
   const unassigned = allUsers.filter((u) => u.role === "supervisor" && !u.groupId);
-  // Migration 044: a Group with no Master Trainer can also get one who
-  // already leads other Groups -- this Group is ADDED to theirs, they keep
-  // the others and switch between them from their console.
-  const groupHasMaster = !!(group && group.masterTrainer);
-  const leading = groupHasMaster
-    ? []
-    : allUsers.filter(
-        (u) =>
-          u.role === "supervisor" && u.supervisorType === "primary" && u.status === "active" && u.groupId &&
-          u.groupId !== groupId && !(u.otherGroups || []).some((g) => g.groupId === groupId)
-      );
+  // Migration 044: a Group can also get a Master Trainer who already leads
+  // other Groups -- this Group is ADDED to theirs, they keep the others and
+  // switch between them from their console. A Group may have several
+  // Master Trainers, so this is offered whether or not it already has one;
+  // only people who already lead THIS Group are left out.
+  const leading = allUsers.filter(
+    (u) =>
+      u.role === "supervisor" && u.supervisorType === "primary" && u.status === "active" && u.groupId &&
+      u.groupId !== groupId && !(u.otherGroups || []).some((g) => g.groupId === groupId)
+  );
   const select = document.getElementById("atExistingTrainer");
   select.innerHTML = '<option value="">Select a trainer...</option>' +
     (unassigned.length
@@ -5446,7 +5462,11 @@ function renderTrainerCard(t, emptyLabel) {
 }
 
 function renderTrainersAndHours(data) {
-  document.getElementById("spMasterTrainerWrap").innerHTML = renderTrainerCard(data.masterTrainer, "Master Trainer");
+  // A Group may have several Master Trainers: one card each.
+  const spMasters = Array.isArray(data.masterTrainers) && data.masterTrainers.length ? data.masterTrainers : data.masterTrainer ? [data.masterTrainer] : [];
+  document.getElementById("spMasterTrainerWrap").innerHTML = spMasters.length
+    ? spMasters.map((m) => renderTrainerCard(m, "Master Trainer")).join("")
+    : renderTrainerCard(null, "Master Trainer");
 
   const totWrap = document.getElementById("spTotTrainersWrap");
   const totTrainers = data.totTrainers || [];
@@ -5468,7 +5488,8 @@ function renderTrainersAndHours(data) {
   const th = data.trainingHours || {};
   const hoursRows = [
     ...(th.totTrainers || []).map((t, i) => ({ role: `ToT Trainer ${i + 1} (${t.fullName})`, hours: t.hours })),
-    th.masterTrainer ? { role: `Master Trainer (${th.masterTrainer.fullName})`, hours: th.masterTrainer.hours } : null,
+    // Every Master Trainer, each with their own hours (a Group may have several).
+    ...(Array.isArray(th.masterTrainers) && th.masterTrainers.length ? th.masterTrainers : th.masterTrainer ? [th.masterTrainer] : []).map((m) => ({ role: `Master Trainer (${m.fullName})`, hours: m.hours })),
     // Supervision delivered by someone outside this trainee's own team --
     // an external or other-Group Guest Trainer (migration 038), or a
     // former trainer -- listed so those hours aren't silently missing.

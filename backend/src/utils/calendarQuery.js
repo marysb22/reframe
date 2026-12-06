@@ -26,7 +26,9 @@ const { attachContributions, attachToSessionRows } = require("./contributions");
 
 /** scope: { kind: 'supervisor'|'group'|'system'|'student', id?, groupId? } */
 function scopeSql(column, scope) {
-  if (scope.kind === "supervisor") return { clause: `${column} = ?`, params: [scope.id] };
+  // scope.id may be one supervisor id or a list (a Master Trainer and their
+  // co-Master Trainers, utils/groupTeam.js).
+  if (scope.kind === "supervisor") return { clause: `${column} IN (?)`, params: [scope.id] };
   if (scope.kind === "group") return { clause: `${column} IN (SELECT id FROM supervisors WHERE group_id = ?)`, params: [scope.groupId] };
   if (scope.kind === "student") return { clause: `${column} = ?`, params: [scope.id] };
   return { clause: "1=1", params: [] }; // system: no restriction, Admin sees everything
@@ -149,8 +151,8 @@ async function getAssignmentsInRange(db, scope, start, end) {
 async function getMeetingsInRange(db, scope, start, end) {
   let where, params;
   if (scope.kind === "supervisor") {
-    where = "(m.supervisor_id = ? OR m.target_supervisor_id = ? OR m.target_group_id = (SELECT group_id FROM supervisors WHERE id = ?))";
-    params = [scope.id, scope.id, scope.id];
+    where = "(m.supervisor_id IN (?) OR m.target_supervisor_id IN (?) OR m.target_group_id = (SELECT group_id FROM supervisors WHERE id = ?))";
+    params = [scope.id, scope.id, Array.isArray(scope.id) ? scope.id[0] : scope.id];
   } else if (scope.kind === "group") {
     where = "(m.target_group_id = ? OR m.supervisor_id IN (SELECT id FROM supervisors WHERE group_id = ?))";
     params = [scope.groupId, scope.groupId];
@@ -178,7 +180,7 @@ async function getMeetingsInRange(db, scope, start, end) {
 async function getNotesInRange(db, scope, start, end) {
   let where, params;
   if (scope.kind === "supervisor") {
-    where = "ce.owner_id = ?";
+    where = "ce.owner_id IN (?)";
     params = [scope.id];
   } else if (scope.kind === "group") {
     where = "ce.owner_id IN (SELECT id FROM supervisors WHERE group_id = ?)";

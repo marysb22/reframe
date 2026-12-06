@@ -37,6 +37,7 @@ const { ASSIGNMENT_WITH_SUBMISSION_SELECT, assignmentRowToApi, attachSubmissionH
 const { MAX_MATERIAL_FILES, attachMaterialFiles, materialFilenames } = require("../utils/materialFiles");
 const { MAX_ATTACHMENTS, whoAmI, allowedRecipients, resolveRecipients, readText, attachBatchInfo } = require("../utils/assignmentBatches");
 const { resolveWeekRange } = require("../utils/weekPeriod");
+const { teamIds } = require("../utils/groupTeam");
 const {
   createSessionOccasion,
   recordSessionOccasionAttendance,
@@ -623,10 +624,10 @@ router.get(
        JOIN hour_types ht ON ht.code = so.session_type
        LEFT JOIN sessions s ON s.occasion_id = so.id
        LEFT JOIN attendance a ON a.session_id = s.id
-       WHERE so.supervisor_id = ? AND so.series_id IS NULL
+       WHERE so.supervisor_id IN (?) AND so.series_id IS NULL
        GROUP BY so.id
        ORDER BY so.session_date DESC, so.created_at DESC`,
-      [req.user.id]
+      [await teamIds(db, req.user.id)]
     );
     res.json({
       occasions: await attachContributions(db, rows.map((r) => ({
@@ -665,8 +666,8 @@ router.get(
        LEFT JOIN supervisors provider ON provider.id = so.provided_by_supervisor_id
        LEFT JOIN guest_trainers guest_provider ON guest_provider.id = so.provided_by_guest_trainer_id
        LEFT JOIN external_trainers external_provider ON external_provider.id = so.provided_by_external_trainer_id
-       WHERE so.id = ? AND so.supervisor_id = ?`,
-      [occasionId, req.user.id]
+       WHERE so.id = ? AND so.supervisor_id IN (?)`,
+      [occasionId, await teamIds(db, req.user.id)]
     );
     if (!occRows.length) return res.status(404).json({ error: "Session occasion not found" });
     const o = occRows[0];
@@ -718,7 +719,7 @@ router.put(
 
     const result = await recordSessionOccasionAttendance(db, {
       occasionId,
-      supervisorId: req.user.id,
+      supervisorId: await teamIds(db, req.user.id),
       recordedBy: req.user.id,
       entries,
     });
@@ -754,13 +755,13 @@ router.put(
     const providers = await resolveProviders(db, {
       groupId,
       body: req.body,
-      existing: await existingProvidersForOccasion(db, occasionId, req.user.id),
+      existing: await existingProvidersForOccasion(db, occasionId, await teamIds(db, req.user.id)),
     });
     if (providers.error) return res.status(400).json({ error: providers.error });
 
     const result = await updateSessionOccasion(db, {
       occasionId,
-      supervisorId: req.user.id,
+      supervisorId: await teamIds(db, req.user.id),
       date,
       time,
       durationMinutes,
@@ -783,7 +784,7 @@ router.put(
 router.delete(
   "/session-occasions/:id",
   asyncRoute(async (req, res, db) => {
-    const result = await deleteSessionOccasion(db, { occasionId: Number(req.params.id), supervisorId: req.user.id });
+    const result = await deleteSessionOccasion(db, { occasionId: Number(req.params.id), supervisorId: await teamIds(db, req.user.id) });
     if (result.error) return res.status(404).json({ error: result.error });
     if (result.attachmentFilename) {
       const filePath = path.join(config.uploadsDir, "sessions", result.attachmentFilename);
@@ -830,9 +831,9 @@ router.get(
               ss.provided_by_guest_trainer_id AS provided_by_guest_id, ss.provided_by_external_trainer_id AS provided_by_external_id
        FROM session_series ss
        JOIN hour_types ht ON ht.code = ss.session_type
-       WHERE ss.supervisor_id = ?
+       WHERE ss.supervisor_id IN (?)
        ORDER BY start_date DESC, ss.created_at DESC`,
-      [req.user.id]
+      [await teamIds(db, req.user.id)]
     );
     // Who delivered each Session is summarized from its days -- see
     // utils/seriesProviders.js for why the series row's own provider isn't.
@@ -880,8 +881,8 @@ router.get(
        LEFT JOIN supervisors provider ON provider.id = ss.provided_by_supervisor_id
        LEFT JOIN guest_trainers guest_provider ON guest_provider.id = ss.provided_by_guest_trainer_id
        LEFT JOIN external_trainers external_provider ON external_provider.id = ss.provided_by_external_trainer_id
-       WHERE ss.id = ? AND ss.supervisor_id = ?`,
-      [seriesId, req.user.id]
+       WHERE ss.id = ? AND ss.supervisor_id IN (?)`,
+      [seriesId, await teamIds(db, req.user.id)]
     );
     if (!seriesRows.length) return res.status(404).json({ error: "Session not found" });
     const sr = seriesRows[0];
@@ -991,7 +992,7 @@ router.put(
       groupId,
       body: req.body,
       days: prepared.days,
-      existing: await existingProvidersForSeries(db, seriesId, req.user.id),
+      existing: await existingProvidersForSeries(db, seriesId, await teamIds(db, req.user.id)),
     });
     if (providers.error) return res.status(400).json({ error: providers.error });
 
@@ -1001,7 +1002,7 @@ router.put(
     );
     const result = await updateSessionSeries(db, {
       seriesId,
-      supervisorId: req.user.id,
+      supervisorId: await teamIds(db, req.user.id),
       sessionType,
       title,
       notes,
@@ -1021,7 +1022,7 @@ router.put(
 router.delete(
   "/session-series/:id",
   asyncRoute(async (req, res, db) => {
-    const result = await deleteSessionSeries(db, { seriesId: Number(req.params.id), supervisorId: req.user.id });
+    const result = await deleteSessionSeries(db, { seriesId: Number(req.params.id), supervisorId: await teamIds(db, req.user.id) });
     if (result.error) return res.status(404).json({ error: result.error });
     for (const filename of result.attachmentFilenames) {
       const filePath = path.join(config.uploadsDir, "sessions", filename);
@@ -1147,7 +1148,9 @@ router.put(
     // case here: their existing oversight of a ToT's trainee-facing
     // records is deliberately read-only (see Mastertrainer.js), and this
     // route doesn't extend that into write access.
-    if (existing.supervisor_id !== req.user.id) {
+    // A co-Master Trainer of the same Group (utils/groupTeam.js) manages
+    // these records as their own; for a ToT this is still only themself.
+    if (!(await teamIds(db, req.user.id)).includes(Number(existing.supervisor_id))) {
       return res.status(403).json({ error: "You can only edit records you created" });
     }
 
@@ -1241,7 +1244,7 @@ router.put(
           await db.query(
             `INSERT INTO attendance (student_id, supervisor_id, session_id, attendance_date, status, minutes_completed, recorded_by)
              VALUES (?, ?, ?, (SELECT session_date FROM sessions WHERE id = ?), ?, ?, ?)`,
-            [existing.student_id, req.user.id, recordId, recordId, attendanceStatus, minutesToStore, req.user.id]
+            [existing.student_id, existing.supervisor_id, recordId, recordId, attendanceStatus, minutesToStore, req.user.id]
           );
         }
         await db.query("UPDATE sessions SET status = 'completed' WHERE id = ? AND status = 'scheduled'", [recordId]);
@@ -1321,7 +1324,7 @@ router.delete(
     // isn't ownership of a specific record. No Master Trainer exception:
     // their oversight of a ToT's trainee-facing records is deliberately
     // read-only elsewhere in the app.
-    if (existing.supervisor_id !== req.user.id) {
+    if (!(await teamIds(db, req.user.id)).includes(Number(existing.supervisor_id))) {
       return res.status(403).json({ error: "You can only delete records you created" });
     }
 
@@ -1373,7 +1376,7 @@ router.post("/records/note/:recordId/attachment", (req, res) => {
       [req.user.id, existing.student_id]
     );
     if (!assignRows.length) return res.status(403).json({ error: "You are not assigned to this trainee" });
-    if (existing.supervisor_id !== req.user.id) {
+    if (!(await teamIds(db, req.user.id)).includes(Number(existing.supervisor_id))) {
       return res.status(403).json({ error: "You can only attach a Memo to a note you wrote" });
     }
     if (!req.file) return res.status(400).json({ error: "No file uploaded" });
@@ -1425,7 +1428,7 @@ router.delete(
       [req.user.id, existing.student_id]
     );
     if (!assignRows.length) return res.status(403).json({ error: "You are not assigned to this trainee" });
-    if (existing.supervisor_id !== req.user.id) {
+    if (!(await teamIds(db, req.user.id)).includes(Number(existing.supervisor_id))) {
       return res.status(403).json({ error: "You can only remove a Memo from a note you wrote" });
     }
     if (!existing.attachment_filename) return res.json({ success: true });
@@ -2268,7 +2271,7 @@ router.put("/assignments/:id", async (req, res) => {
     removeIds = Array.isArray(removeIds) ? removeIds.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
 
     const result = await inAssignmentTransaction(files, async (db) => {
-      const { rows } = await db.query("SELECT * FROM assignments WHERE id = ? AND supervisor_id = ? FOR UPDATE", [id, req.user.id]);
+      const { rows } = await db.query("SELECT * FROM assignments WHERE id = ? AND supervisor_id IN (?) FOR UPDATE", [id, await teamIds(db, req.user.id)]);
       if (!rows.length) return { status: 404, body: { error: "Assignment not found" } };
       const row = rows[0];
 
@@ -2314,7 +2317,7 @@ router.put("/assignments/:id", async (req, res) => {
       );
       await db.query(
         "UPDATE assignments SET title = ?, title_ar = ?, description = ?, description_ar = ?, due_date = ?, updated_at = NOW() WHERE batch_id = ? AND supervisor_id = ?",
-        [next.title, next.titleAr, next.description, next.descriptionAr, next.dueDate, batchId, req.user.id]
+        [next.title, next.titleAr, next.description, next.descriptionAr, next.dueDate, batchId, row.supervisor_id]
       );
       for (const rid of removeIds) {
         const { rows: f } = await db.query("SELECT filename FROM assignment_attachments WHERE id = ? AND batch_id = ?", [rid, batchId]);
@@ -2343,7 +2346,7 @@ router.put("/assignments/:id", async (req, res) => {
       if (material) {
         const { rows: recips } = await db.query(
           "SELECT id, student_id, recipient_supervisor_id FROM assignments WHERE batch_id = ? AND supervisor_id = ?",
-          [batchId, req.user.id]
+          [batchId, row.supervisor_id]
         );
         for (const r of recips) {
           await createNotification(db, {
@@ -2426,13 +2429,16 @@ router.post("/received-assignments/:id/submission", (req, res) => {
           [req.user.id, ins.insertId]
         );
         const me = await whoAmI(db, req.user.id);
-        await createNotification(db, {
-          recipientId: a.supervisor_id,
-          type: "assignment",
-          title: `${(me && me.name) || "A trainer"} submitted: ${a.title}`,
-          relatedEntityType: "assignment",
-          relatedEntityId: a.id,
-        });
+        // The creator and their co-Master Trainers (utils/groupTeam.js).
+        for (const reviewerId of await teamIds(db, a.supervisor_id)) {
+          await createNotification(db, {
+            recipientId: reviewerId,
+            type: "assignment",
+            title: `${(me && me.name) || "A trainer"} submitted: ${a.title}`,
+            relatedEntityType: "assignment",
+            relatedEntityId: a.id,
+          });
+        }
         return { status: 201, body: { success: true, submissionId: ins.insertId } };
       });
       if (result.status !== 201) fs.unlink(req.file.path, () => {});
@@ -2449,8 +2455,8 @@ router.post("/received-assignments/:id/submission", (req, res) => {
 router.get(
   "/assignments",
   asyncRoute(async (req, res, db) => {
-    const clauses = ["a.supervisor_id = ?"];
-    const params = [req.user.id];
+    const clauses = ["a.supervisor_id IN (?)"];
+    const params = [await teamIds(db, req.user.id)];
     if (req.query.studentId) {
       clauses.push("a.student_id = ?");
       params.push(Number(req.query.studentId));
@@ -2482,9 +2488,9 @@ router.get(
 router.get(
   "/assignments/:id",
   asyncRoute(async (req, res, db) => {
-    const { rows } = await db.query(`${ASSIGNMENT_WITH_SUBMISSION_SELECT} WHERE a.id = ? AND a.supervisor_id = ?`, [
+    const { rows } = await db.query(`${ASSIGNMENT_WITH_SUBMISSION_SELECT} WHERE a.id = ? AND a.supervisor_id IN (?)`, [
       req.params.id,
-      req.user.id,
+      await teamIds(db, req.user.id),
     ]);
     if (!rows.length) return res.status(404).json({ error: "Assignment not found" });
     const { rows: todayRows } = await db.query("SELECT CURDATE() AS today");
@@ -2501,8 +2507,8 @@ router.put(
   asyncRoute(async (req, res, db) => {
     const assignmentId = Number(req.params.id);
     const { rows: assignmentRows } = await db.query(
-      "SELECT * FROM assignments WHERE id = ? AND supervisor_id = ?",
-      [assignmentId, req.user.id]
+      "SELECT * FROM assignments WHERE id = ? AND supervisor_id IN (?)",
+      [assignmentId, await teamIds(db, req.user.id)]
     );
     if (!assignmentRows.length) return res.status(404).json({ error: "Assignment not found" });
     const assignment = assignmentRows[0];
@@ -2560,8 +2566,8 @@ router.put(
   asyncRoute(async (req, res, db) => {
     const assignmentId = Number(req.params.id);
     const { rows: assignmentRows } = await db.query(
-      "SELECT * FROM assignments WHERE id = ? AND supervisor_id = ?",
-      [assignmentId, req.user.id]
+      "SELECT * FROM assignments WHERE id = ? AND supervisor_id IN (?)",
+      [assignmentId, await teamIds(db, req.user.id)]
     );
     if (!assignmentRows.length) return res.status(404).json({ error: "Assignment not found" });
     const assignment = assignmentRows[0];
@@ -2830,7 +2836,7 @@ router.put("/documents/:id", (req, res) => {
         cleanup();
         return res.status(404).json({ error: "Document not found" });
       }
-      if (Number(rows[0].uploaded_by) !== Number(req.user.id)) {
+      if (!(await teamIds(pool, req.user.id)).includes(Number(rows[0].uploaded_by))) {
         cleanup();
         return res.status(403).json({ error: "You can only replace a file you uploaded" });
       }
@@ -2869,7 +2875,7 @@ router.delete(
 
     const { rows } = await db.query("SELECT uploaded_by, filename FROM documents WHERE id = ?", [docId]);
     if (!rows.length) return res.status(404).json({ error: "Document not found" });
-    if (Number(rows[0].uploaded_by) !== Number(req.user.id)) {
+    if (!(await teamIds(db, req.user.id)).includes(Number(rows[0].uploaded_by))) {
       return res.status(403).json({ error: "You can only delete a document you uploaded" });
     }
 
@@ -2899,14 +2905,15 @@ router.get(
     const groupId = meRows[0] && meRows[0].group_id;
     if (!groupId) return res.json({ documents: [] });
 
+    const team = await teamIds(db, req.user.id);
     const { rows } = await db.query(
       `${DOCUMENT_SELECT}
-       WHERE d.group_id = ? OR d.shared_with_supervisor_id = ?
+       WHERE d.group_id = ? OR d.shared_with_supervisor_id IN (?)
        ORDER BY d.created_at DESC LIMIT 500`,
-      [groupId, req.user.id]
+      [groupId, team]
     );
     res.json({
-      documents: rows.map((r) => ({ ...toDocument(r), canManage: Number(r.uploaded_by) === Number(req.user.id) })),
+      documents: rows.map((r) => ({ ...toDocument(r), canManage: team.includes(Number(r.uploaded_by)) })),
     });
   })
 );
@@ -3102,8 +3109,8 @@ router.get(
     // (chat_rooms/chat_room_messages, is_direct=TRUE) -- the old `chats`
     // table above can never hold it, so it was never included here despite
     // this route's own comment claiming it was. Merge it in the same shape.
-    const mt = await loadMyMasterTrainer(db, req.user.id);
-    if (mt) {
+    // One conversation per Master Trainer of the Group (there may be several).
+    for (const mt of await loadMyMasterTrainers(db, req.user.id)) {
       const { rows: mtRows } = await db.query(
         `SELECT crm.content, crm.created_at
          FROM chat_room_members me
@@ -3181,16 +3188,30 @@ router.post(
 // messaging system, just addressed by "my Master Trainer" rather than a
 // room id the client already knows.
 
-/** Resolves this ToT's own Master Trainer (their Group's supervisor_type='primary' row), or null if no Group is assigned yet. */
-async function loadMyMasterTrainer(db, totId) {
+/** This ToT's Group's Master Trainers (a Group may have several, as equals), oldest first; [] if no Group is assigned yet. */
+async function loadMyMasterTrainers(db, totId) {
   const { rows } = await db.query(
     `SELECT mt.id, mt.full_name, ${supervisorEmailSql("mt")} AS email, mt.phone, mt.photo
      FROM supervisors tot
      JOIN supervisors mt ON mt.group_id = tot.group_id AND mt.supervisor_type = 'primary'
-     WHERE tot.id = ?`,
+     WHERE tot.id = ?
+     ORDER BY mt.id`,
     [totId]
   );
-  return rows[0] || null;
+  return rows;
+}
+
+/**
+ * The one Master Trainer a chat request is about: `requestedId` when it is
+ * one of this ToT's Group's Master Trainers, otherwise the first of them
+ * (the behavior from before a Group could have several). null if none.
+ */
+async function loadMyMasterTrainer(db, totId, requestedId) {
+  const all = await loadMyMasterTrainers(db, totId);
+  if (requestedId != null && requestedId !== "") {
+    return all.find((m) => Number(m.id) === Number(requestedId)) || null;
+  }
+  return all[0] || null;
 }
 
 /** Find-or-create the Direct Chat room between this ToT and their Master Trainer -- same shape as POST /api/chat-rooms/direct. */
@@ -3223,16 +3244,16 @@ async function getOrCreateMasterTrainerRoom(db, totId, masterTrainerId, groupId)
 router.get(
   "/master-trainer",
   asyncRoute(async (req, res, db) => {
-    const mt = await loadMyMasterTrainer(db, req.user.id);
-    res.json({
-      masterTrainer: mt && {
-        id: mt.id,
-        fullName: mt.full_name,
-        email: mt.email,
-        phone: mt.phone,
-        photo: mt.photo,
-      },
-    });
+    const all = (await loadMyMasterTrainers(db, req.user.id)).map((mt) => ({
+      id: mt.id,
+      fullName: mt.full_name,
+      email: mt.email,
+      phone: mt.phone,
+      photo: mt.photo,
+    }));
+    // masterTrainer (the first) is kept for older pages; masterTrainers is
+    // every Master Trainer of the Group.
+    res.json({ masterTrainer: all[0] || null, masterTrainers: all });
   })
 );
 
@@ -3245,7 +3266,7 @@ router.get(
   asyncRoute(async (req, res, db) => {
     const { rows: meRows } = await db.query("SELECT group_id FROM supervisors WHERE id = ?", [req.user.id]);
     const groupId = meRows.length ? meRows[0].group_id : null;
-    const mt = await loadMyMasterTrainer(db, req.user.id);
+    const mt = await loadMyMasterTrainer(db, req.user.id, req.query.masterTrainerId);
     if (!groupId || !mt) return res.status(404).json({ error: "No Master Trainer assigned yet" });
 
     const roomId = await getOrCreateMasterTrainerRoom(db, req.user.id, mt.id, groupId);
@@ -3279,7 +3300,7 @@ router.post(
   asyncRoute(async (req, res, db) => {
     const { rows: meRows } = await db.query("SELECT group_id FROM supervisors WHERE id = ?", [req.user.id]);
     const groupId = meRows.length ? meRows[0].group_id : null;
-    const mt = await loadMyMasterTrainer(db, req.user.id);
+    const mt = await loadMyMasterTrainer(db, req.user.id, (req.body && req.body.masterTrainerId) ?? req.query.masterTrainerId);
     if (!groupId || !mt) return res.status(404).json({ error: "No Master Trainer assigned yet" });
 
     const { content } = req.body || {};
@@ -3340,6 +3361,7 @@ const materialsUploadGuard = createUploadGuard();
 router.get(
   "/materials",
   asyncRoute(async (req, res, db) => {
+    const team = await teamIds(db, req.user.id);
     const { rows } = await db.query(
       `SELECT lm.*, author_sup.full_name AS supervisor_name,
               tg.name AS shared_group_name,
@@ -3354,16 +3376,16 @@ router.get(
        LEFT JOIN supervisors shsup ON shsup.id = lm.shared_with_supervisor_id
        WHERE lm.material_type != 'book'
          AND (
-           lm.supervisor_id = ?
-           OR lm.shared_with_supervisor_id = ?
+           lm.supervisor_id IN (?)
+           OR lm.shared_with_supervisor_id IN (?)
            OR lm.group_id = (SELECT group_id FROM supervisors WHERE id = ?)
          )
        ORDER BY lm.created_at DESC
        LIMIT 200`,
-      [req.user.id, req.user.id, req.user.id]
+      [team, team, req.user.id]
     );
     res.json({
-      materials: await attachMaterialFiles(db, rows.map((r) => ({ ...toMaterial(r), canDelete: Number(r.supervisor_id) === Number(req.user.id) }))),
+      materials: await attachMaterialFiles(db, rows.map((r) => ({ ...toMaterial(r), canDelete: team.includes(Number(r.supervisor_id)) }))),
     });
   })
 );
@@ -3685,8 +3707,8 @@ router.delete(
   "/materials/:materialId",
   asyncRoute(async (req, res, db) => {
     const { rows: existingRows } = await db.query(
-      "SELECT * FROM learning_materials WHERE id = ? AND supervisor_id = ? AND material_type != 'book'",
-      [req.params.materialId, req.user.id]
+      "SELECT * FROM learning_materials WHERE id = ? AND supervisor_id IN (?) AND material_type != 'book'",
+      [req.params.materialId, await teamIds(db, req.user.id)]
     );
     if (!existingRows.length) return res.status(404).json({ error: "Material not found" });
 
@@ -3696,7 +3718,7 @@ router.delete(
     // Every file of the material (migration 043: it may have several);
     // learning_material_files rows go with it (ON DELETE CASCADE).
     const filenames = await materialFilenames(db, existingRows[0]);
-    await db.query("DELETE FROM learning_materials WHERE id = ? AND supervisor_id = ?", [req.params.materialId, req.user.id]);
+    await db.query("DELETE FROM learning_materials WHERE id = ? AND supervisor_id IN (?)", [req.params.materialId, await teamIds(db, req.user.id)]);
     for (const name of filenames) {
       fs.unlink(path.join(config.uploadsDir, "materials", name), (err) => {
         if (err && err.code !== "ENOENT") console.error("Failed to delete material file:", err);
@@ -3720,8 +3742,8 @@ router.delete(
 /** Items of the private training-team space the caller may see. */
 function teamSpaceScopeSql() {
   return `lm.visibility = 'training_team' AND lm.material_type != 'book' AND (
-            lm.supervisor_id = ?
-            OR lm.shared_with_supervisor_id = ?
+            lm.supervisor_id IN (?)
+            OR lm.shared_with_supervisor_id IN (?)
             OR (lm.group_id IS NOT NULL AND lm.group_id = (SELECT group_id FROM supervisors WHERE id = ?))
           )`;
 }
@@ -3733,7 +3755,8 @@ router.get(
     const section = req.query.section ? String(req.query.section) : null;
     if (section && !TEAM_SECTIONS.includes(section)) return res.status(400).json({ error: "Unknown Trainer Space section" });
     const search = req.query.search ? `%${String(req.query.search).slice(0, 100)}%` : null;
-    const params = [req.user.id, req.user.id, req.user.id];
+    const team = await teamIds(db, req.user.id);
+    const params = [team, team, req.user.id];
     let extra = "";
     if (section) {
       extra += " AND lm.team_section = ?";
@@ -3772,8 +3795,8 @@ router.get(
         sharedWith: r.shared_with_supervisor_id
           ? { kind: "trainer", id: r.shared_with_supervisor_id, name: r.shared_supervisor_name }
           : { kind: "team", groupId: r.group_id, name: r.shared_group_name },
-        canEdit: Number(r.supervisor_id) === Number(req.user.id),
-        canDelete: Number(r.supervisor_id) === Number(req.user.id),
+        canEdit: team.includes(Number(r.supervisor_id)),
+        canDelete: team.includes(Number(r.supervisor_id)),
       }));
     res.json({ items: await attachMaterialFiles(db, teamItems) });
   })
@@ -3786,8 +3809,8 @@ router.patch(
   asyncRoute(async (req, res, db) => {
     const id = Number(req.params.id);
     const { rows } = await db.query(
-      "SELECT id, title, description, team_section FROM learning_materials WHERE id = ? AND supervisor_id = ? AND visibility = 'training_team'",
-      [id, req.user.id]
+      "SELECT id, title, description, team_section FROM learning_materials WHERE id = ? AND supervisor_id IN (?) AND visibility = 'training_team'",
+      [id, await teamIds(db, req.user.id)]
     );
     if (!rows.length) return res.status(404).json({ error: "Item not found" });
     const body = req.body || {};
@@ -3817,10 +3840,17 @@ router.get(
   "/announcements",
   asyncRoute(async (req, res, db) => {
     const { rows } = await db.query(
-      "SELECT * FROM announcements WHERE supervisor_id = ? ORDER BY created_at DESC",
-      [req.user.id]
+      `SELECT a.*, s.full_name AS author_name FROM announcements a
+         LEFT JOIN supervisors s ON s.id = a.supervisor_id
+        WHERE a.supervisor_id IN (?) ORDER BY a.created_at DESC`,
+      [await teamIds(db, req.user.id)]
     );
-    res.json({ announcements: rows.map((r) => toAnnouncement({ ...r, supervisor_name: req.user.member_code })) });
+    // A co-Master Trainer's announcement shows its real author's name.
+    res.json({
+      announcements: rows.map((r) =>
+        toAnnouncement({ ...r, supervisor_name: Number(r.supervisor_id) === Number(req.user.id) ? req.user.member_code : r.author_name || req.user.member_code })
+      ),
+    });
   })
 );
 
@@ -3874,8 +3904,8 @@ router.put(
       return res.status(400).json({ error: "title and content are required" });
     }
     const { affectedRows } = await db.query(
-      "UPDATE announcements SET title = ?, content = ? WHERE id = ? AND supervisor_id = ?",
-      [title.trim(), content.trim(), req.params.announcementId, req.user.id]
+      "UPDATE announcements SET title = ?, content = ? WHERE id = ? AND supervisor_id IN (?)",
+      [title.trim(), content.trim(), req.params.announcementId, await teamIds(db, req.user.id)]
     );
     if (!affectedRows) return res.status(404).json({ error: "Announcement not found" });
     const { rows } = await db.query("SELECT * FROM announcements WHERE id = ?", [req.params.announcementId]);
@@ -3886,9 +3916,9 @@ router.put(
 router.delete(
   "/announcements/:announcementId",
   asyncRoute(async (req, res, db) => {
-    const { affectedRows } = await db.query("DELETE FROM announcements WHERE id = ? AND supervisor_id = ?", [
+    const { affectedRows } = await db.query("DELETE FROM announcements WHERE id = ? AND supervisor_id IN (?)", [
       req.params.announcementId,
-      req.user.id,
+      await teamIds(db, req.user.id),
     ]);
     if (!affectedRows) return res.status(404).json({ error: "Announcement not found" });
     res.json({ success: true });
@@ -3921,9 +3951,9 @@ router.get(
                 ${providerNameSql("so")} AS provided_by_name,
                 (SELECT COUNT(*) FROM sessions s WHERE s.occasion_id = so.id) AS trainee_count
          FROM session_occasions so
-         WHERE so.supervisor_id = ? AND so.session_date BETWEEN ? AND ?
+         WHERE so.supervisor_id IN (?) AND so.session_date BETWEEN ? AND ?
          ORDER BY so.session_date ASC, (so.session_time IS NULL), so.session_time ASC`,
-        [req.user.id, start, end]
+        [await teamIds(db, req.user.id), start, end]
       ),
       db.query(
         `SELECT s.id, s.session_type, s.title, s.session_date AS date, s.session_time AS time,
@@ -3931,10 +3961,10 @@ router.get(
                 ${providerNameSql("s")} AS provided_by_name
          FROM sessions s
          JOIN students st ON st.id = s.student_id
-         WHERE s.supervisor_id = ? AND s.occasion_id IS NULL AND s.status != 'cancelled'
+         WHERE s.supervisor_id IN (?) AND s.occasion_id IS NULL AND s.status != 'cancelled'
            AND s.session_date BETWEEN ? AND ?
          ORDER BY s.session_date ASC, (s.session_time IS NULL), s.session_time ASC`,
-        [req.user.id, start, end]
+        [await teamIds(db, req.user.id), start, end]
       ),
     ]);
 
@@ -3989,9 +4019,9 @@ router.get(
        FROM sessions s
        JOIN students st ON st.id = s.student_id
        JOIN user_credentials uc ON uc.id = s.student_id
-       WHERE s.supervisor_id = ? AND s.session_date >= CURDATE() AND s.status != 'cancelled'
+       WHERE s.supervisor_id IN (?) AND s.session_date >= CURDATE() AND s.status != 'cancelled'
        ORDER BY s.session_date ASC, (s.session_time IS NULL), s.session_time ASC`,
-      [req.user.id]
+      [await teamIds(db, req.user.id)]
     );
 
     const todayStr = rows.length ? String(rows[0].today) : (await db.query("SELECT CURDATE() AS today")).rows[0].today;
@@ -4070,6 +4100,7 @@ function toMeeting(row) {
 router.get(
   "/meetings",
   asyncRoute(async (req, res, db) => {
+    const team = await teamIds(db, req.user.id);
     const { rows } = await db.query(
       `SELECT m.*, st.full_name AS student_name,
               tsup.full_name AS target_supervisor_name,
@@ -4078,11 +4109,11 @@ router.get(
          LEFT JOIN students st ON st.id = m.student_id
          LEFT JOIN supervisors tsup ON tsup.id = m.target_supervisor_id
          LEFT JOIN supervisors osup ON osup.id = m.supervisor_id AND osup.id != ?
-        WHERE m.supervisor_id = ?
-           OR m.target_supervisor_id = ?
+        WHERE m.supervisor_id IN (?)
+           OR m.target_supervisor_id IN (?)
            OR m.target_group_id = (SELECT group_id FROM supervisors WHERE id = ?)
         ORDER BY (m.scheduled_at IS NULL), m.scheduled_at ASC`,
-      [req.user.id, req.user.id, req.user.id, req.user.id]
+      [req.user.id, team, team, req.user.id]
     );
     res.json({ meetings: rows.map(toMeeting) });
   })
@@ -4223,9 +4254,9 @@ router.put(
   "/meetings/:id",
   asyncRoute(async (req, res, db) => {
     const meetingId = req.params.id;
-    const { rows: existingRows } = await db.query("SELECT * FROM meetings WHERE id = ? AND supervisor_id = ?", [
+    const { rows: existingRows } = await db.query("SELECT * FROM meetings WHERE id = ? AND supervisor_id IN (?)", [
       meetingId,
-      req.user.id,
+      await teamIds(db, req.user.id),
     ]);
     if (!existingRows.length) return res.status(404).json({ error: "Meeting not found" });
 
@@ -4274,9 +4305,9 @@ router.put(
 router.delete(
   "/meetings/:id",
   asyncRoute(async (req, res, db) => {
-    const { rows: existingRows } = await db.query("SELECT * FROM meetings WHERE id = ? AND supervisor_id = ?", [
+    const { rows: existingRows } = await db.query("SELECT * FROM meetings WHERE id = ? AND supervisor_id IN (?)", [
       req.params.id,
-      req.user.id,
+      await teamIds(db, req.user.id),
     ]);
     if (!existingRows.length) return res.status(404).json({ error: "Meeting not found" });
 
@@ -4302,7 +4333,7 @@ router.get(
   asyncRoute(async (req, res, db) => {
     const { start, end } = req.query;
     if (!start || !end) return res.status(400).json({ error: "start and end are required (YYYY-MM-DD)" });
-    const items = await getMaterialsInRange(db, { kind: "supervisor", id: req.user.id }, start, end);
+    const items = await getMaterialsInRange(db, { kind: "supervisor", id: await teamIds(db, req.user.id) }, start, end);
     res.json({ items });
   })
 );
@@ -4311,7 +4342,7 @@ router.get(
   asyncRoute(async (req, res, db) => {
     const { start, end } = req.query;
     if (!start || !end) return res.status(400).json({ error: "start and end are required (YYYY-MM-DD)" });
-    const items = await getDocumentsInRange(db, { kind: "supervisor", id: req.user.id }, start, end);
+    const items = await getDocumentsInRange(db, { kind: "supervisor", id: await teamIds(db, req.user.id) }, start, end);
     res.json({ items });
   })
 );
@@ -4320,7 +4351,7 @@ router.get(
   asyncRoute(async (req, res, db) => {
     const { start, end } = req.query;
     if (!start || !end) return res.status(400).json({ error: "start and end are required (YYYY-MM-DD)" });
-    const items = await getAssignmentsInRange(db, { kind: "supervisor", id: req.user.id }, start, end);
+    const items = await getAssignmentsInRange(db, { kind: "supervisor", id: await teamIds(db, req.user.id) }, start, end);
     res.json({ items });
   })
 );
@@ -4349,7 +4380,7 @@ router.get(
   "/calendar-events",
   asyncRoute(async (req, res, db) => {
     const { start, end } = req.query;
-    const params = [req.user.id];
+    const params = [await teamIds(db, req.user.id)];
     let dateFilter = "";
     if (start && end) {
       params.push(start, end);
@@ -4358,7 +4389,7 @@ router.get(
     const { rows } = await db.query(
       `SELECT ce.*, st.full_name AS student_name FROM calendar_events ce
        LEFT JOIN students st ON st.id = ce.student_id
-       WHERE ce.owner_id = ? ${dateFilter}
+       WHERE ce.owner_id IN (?) ${dateFilter}
        ORDER BY ce.event_date ASC, (ce.event_time IS NULL), ce.event_time ASC`,
       params
     );
@@ -4402,8 +4433,8 @@ router.put(
   asyncRoute(async (req, res, db) => {
     const eventId = req.params.id;
     const { rows: existingRows } = await db.query(
-      "SELECT * FROM calendar_events WHERE id = ? AND owner_id = ?",
-      [eventId, req.user.id]
+      "SELECT * FROM calendar_events WHERE id = ? AND owner_id IN (?)",
+      [eventId, await teamIds(db, req.user.id)]
     );
     if (!existingRows.length) return res.status(404).json({ error: "Event not found" });
 
@@ -4424,9 +4455,9 @@ router.put(
 router.delete(
   "/calendar-events/:id",
   asyncRoute(async (req, res, db) => {
-    const { affectedRows } = await db.query("DELETE FROM calendar_events WHERE id = ? AND owner_id = ?", [
+    const { affectedRows } = await db.query("DELETE FROM calendar_events WHERE id = ? AND owner_id IN (?)", [
       req.params.id,
-      req.user.id,
+      await teamIds(db, req.user.id),
     ]);
     if (!affectedRows) return res.status(404).json({ error: "Event not found" });
     res.json({ success: true });
@@ -4579,8 +4610,8 @@ router.post("/events/upload-image", (req, res) => {
 router.get(
   "/events",
   asyncRoute(async (req, res, db) => {
-    const { rows } = await db.query("SELECT * FROM events WHERE created_by = ? ORDER BY event_date DESC", [
-      req.user.id,
+    const { rows } = await db.query("SELECT * FROM events WHERE created_by IN (?) ORDER BY event_date DESC", [
+      await teamIds(db, req.user.id),
     ]);
     res.json({ events: rows.map(toPublicEvent) });
   })
@@ -4598,7 +4629,7 @@ router.get(
     const { rows } = await db.query("SELECT * FROM events WHERE id = ?", [id]);
     const event = rows[0];
     if (!event) return res.status(404).json({ error: "Event not found" });
-    if (event.created_by !== req.user.id) {
+    if (!(await teamIds(db, req.user.id)).includes(Number(event.created_by))) {
       return res.status(403).json({ error: "You can only view events you created" });
     }
 
@@ -4673,7 +4704,7 @@ router.put(
     const { rows: existingRows } = await db.query("SELECT * FROM events WHERE id = ?", [id]);
     const existing = existingRows[0];
     if (!existing) return res.status(404).json({ error: "Event not found" });
-    if (existing.created_by !== req.user.id) {
+    if (!(await teamIds(db, req.user.id)).includes(Number(existing.created_by))) {
       return res.status(403).json({ error: "You can only edit events you created" });
     }
 
@@ -4744,7 +4775,7 @@ router.delete(
 
     const { rows: existingRows } = await db.query("SELECT created_by FROM events WHERE id = ?", [id]);
     if (!existingRows.length) return res.status(404).json({ error: "Event not found" });
-    if (existingRows[0].created_by !== req.user.id) {
+    if (!(await teamIds(db, req.user.id)).includes(Number(existingRows[0].created_by))) {
       return res.status(403).json({ error: "You can only delete events you created" });
     }
 

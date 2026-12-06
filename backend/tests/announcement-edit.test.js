@@ -82,8 +82,11 @@ async function setup() {
   await precleanup();
   const grp = await pool.query("INSERT INTO trainer_groups (name) VALUES ('ZZTANNEDIT Group')");
   fx.groupId = grp.insertId;
+  // ToT B is in ANOTHER Group: two Master Trainers of the same Group are
+  // co-Master Trainers and may edit each other's announcements.
+  fx.groupBId = (await pool.query("INSERT INTO trainer_groups (name) VALUES ('ZZTANNEDIT Group B')")).insertId;
 
-  const mkSup = async (code, name) => {
+  const mkSup = async (code, name, groupId = fx.groupId) => {
     const cred = await pool.query(
       "INSERT INTO user_credentials (member_code, password_hash, role, status) VALUES (?, 'x', 'supervisor', 'active')",
       [code]
@@ -96,12 +99,12 @@ async function setup() {
     await pool.query("INSERT INTO supervisors (id, full_name, supervisor_type, group_id) VALUES (?, ?, 'primary', ?)", [
       id,
       name,
-      fx.groupId,
+      groupId,
     ]);
     return id;
   };
   fx.totAId = await mkSup("ZZTANNEDITTA", "ZZTAnnEdit ToT A");
-  fx.totBId = await mkSup("ZZTANNEDITTB", "ZZTAnnEdit ToT B");
+  fx.totBId = await mkSup("ZZTANNEDITTB", "ZZTAnnEdit ToT B", fx.groupBId);
 
   const cred = await pool.query(
     "INSERT INTO user_credentials (member_code, password_hash, role, status) VALUES ('ZZTANNEDITS1', 'x', 'trainee', 'active')"
@@ -130,6 +133,7 @@ async function teardown() {
     await pool.query(`DELETE FROM user_credentials WHERE id IN (${totIds.map(() => "?").join(",")})`, totIds);
   }
   if (fx.groupId) await pool.query("DELETE FROM trainer_groups WHERE id = ?", [fx.groupId]);
+  if (fx.groupBId) await pool.query("DELETE FROM trainer_groups WHERE id = ?", [fx.groupBId]);
 }
 
 async function run() {
