@@ -4693,6 +4693,10 @@
                     <ul class="activity-feed" id="allActivityFeed">
                         <li class="empty-state">Loading activity...</li>
                     </ul>
+                    <div id="allActivityMore" style="display:none;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px;">
+                        <span id="allActivityCount" style="color:var(--muted);font-size:12.5px;"></span>
+                        <button type="button" class="btn btn-secondary btn-sm" id="allActivityMoreBtn" style="width:auto;margin:0;">Load more</button>
+                    </div>
                 </section>
             </section>
 
@@ -4912,52 +4916,9 @@
             <!-- ANALYTICS                                                      -->
             <!-- ============================================================= -->
             <section class="dash-section" id="section-analytics" data-title="Analytics" data-eyebrow="Insights">
-                <section class="system-card">
-                    <div class="card-title">
-                        <div class="card-title-left"><i class="fa fa-chart-column"></i>
-                            <h2>Training Analytics</h2>
-                        </div>
-                    </div>
-                    <div class="toolbar" id="analyticsFilterToolbar">
-                        <button type="button" class="btn btn-secondary btn-sm date-preset active" data-preset="week">This Week</button>
-                        <button type="button" class="btn btn-secondary btn-sm date-preset" data-preset="lastweek">Last Week</button>
-                        <button type="button" class="btn btn-secondary btn-sm date-preset" data-preset="month">This Month</button>
-                        <input type="date" id="analyticsFrom">
-                        <span style="align-self:center;color:var(--muted);font-size:12.5px;">to</span>
-                        <input type="date" id="analyticsTo">
-                        <button type="button" class="btn btn-secondary btn-sm" id="analyticsCustomApply">Apply</button>
-                    </div>
-                    <p class="card-subtitle" id="analyticsRangeLabel">&mdash;</p>
-                </section>
-
-                <section class="widget-row">
-                    <div class="widget">
-                        <div class="widget-title">
-                            <h3><i class="fa fa-chalkboard-user"></i>Training activities by status</h3>
-                        </div>
-                        <div id="chartSessionsStatus"></div>
-                    </div>
-                    <div class="widget">
-                        <div class="widget-title">
-                            <h3><i class="fa fa-list-check"></i>Assignment completion</h3>
-                        </div>
-                        <div id="chartAssignmentCompletion"></div>
-                    </div>
-                </section>
-                <section class="widget-row">
-                    <div class="widget">
-                        <div class="widget-title">
-                            <h3><i class="fa fa-scale-balanced"></i>Trainer (ToT) comparison &mdash; training activities completed</h3>
-                        </div>
-                        <div id="chartTotComparison"></div>
-                    </div>
-                    <div class="widget">
-                        <div class="widget-title">
-                            <h3><i class="fa fa-chart-line"></i>Daily training activities completed</h3>
-                        </div>
-                        <div id="chartDailySessions"></div>
-                    </div>
-                </section>
+                <!-- Rendered by scripts/mt-analytics.js; every figure comes from
+                     GET /api/master-trainer/analytics (src/utils/mtAnalytics.js). -->
+                <div id="mtAnalyticsRoot"></div>
             </section>
 
             <!-- ============================================================= -->
@@ -5303,6 +5264,7 @@
     <script src="scripts/material-files.js?v=20261206"></script>
     <script src="scripts/group-switcher.js?v=20261206"></script>
     <script src="scripts/hours-by-group.js?v=20261207"></script>
+    <script src="scripts/mt-analytics.js?v=20261209"></script>
     <script src="scripts/assignments-v2.js?v=20261209"></script>
     <script src="scripts/library-access.js?v=20261108"></script>
     <script src="scripts/guest-providers.js?v=20261208"></script>
@@ -5738,7 +5700,7 @@
         }
 
         async function loadActivity() {
-            const data = await apiRequest("/master-trainer/activity");
+            const data = await apiRequest("/master-trainer/activity?limit=8");
             const feed = document.getElementById("activityFeed");
             if (!data) return;
             if (!data.activity.length) {
@@ -6752,7 +6714,7 @@
               <td>${s.date}</td>
               <td>${s.time || "--:--"}</td>
               <td dir="auto">${escapeHtml(s.trainerName)}${deliveredByHtml(s)}</td>
-              <td>${escapeHtml(s.studentName)}</td>
+              <td>${s.kind === "group" ? `Group session · ${s.trainees} trainee${s.trainees === 1 ? "" : "s"}` : escapeHtml(s.studentName || "")}</td>
               <td dir="auto">${escapeHtml(s.title || "&mdash;")}</td>
               <td>${s.durationMinutes ? s.durationMinutes + " min" : "&mdash;"}</td>
               <td><span class="pill ${s.status}">${escapeHtml(s.status)}</span></td>
@@ -6763,7 +6725,7 @@
         <div class="trainer-card">
           <div class="trainer-name-row"><strong>${escapeHtml(t.fullName)}</strong></div>
           <div class="trainer-detail">
-            <div><i class="fa fa-chalkboard-user"></i> ${t.sessionsCompleted} of ${t.sessionsTotal} training activities completed</div>
+            <div><i class="fa fa-chalkboard-user"></i> ${t.sessionsCompleted} of ${t.sessionsTotal} training activit${t.sessionsTotal === 1 ? "y" : "ies"} completed</div>
             ${t.outstandingItems.length ? t.outstandingItems.map((o) => `<div><i class="fa fa-triangle-exclamation"></i> ${escapeHtml(o)}</div>`).join("") : '<div><i class="fa fa-circle-check"></i> No outstanding items</div>'}
           </div>
         </div>`).join("");
@@ -6802,7 +6764,7 @@
 
             container.innerHTML = `
         <section class="system-card report-card">
-          <h2 style="margin:0 0 4px;">Week of ${d.range.start} to ${d.range.end}</h2>
+          <h2 style="margin:0 0 6px;line-height:1.3;">Week of ${d.range.start} to ${d.range.end}</h2>
           <p class="card-subtitle">Executive Summary</p>
           <div class="kpi-grid">${summaryTiles}</div>
         </section>
@@ -6810,13 +6772,14 @@
         <section class="system-card report-card">
           <h3 style="margin:0 0 12px;"><i class="fa fa-chalkboard-user"></i> Training Activities</h3>
           <table>
-            <thead><tr><th>Date</th><th>Time</th><th>Trainer</th><th>Trainee</th><th>Topic</th><th>Duration</th><th>Status</th></tr></thead>
+            <thead><tr><th>Date</th><th>Time</th><th>Trainer</th><th>Trainees</th><th>Topic</th><th>Duration</th><th>Status</th></tr></thead>
             <tbody>${sessionsRows}</tbody>
           </table>
         </section>
 
         <section class="system-card report-card">
-          <h3 style="margin:0 0 12px;"><i class="fa fa-scale-balanced"></i> Trainer (ToT) Performance</h3>
+          <h3 style="margin:0 0 4px;"><i class="fa fa-scale-balanced"></i> Trainer Performance</h3>
+          <p class="card-subtitle" style="margin:0 0 12px;">Counted like Analytics: an activity counts for its own trainer and for every trainer of a multi-trainer day.</p>
           <div class="trainer-grid">${totCards}</div>
         </section>
 
@@ -8672,12 +8635,74 @@
             return dateObj.toLocaleDateString("en-US", { month: "long", day: "numeric" });
         }
 
+        // The week's feed comes in pages of 100 (GET /master-trainer/activity
+        // returns the week's total and a cursor), so a busy Group's week never
+        // renders thousands of rows at once.
+        let activityPage = { cursor: null, shown: 0, total: 0, lastBucket: null, seq: 0 };
+
+        function renderActivityItems(items) {
+            let html = "";
+            items.forEach((a) => {
+                const bucket = dayBucketLabel(new Date(a.createdAt));
+                if (bucket !== activityPage.lastBucket) {
+                    html += `<div class="activity-day-label">${escapeHtml(bucket)}</div>`;
+                    activityPage.lastBucket = bucket;
+                }
+                html += `
+        <li><div class="activity-dot"></div><div>
+          <div class="atext"><strong>${escapeHtml(a.trainerName)}</strong> &mdash; ${escapeHtml(a.action)}${a.studentName ? " &middot; " + escapeHtml(a.studentName) : ""}</div>
+          <div class="atime">${new Date(a.createdAt).toLocaleString()}</div>
+        </div></li>`;
+            });
+            return html;
+        }
+
+        function updateActivityMore() {
+            const more = document.getElementById("allActivityMore");
+            if (!activityPage.total) {
+                more.style.display = "none";
+                return;
+            }
+            more.style.display = "flex";
+            document.getElementById("allActivityCount").textContent = `Showing ${activityPage.shown.toLocaleString()} of ${activityPage.total.toLocaleString()}`;
+            document.getElementById("allActivityMoreBtn").style.display = activityPage.cursor ? "" : "none";
+        }
+
+        async function loadMoreActivity() {
+            if (!activityPage.cursor) return;
+            const btn = document.getElementById("allActivityMoreBtn");
+            const mine = activityPage.seq;
+            btn.disabled = true;
+            btn.textContent = "Loading…";
+            const params = new URLSearchParams({ before: activityPage.cursor });
+            if (currentActivityWeek) params.set("week", currentActivityWeek);
+            const data = await apiRequest("/master-trainer/activity?" + params.toString());
+            btn.disabled = false;
+            btn.textContent = "Load more";
+            if (!data || mine !== activityPage.seq) return;
+            document.getElementById("allActivityFeed").insertAdjacentHTML("beforeend", renderActivityItems(data.activity));
+            activityPage.shown += data.activity.length;
+            activityPage.cursor = data.nextCursor;
+            activityPage.total = data.total;
+            updateActivityMore();
+        }
+
         async function loadAllActivity() {
             const feed = document.getElementById("allActivityFeed");
             feed.innerHTML = '<li class="empty-state">Loading activity...</li>';
+            activityPage = { cursor: null, shown: 0, total: 0, lastBucket: null, seq: activityPage.seq + 1 };
+            updateActivityMore();
+            const moreBtn = document.getElementById("allActivityMoreBtn");
+            if (!moreBtn.dataset.bound) {
+                moreBtn.dataset.bound = "1";
+                moreBtn.addEventListener("click", loadMoreActivity);
+            }
             const query = currentActivityWeek ? `?week=${currentActivityWeek}` : "";
             const data = await apiRequest("/master-trainer/activity" + query);
-            if (!data) return;
+            if (!data) {
+                feed.innerHTML = '<li class="empty-state">The activity couldn\'t be loaded. Please try again.</li>';
+                return;
+            }
 
             const label = document.getElementById("activityWeekLabel");
             if (label && data.weekStart && data.weekEnd) {
@@ -8692,21 +8717,11 @@
                 return;
             }
 
-            let html = "";
-            let lastBucket = null;
-            data.activity.forEach((a) => {
-                const bucket = dayBucketLabel(new Date(a.createdAt));
-                if (bucket !== lastBucket) {
-                    html += `<div class="activity-day-label">${escapeHtml(bucket)}</div>`;
-                    lastBucket = bucket;
-                }
-                html += `
-        <li><div class="activity-dot"></div><div>
-          <div class="atext"><strong>${escapeHtml(a.trainerName)}</strong> &mdash; ${escapeHtml(a.action)}${a.studentName ? " &middot; " + escapeHtml(a.studentName) : ""}</div>
-          <div class="atime">${new Date(a.createdAt).toLocaleString()}</div>
-        </div></li>`;
-            });
-            feed.innerHTML = html;
+            feed.innerHTML = renderActivityItems(data.activity);
+            activityPage.shown = data.activity.length;
+            activityPage.cursor = data.nextCursor;
+            activityPage.total = data.total;
+            updateActivityMore();
         }
 
         async function toggleActivityWeekPicker() {
@@ -9668,7 +9683,7 @@
         // GET /master-trainer/needs-attention. Never a fabricated alert.
 
         const ATTENTION_LABELS = {
-            overdue_assignment: "Overdue assignment",
+            overdue_assignment: "Overdue assignments",
             low_attendance: "Low attendance",
             tot_inactive: "Trainer inactivity",
             unmarked_session: "Unmarked training activity",
@@ -9699,85 +9714,12 @@
         }
 
         // ---- Analytics ----------------------------------------------------
-
-        function mtCssVar(name, fallback) {
-            const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-            return v || fallback;
-        }
-
-        function isoDate(d) {
-            return d.toISOString().slice(0, 10);
-        }
-
-        function computePresetRange(preset) {
-            const today = new Date();
-            if (preset === "lastweek") {
-                const day = today.getDay();
-                const end = new Date(today);
-                end.setDate(today.getDate() - day - 1);
-                const start = new Date(end);
-                start.setDate(end.getDate() - 6);
-                return { from: isoDate(start), to: isoDate(end) };
-            }
-            if (preset === "month") {
-                const start = new Date(today.getFullYear(), today.getMonth(), 1);
-                return { from: isoDate(start), to: isoDate(today) };
-            }
-            // "week" default: Sunday of this week through today
-            const start = new Date(today);
-            start.setDate(today.getDate() - today.getDay());
-            return { from: isoDate(start), to: isoDate(today) };
-        }
-
-        document.querySelectorAll(".date-preset").forEach((btn) => {
-            btn.addEventListener("click", () => {
-                document.querySelectorAll(".date-preset").forEach((b) => b.classList.remove("active"));
-                btn.classList.add("active");
-                const range = computePresetRange(btn.dataset.preset);
-                document.getElementById("analyticsFrom").value = range.from;
-                document.getElementById("analyticsTo").value = range.to;
-                loadAnalytics(range.from, range.to);
-            });
-        });
-        document.getElementById("analyticsCustomApply").addEventListener("click", () => {
-            document.querySelectorAll(".date-preset").forEach((b) => b.classList.remove("active"));
-            const from = document.getElementById("analyticsFrom").value;
-            const to = document.getElementById("analyticsTo").value;
-            if (from && to) loadAnalytics(from, to);
-        });
-
-        async function loadAnalytics(from, to) {
-            let url = "/master-trainer/analytics";
-            if (from && to) url += `?from=${from}&to=${to}`;
-            const data = await apiRequest(url);
-            if (!data) return;
-
-            document.getElementById("analyticsFrom").value = data.range.from;
-            document.getElementById("analyticsTo").value = data.range.to;
-            document.getElementById("analyticsRangeLabel").textContent = `Showing ${data.range.from} to ${data.range.to}`;
-
-            renderBarChart(document.getElementById("chartSessionsStatus"), [
-                { label: "Completed", value: data.sessionsCompleted, color: mtCssVar("--success", "#1D7A4C") },
-                { label: "Upcoming", value: data.sessionsScheduled, color: mtCssVar("--info", "#2563a8") },
-                { label: "Cancelled", value: data.sessionsCancelled, color: mtCssVar("--danger", "#B3372E") },
-            ]);
-
-            renderDonutChart(document.getElementById("chartAssignmentCompletion"), [
-                { label: "Completed", value: data.assignmentsCompleted, color: mtCssVar("--success", "#1D7A4C") },
-                { label: "Remaining", value: Math.max(0, data.assignmentsTotal - data.assignmentsCompleted), color: mtCssVar("--border", "#E4E9E7") },
-            ]);
-
-            renderBarChart(document.getElementById("chartTotComparison"),
-                data.totComparison.map((t) => ({ label: t.fullName, value: t.sessionsCompleted })));
-
-            renderSparkline(document.getElementById("chartDailySessions"), data.dailySessionsCompleted);
-        }
-
+        // scripts/mt-analytics.js renders the whole section; the period and
+        // "today" are computed on the server, never from this browser's clock.
+        let mtAnalytics = null;
         function initAnalytics() {
-            const range = computePresetRange("week");
-            document.getElementById("analyticsFrom").value = range.from;
-            document.getElementById("analyticsTo").value = range.to;
-            loadAnalytics(range.from, range.to);
+            if (mtAnalytics) return mtAnalytics.reload();
+            mtAnalytics = window.MtAnalytics.mount(document.getElementById("mtAnalyticsRoot"), { api: API, token });
         }
 
         // ---- Events (public site content) -- identical logic to

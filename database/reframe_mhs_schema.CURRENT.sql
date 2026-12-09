@@ -193,6 +193,7 @@ CREATE TABLE `assignments` (
   UNIQUE KEY `uniq_assignments_batch_student` (`batch_id`,`student_id`),
   UNIQUE KEY `uniq_assignments_batch_supervisor` (`batch_id`,`recipient_supervisor_id`),
   KEY `idx_assignments_student` (`student_id`,`due_date`),
+  KEY `idx_assignments_report` (`student_id`,`due_date`,`status`,`supervisor_id`,`batch_id`,`created_at`),
   KEY `idx_assignments_supervisor` (`supervisor_id`),
   KEY `idx_assignments_recipient_sup` (`recipient_supervisor_id`),
   CONSTRAINT `fk_assignments_batch` FOREIGN KEY (`batch_id`) REFERENCES `assignment_batches` (`id`) ON DELETE SET NULL,
@@ -222,6 +223,7 @@ CREATE TABLE `attendance` (
   UNIQUE KEY `uq_attendance_session` (`session_id`),
   KEY `fk_attendance_recorded_by` (`recorded_by`),
   KEY `idx_attendance_student_date` (`student_id`,`attendance_date` DESC),
+  KEY `idx_attendance_student_status` (`student_id`,`attendance_date`,`status`),
   KEY `idx_attendance_supervisor_date` (`supervisor_id`,`attendance_date` DESC),
   KEY `fk_attendance_excuse_reason` (`excuse_reason_code`),
   KEY `fk_attendance_updated_by` (`updated_by`),
@@ -249,6 +251,7 @@ CREATE TABLE `audit_logs` (
   PRIMARY KEY (`id`),
   KEY `idx_audit_logs_actor` (`actor_id`,`created_at` DESC),
   KEY `idx_audit_logs_entity` (`entity_type`,`entity_id`),
+  KEY `idx_audit_logs_entity_time` (`entity_type`,`entity_id`,`created_at`),
   CONSTRAINT `fk_audit_actor` FOREIGN KEY (`actor_id`) REFERENCES `user_credentials` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB AUTO_INCREMENT=3910 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Structured before/after diffs for a real audit trail.';
 /*!40101 SET character_set_client = @saved_cs_client */;
@@ -980,6 +983,7 @@ CREATE TABLE `sessions` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_sessions_occasion_student` (`occasion_id`,`student_id`),
   KEY `idx_sessions_student_date` (`student_id`,`session_date` DESC),
+  KEY `idx_sessions_report` (`student_id`,`session_date`,`status`,`occasion_id`),
   KEY `idx_sessions_supervisor_date` (`supervisor_id`,`session_date` DESC),
   KEY `fk_sessions_hour_type` (`session_type`),
   KEY `fk_sessions_provided_by` (`provided_by_supervisor_id`),

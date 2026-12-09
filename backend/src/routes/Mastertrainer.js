@@ -4,6 +4,8 @@ const path = require("path");
 const config = require("../config");
 const { requireAuth, requireMasterTrainer, asyncRoute } = require("../middleware/auth");
 const { supervisorEmailSql, memberCodeSql } = require("../utils/masterAccounts");
+const mtAnalytics = require("../utils/mtAnalytics");
+const { resolveRange: resolveAnalyticsRange, groupAnalytics } = mtAnalytics;
 const { hoursByGroupForPerson, parseRange } = require("../utils/personHours");
 const { toRecord, toDocument, toMaterial, toMessage, computeTrainingProgress, computeHoursByType } = require("../utils/serializers");
 const { attachMaterialFiles } = require("../utils/materialFiles");
@@ -462,45 +464,37 @@ router.get(
             });
         }
 
-        // assignments_overdue excludes 'submitted' as well as 'completed' --
-        // once a trainee has turned something in, it's no longer overdue
-        // from their side (the ball is in the trainer's court to grade it).
-        // This must match assignmentsQuery.js's definition exactly (the one
-        // the Trainee's and Trainer's own assignment views already use), or
-        // the same assignment shows as "Submitted" on one screen and
-        // "Overdue" on this dashboard for no real reason.
+        // Activities, attendance and assignments (all time) come from the
+        // same shared service as Analytics and Weekly Reports
+        // (utils/mtAnalytics.js): a Group session counts once, in the Group
+        // of its trainees, and assignment statuses are the live ones the
+        // Assignments page shows (handed in = not overdue).
+        // On the request's own connection (db), never extra pool
+        // connections: a request already holds one for its whole life, so
+        // taking more deadlocked the pool under load (25 concurrent users,
+        // 10 connections, every request waiting for a second one).
+        const { rows: todayRows } = await db.query("SELECT CURDATE() AS today");
+        const today = String(todayRows[0].today).slice(0, 10);
+        const allActs = await mtAnalytics.loadActivities(db, { groupId, ...mtAnalytics.ALL_TIME });
+        const allAttendance = await mtAnalytics.attendanceSummary(db, { groupId, ...mtAnalytics.ALL_TIME, today });
+        const allAssignments = await mtAnalytics.assignmentSummary(db, { groupId, ...mtAnalytics.ALL_TIME, today });
+        const act = mtAnalytics.summarizeActivities(allActs, today);
+        const asg = allAssignments.totals;
+
         const { rows } = await db.query(
             `SELECT
-        (SELECT COUNT(*) FROM sessions s JOIN supervisors sup ON sup.id = s.supervisor_id
-           WHERE sup.group_id = ? AND s.status = 'completed') AS sessions_completed,
-        (SELECT COUNT(*) FROM sessions s JOIN supervisors sup ON sup.id = s.supervisor_id
-           WHERE sup.group_id = ? AND s.status = 'scheduled' AND s.session_date >= CURRENT_DATE) AS sessions_upcoming,
-        (SELECT COUNT(*) FROM sessions s JOIN supervisors sup ON sup.id = s.supervisor_id
-           WHERE sup.group_id = ? AND s.status = 'cancelled') AS sessions_cancelled,
-        (SELECT COUNT(*) FROM assignments a JOIN supervisors sup ON sup.id = a.supervisor_id
-           WHERE a.student_id IS NOT NULL AND sup.group_id = ?) AS assignments_total,
-        (SELECT COUNT(*) FROM assignments a JOIN supervisors sup ON sup.id = a.supervisor_id
-           WHERE a.student_id IS NOT NULL AND sup.group_id = ? AND a.status = 'completed') AS assignments_completed,
-        (SELECT COUNT(*) FROM assignments a JOIN supervisors sup ON sup.id = a.supervisor_id
-           WHERE a.student_id IS NOT NULL AND sup.group_id = ? AND a.due_date < CURRENT_DATE AND a.status NOT IN ('completed', 'submitted')) AS assignments_overdue,
         (SELECT COUNT(*) FROM learning_materials lm JOIN supervisors sup ON sup.id = lm.supervisor_id
            WHERE sup.group_id = ? AND lm.material_type != 'book' AND lm.created_at >= DATE_SUB(CURRENT_DATE, INTERVAL 7 DAY)) AS materials_week,
-        (SELECT COUNT(*) FROM attendance att JOIN supervisors sup ON sup.id = att.supervisor_id
-           WHERE sup.group_id = ? AND att.status IN ('present', 'partial')) AS attendance_present,
-        (SELECT COUNT(*) FROM attendance att JOIN supervisors sup ON sup.id = att.supervisor_id
-           WHERE sup.group_id = ?) AS attendance_total,
         (SELECT COUNT(*) FROM students WHERE group_id = ?) AS trainee_count,
         (SELECT COUNT(*) FROM training_milestones WHERE is_active = TRUE) AS active_milestone_count,
         (SELECT COUNT(*) FROM trainee_milestone_progress tmp JOIN students st ON st.id = tmp.student_id
            WHERE st.group_id = ? AND tmp.status = 'completed') AS milestones_completed`,
-            Array(12).fill(groupId)
+            Array(3).fill(groupId)
         );
         const r = rows[0];
 
-        const assignmentsTotal = Number(r.assignments_total);
-        const assignmentsCompleted = Number(r.assignments_completed);
-        const attendanceTotal = Number(r.attendance_total);
-        const attendancePresent = Number(r.attendance_present);
+        const assignmentsTotal = asg.recipients;
+        const assignmentsCompleted = asg.completed;
         // Denominator = every active milestone x every trainee in the group
         // (each trainee is expected to eventually complete every active
         // milestone); numerator = how many of those trainee-milestone pairs
@@ -510,15 +504,18 @@ router.get(
         const milestonesCompleted = Number(r.milestones_completed);
 
         res.json({
-            sessionsCompleted: Number(r.sessions_completed),
-            sessionsUpcoming: Number(r.sessions_upcoming),
-            sessionsCancelled: Number(r.sessions_cancelled),
+            sessionsCompleted: act.completed,
+            sessionsUpcoming: act.upcoming,
+            sessionsCancelled: act.cancelled,
+            sessionsNotMarked: act.notMarked,
             assignmentsTotal,
             assignmentsCompleted,
-            assignmentsOverdue: Number(r.assignments_overdue),
+            assignmentsOverdue: asg.overdue,
+            assignmentsSubmitted: asg.submitted,
+            assignmentsPending: asg.pending,
             materialsAddedThisWeek: Number(r.materials_week),
-            attendanceRatePct: attendanceTotal > 0 ? Math.round((attendancePresent / attendanceTotal) * 1000) / 10 : null,
-            completionRatePct: assignmentsTotal > 0 ? Math.round((assignmentsCompleted / assignmentsTotal) * 1000) / 10 : null,
+            attendanceRatePct: allAttendance.ratePct,
+            completionRatePct: asg.completionRatePct,
             trainingProgress: computeTrainingProgress({
                 milestonesCompleted, milestonesTotal, assignmentsCompleted, assignmentsTotal,
             }),
@@ -2445,29 +2442,37 @@ router.get(
 async function computeNeedsAttentionItems(db, groupId) {
     const items = [];
 
-    // Rule: overdue assignment (due_date < today, not completed, not
-    // submitted) -- must match assignmentsQuery.js's definition exactly
-    // (the one the Trainee's and Trainer's own assignment views already
-    // use). A trainee who already turned something in isn't the one who
-    // needs to act next, so this shouldn't flag them as behind.
-    const { rows: overdueAssignments } = await db.query(
-        `SELECT a.id, a.title, a.due_date, st.id AS student_id, st.full_name AS student_name
-     FROM assignments a
-     JOIN students st ON st.id = a.student_id
-     JOIN supervisors sup ON sup.id = a.supervisor_id
-     WHERE sup.group_id = ? AND a.due_date < CURRENT_DATE AND a.status NOT IN ('completed', 'submitted')
-     ORDER BY a.due_date ASC`, [groupId]
+    // Rule: overdue assignments -- past due, not completed and nothing
+    // handed in: the live status of assignmentsQuery.js and Analytics
+    // (utils/mtAnalytics.js), for the Group's own trainees (the trainee's
+    // Group, whoever sent it). ONE item per trainee with how many and the
+    // oldest -- one item per assignment grew to 31,148 items (3.8 MB) for a
+    // 250-trainee Group over four years, unreadable on the page and in the
+    // Weekly Report.
+    const { rows: overdueByTrainee } = await db.query(
+        `SELECT st.id AS student_id, st.full_name AS student_name, COUNT(*) AS n, MIN(a.due_date) AS oldest,
+            SUBSTRING_INDEX(GROUP_CONCAT(a.title ORDER BY a.due_date ASC, a.id ASC SEPARATOR '\\n'), '\\n', 1) AS oldest_title
+     FROM students st
+     JOIN assignments a ON a.student_id = st.id
+      AND a.due_date < CURRENT_DATE AND a.status NOT IN ('completed', 'submitted')
+      AND NOT EXISTS (SELECT 1 FROM assignment_submissions sub WHERE sub.assignment_id = a.id)
+     WHERE st.group_id = ?
+     GROUP BY st.id, st.full_name
+     ORDER BY oldest ASC`, [groupId]
     );
-    overdueAssignments.forEach((a) => {
+    overdueByTrainee.forEach((a) => {
+        const n = Number(a.n);
+        const oldest = String(a.oldest).slice(0, 10);
         items.push({
             ruleId: "overdue_assignment",
             severity: "high",
-            entityType: "assignment",
-            entityId: a.id,
+            entityType: "trainee",
+            entityId: a.student_id,
             studentId: a.student_id,
             entityName: a.student_name,
-            detail: `"${a.title}" was due ${String(a.due_date).slice(0, 10)}`,
-            since: a.due_date,
+            count: n,
+            detail: n === 1 ? `"${a.oldest_title}" was due ${oldest}` : `${n} overdue assignments -- the oldest, "${a.oldest_title}", was due ${oldest}`,
+            since: a.oldest,
         });
     });
 
@@ -2502,11 +2507,14 @@ async function computeNeedsAttentionItems(db, groupId) {
     // Rule: Trainer (ToT) with no session logged in the last 14 days
     // (including one who has never logged any session at all).
     const { rows: totActivity } = await db.query(
-        `SELECT sup.id, sup.full_name, MAX(s.session_date) AS last_session
+        // A per-ToT MAX reads one entry from the end of
+        // idx_sessions_supervisor_date; the LEFT JOIN + GROUP BY it replaces
+        // read each ToT's whole session history (361 ms for a 250-trainee
+        // Group over four years). Same result.
+        `SELECT sup.id, sup.full_name,
+            (SELECT MAX(s.session_date) FROM sessions s WHERE s.supervisor_id = sup.id) AS last_session
      FROM supervisors sup
-     LEFT JOIN sessions s ON s.supervisor_id = sup.id
-     WHERE sup.group_id = ? AND sup.supervisor_type = 'in_training'
-     GROUP BY sup.id, sup.full_name`, [groupId]
+     WHERE sup.group_id = ? AND sup.supervisor_type = 'in_training'`, [groupId]
     );
     totActivity.forEach((t) => {
         const lastSession = t.last_session ? new Date(t.last_session) : null;
@@ -2571,109 +2579,43 @@ router.get(
     })
 );
 
-// GET /api/master-trainer/analytics?from=&to= — date-range aggregate stats +
-// a per-ToT comparison, for the Analytics section's charts. Defaults to the
-// last 7 days if no range given. Every number is a real query over the
-// given date range -- no synthetic/interpolated data points.
+// GET /api/master-trainer/analytics?preset=week|lastweek|month|lastmonth|year|all
+//                                  or ?from=YYYY-MM-DD&to=YYYY-MM-DD
+// The Analytics page: this Master Trainer's Group's training activities,
+// attendance, assignments, a trend over the period and a per-trainer
+// comparison. Every figure is aggregated on the server -- see
+// utils/mtAnalytics.js for the exact definition of each one. The Group is
+// always the caller's own (req.masterTrainer.groupId); nothing in the
+// request can point it at another Group. Invalid dates -> 400.
 router.get(
     "/analytics",
     asyncRoute(async(req, res, db) => {
         const { groupId } = req.masterTrainer;
-        const emptyShape = {
-            range: { from: null, to: null }, sessionsCompleted: 0, sessionsScheduled: 0, sessionsCancelled: 0,
-            assignmentsTotal: 0, assignmentsCompleted: 0, attendanceRatePct: null, completionRatePct: null,
-            dailySessionsCompleted: [], totComparison: [],
-        };
-        if (!groupId) return noGroupResponse(res, emptyShape);
-
-        // CURDATE(), not Node's new Date().toISOString() -- that read UTC
-        // time regardless of the server's local timezone, so the default
-        // range's end silently lagged a calendar day behind the real local
-        // "today" for however many hours separate local time from UTC,
-        // every day (same bug class already fixed on /schedule above).
-        // Shifted via shiftDate() (calendar-safe Date.UTC math on the
-        // Y/M/D components), not raw `Date.now() - 6*86400000` -- that adds
-        // a fixed number of milliseconds, which lands on the wrong calendar
-        // date whenever a Daylight Saving transition falls inside the
-        // window (confirmed directly: 20 days from 2026-10-16 computed as
-        // 2026-11-04 via millisecond arithmetic vs the correct 2026-11-05).
         const { rows: todayRows } = await db.query("SELECT CURDATE() AS today");
-        const todayStr = todayRows[0].today;
-        const to = (req.query.to && String(req.query.to)) || todayStr;
-        const defaultFrom = shiftDate(todayStr, -6);
-        const from = (req.query.from && String(req.query.from)) || defaultFrom;
+        const today = String(todayRows[0].today).slice(0, 10);
+        if (!groupId) {
+            return res.json({ noGroup: true, range: null, activities: null, attendance: null, assignments: null, trend: null, trainers: [] });
+        }
+        const range = await resolveAnalyticsRange(db, groupId, req.query, today);
+        if (range.error) return res.status(400).json({ error: range.error });
 
-        const rangeParams = Array(7).fill([groupId, from, to]).flat();
-        const { rows: summaryRows } = await db.query(
-            `SELECT
-        (SELECT COUNT(*) FROM sessions s JOIN supervisors sup ON sup.id = s.supervisor_id
-           WHERE sup.group_id = ? AND s.session_date BETWEEN ? AND ? AND s.status = 'completed') AS sessions_completed,
-        (SELECT COUNT(*) FROM sessions s JOIN supervisors sup ON sup.id = s.supervisor_id
-           WHERE sup.group_id = ? AND s.session_date BETWEEN ? AND ? AND s.status = 'scheduled') AS sessions_scheduled,
-        (SELECT COUNT(*) FROM sessions s JOIN supervisors sup ON sup.id = s.supervisor_id
-           WHERE sup.group_id = ? AND s.session_date BETWEEN ? AND ? AND s.status = 'cancelled') AS sessions_cancelled,
-        (SELECT COUNT(*) FROM assignments a JOIN supervisors sup ON sup.id = a.supervisor_id
-           WHERE a.student_id IS NOT NULL AND sup.group_id = ? AND a.due_date BETWEEN ? AND ?) AS assignments_total,
-        (SELECT COUNT(*) FROM assignments a JOIN supervisors sup ON sup.id = a.supervisor_id
-           WHERE a.student_id IS NOT NULL AND sup.group_id = ? AND a.due_date BETWEEN ? AND ? AND a.status = 'completed') AS assignments_completed,
-        (SELECT COUNT(*) FROM attendance att JOIN supervisors sup ON sup.id = att.supervisor_id
-           WHERE sup.group_id = ? AND att.attendance_date BETWEEN ? AND ? AND att.status IN ('present', 'partial')) AS attendance_present,
-        (SELECT COUNT(*) FROM attendance att JOIN supervisors sup ON sup.id = att.supervisor_id
-           WHERE sup.group_id = ? AND att.attendance_date BETWEEN ? AND ?) AS attendance_total`,
-            rangeParams
-        );
-        const r = summaryRows[0];
-        const assignmentsTotal = Number(r.assignments_total);
-        const assignmentsCompleted = Number(r.assignments_completed);
-        const attendanceTotal = Number(r.attendance_total);
-        const attendancePresent = Number(r.attendance_present);
-
-        const { rows: dailyRows } = await db.query(
-            `SELECT s.session_date AS date, COUNT(*) AS count
-       FROM sessions s JOIN supervisors sup ON sup.id = s.supervisor_id
-       WHERE sup.group_id = ? AND s.session_date BETWEEN ? AND ? AND s.status = 'completed'
-       GROUP BY s.session_date
-       ORDER BY s.session_date ASC`, [groupId, from, to]
-        );
-
-        const totParams = [...Array(5).fill([from, to]).flat(), groupId];
-        const { rows: totRows } = await db.query(
-            `SELECT sup.id, sup.full_name,
-              (SELECT COUNT(*) FROM sessions s WHERE s.supervisor_id = sup.id AND s.session_date BETWEEN ? AND ? AND s.status = 'completed') AS sessions_completed,
-              (SELECT COUNT(*) FROM assignments a WHERE a.student_id IS NOT NULL AND a.supervisor_id = sup.id AND a.due_date BETWEEN ? AND ?) AS assignments_total,
-              (SELECT COUNT(*) FROM assignments a WHERE a.student_id IS NOT NULL AND a.supervisor_id = sup.id AND a.due_date BETWEEN ? AND ? AND a.status = 'completed') AS assignments_completed,
-              (SELECT COUNT(CASE WHEN att.status IN ('present', 'partial') THEN 1 END) FROM attendance att WHERE att.supervisor_id = sup.id AND att.attendance_date BETWEEN ? AND ?) AS attendance_present,
-              (SELECT COUNT(*) FROM attendance att WHERE att.supervisor_id = sup.id AND att.attendance_date BETWEEN ? AND ?) AS attendance_total
-       FROM supervisors sup
-       WHERE sup.group_id = ? AND sup.supervisor_type = 'in_training'
-       ORDER BY sup.full_name`, totParams
-        );
-
+        // On the request's own connection: taking extra pool connections
+        // while a request already holds one deadlocked the pool under load.
+        const data = await groupAnalytics(db, { groupId, from: range.from, to: range.to, today });
+        data.range.preset = range.preset;
         res.json({
-            range: { from, to },
-            sessionsCompleted: Number(r.sessions_completed),
-            sessionsScheduled: Number(r.sessions_scheduled),
-            sessionsCancelled: Number(r.sessions_cancelled),
-            assignmentsTotal,
-            assignmentsCompleted,
-            attendanceRatePct: attendanceTotal > 0 ? Math.round((attendancePresent / attendanceTotal) * 1000) / 10 : null,
-            completionRatePct: assignmentsTotal > 0 ? Math.round((assignmentsCompleted / assignmentsTotal) * 1000) / 10 : null,
-            dailySessionsCompleted: dailyRows.map((d) => ({ date: d.date, count: Number(d.count) })),
-            totComparison: totRows.map((t) => {
-                const tTotal = Number(t.assignments_total);
-                const tCompleted = Number(t.assignments_completed);
-                const tAttTotal = Number(t.attendance_total);
-                const tAttPresent = Number(t.attendance_present);
-                return {
-                    id: t.id,
-                    fullName: t.full_name,
-                    sessionsCompleted: Number(t.sessions_completed),
-                    assignmentsTotal: tTotal,
-                    assignmentsCompleted: tCompleted,
-                    completionRatePct: tTotal > 0 ? Math.round((tCompleted / tTotal) * 1000) / 10 : null,
-                    attendanceRatePct: tAttTotal > 0 ? Math.round((tAttPresent / tAttTotal) * 1000) / 10 : null,
-                };
-            }),
+            ...data,
+            // Older field names, kept so a page loaded before this release
+            // keeps working until it is refreshed.
+            sessionsCompleted: data.activities.completed,
+            sessionsScheduled: data.activities.upcoming + data.activities.notMarked,
+            sessionsCancelled: data.activities.cancelled,
+            assignmentsTotal: data.assignments.recipients,
+            assignmentsCompleted: data.assignments.completed,
+            attendanceRatePct: data.attendance.ratePct,
+            completionRatePct: data.assignments.completionRatePct,
+            dailySessionsCompleted: data.trend.buckets.map((b) => ({ date: b.start, count: b.completed })),
+            totComparison: data.trainers.map((t) => ({ id: t.id, fullName: t.name, sessionsCompleted: t.activitiesDelivered, assignmentsTotal: t.assignmentRecipients, assignmentsCompleted: t.assignmentsCompleted, completionRatePct: t.assignmentCompletionPct, attendanceRatePct: null })),
         });
     })
 );
@@ -2715,24 +2657,12 @@ router.get(
             isCurrent: w.weekStart === currentWeekStart,
         }));
 
-        const earliestStart = weeks[weeks.length - 1].start;
-        const { rows } = await db.query(
-            `SELECT s.session_date AS date, COUNT(*) AS count
-       FROM sessions s JOIN supervisors sup ON sup.id = s.supervisor_id
-       WHERE sup.group_id = ? AND s.session_date >= ?
-       GROUP BY s.session_date`, [groupId, earliestStart]
-        );
-        const countsByDate = {};
-        rows.forEach((r) => { countsByDate[String(r.date).slice(0, 10)] = Number(r.count); });
-
+        // Training activities per week -- the same count as that week's
+        // report and as Analytics (utils/mtAnalytics.js): a Group session
+        // once, in the Group of its trainees.
+        const perWeek = await mtAnalytics.activitiesPerWeek(db, { groupId, weekStarts: weeks.map((w) => w.start) });
         weeks.forEach((w) => {
-            let total = 0;
-            const d = new Date(w.start + "T00:00:00Z");
-            for (let i = 0; i < 7; i++) {
-                total += countsByDate[d.toISOString().slice(0, 10)] || 0;
-                d.setUTCDate(d.getUTCDate() + 1);
-            }
-            w.sessionsCount = total;
+            w.sessionsCount = perWeek.get(w.start) || 0;
         });
 
         res.json({ weeks });
@@ -2759,33 +2689,28 @@ router.get(
         const endDT = `${end} 23:59:59`;
 
         // ---- Executive summary --------------------------------------------
+        // Activities, attendance and assignments come from the same shared
+        // service as Analytics and the Dashboard (utils/mtAnalytics.js), so
+        // a week shows the same numbers on all three pages.
+        const { rows: todayRows } = await db.query("SELECT CURDATE() AS today");
+        const today = String(todayRows[0].today).slice(0, 10);
+        const [weekActs, weekAttendance, weekAssignments] = await Promise.all([
+            mtAnalytics.loadActivities(db, { groupId, from: start, to: end }),
+            mtAnalytics.attendanceSummary(db, { groupId, from: start, to: end, today }),
+            mtAnalytics.assignmentSummary(db, { groupId, from: start, to: end, today }),
+        ]);
+        const weekActivities = mtAnalytics.summarizeActivities(weekActs, today);
+
         const { rows: summaryRows } = await db.query(
             `SELECT
-        (SELECT COUNT(*) FROM sessions s JOIN supervisors sup ON sup.id = s.supervisor_id
-           WHERE sup.group_id = ? AND s.session_date BETWEEN ? AND ?) AS sessions_total,
-        (SELECT COUNT(*) FROM sessions s JOIN supervisors sup ON sup.id = s.supervisor_id
-           WHERE sup.group_id = ? AND s.session_date BETWEEN ? AND ? AND s.status = 'completed') AS sessions_completed,
-        (SELECT COUNT(*) FROM sessions s JOIN supervisors sup ON sup.id = s.supervisor_id
-           WHERE sup.group_id = ? AND s.session_date BETWEEN ? AND ? AND s.status = 'cancelled') AS sessions_cancelled,
         (SELECT COUNT(*) FROM students st JOIN user_credentials uc ON uc.id = st.id
            WHERE st.group_id = ? AND uc.status = 'active') AS active_trainees,
-        (SELECT CASE WHEN COUNT(*) = 0 THEN NULL
-                ELSE ROUND(100 * SUM(CASE WHEN att.status IN ('present', 'partial') THEN 1 ELSE 0 END) / COUNT(*), 1) END
-           FROM attendance att JOIN supervisors sup ON sup.id = att.supervisor_id
-           WHERE sup.group_id = ? AND att.attendance_date BETWEEN ? AND ?) AS attendance_rate,
-        (SELECT COUNT(*) FROM assignments a JOIN supervisors sup ON sup.id = a.supervisor_id
-           WHERE a.student_id IS NOT NULL AND sup.group_id = ? AND a.due_date BETWEEN ? AND ? AND a.status = 'completed') AS assignments_completed,
         (SELECT COUNT(*) FROM learning_materials lm JOIN supervisors sup ON sup.id = lm.supervisor_id
            WHERE sup.group_id = ? AND lm.material_type != 'book' AND lm.created_at BETWEEN ? AND ?) AS materials_added,
         (SELECT COUNT(*) FROM trainee_milestone_progress tmp JOIN students st ON st.id = tmp.student_id
            WHERE st.group_id = ? AND tmp.status = 'completed' AND tmp.completed_at BETWEEN ? AND ?) AS milestones_achieved`,
             [
-                groupId, start, end,
-                groupId, start, end,
-                groupId, start, end,
                 groupId,
-                groupId, start, end,
-                groupId, start, end,
                 groupId, startDT, endDT,
                 groupId, startDT, endDT,
             ]
@@ -2796,51 +2721,26 @@ router.get(
         // route's own comment for why this isn't recomputed historically). --
         const attentionItems = await computeNeedsAttentionItems(db, groupId);
 
-        // ---- Sessions this week --------------------------------------------
-        const { rows: sessionRows } = await db.query(
-            `SELECT s.id, s.session_type, s.title, s.session_date AS date, s.session_time AS time,
-              s.duration_minutes, s.status, st.full_name AS student_name, sup.id AS tot_id, sup.full_name AS trainer_name,
-              ${providerNameSql("s")} AS provided_by_name, s.provided_by_guest_trainer_id AS provided_by_guest_id, s.provided_by_external_trainer_id AS provided_by_external_id
-       FROM sessions s
-       JOIN students st ON st.id = s.student_id
-       JOIN supervisors sup ON sup.id = s.supervisor_id
-       WHERE sup.group_id = ? AND s.session_date BETWEEN ? AND ?
-       ORDER BY s.session_date ASC, (s.session_time IS NULL), s.session_time ASC`, [groupId, start, end]
-        );
-        const sessions = await attachToSessionRows(db, sessionRows.map((r) => ({
-            id: r.id,
-            recordType: r.session_type === "training" ? "training_session" : "supervision_session",
-            title: r.title,
-            date: r.date,
-            time: r.time,
-            durationMinutes: r.duration_minutes,
-            status: r.status,
-            studentName: r.student_name,
-            totId: r.tot_id,
-            trainerName: r.trainer_name,
-            // Who actually delivered it (migration 035/038) -- may differ from
-            // trainerName (who logged it), including an external Guest Trainer.
-            providedByName: r.provided_by_name,
-            providedByIsGuest: r.provided_by_guest_id != null,
-            providedByExternalTrainerId: r.provided_by_external_id ?? null,
-            providedByIsExternal: r.provided_by_external_id != null,
-        })), (x) => x.id);
+        // ---- Training activities this week: one item per activity (a Group
+        // session once, with its number of trainees), not one per trainee.
+        const sessions = await mtAnalytics.activityDetails(db, weekActs);
 
-        // ---- Per-ToT performance this week -----------------------------
-        const { rows: totRows } = await db.query(
-            `SELECT sup.id, sup.full_name FROM supervisors sup WHERE sup.group_id = ? AND sup.supervisor_type = 'in_training' ORDER BY sup.full_name`,
-            [groupId]
-        );
-        const totPerformance = totRows.map((t) => {
-            const totSessions = sessions.filter((s) => s.totId === t.id);
-            return {
-                id: t.id,
-                fullName: t.full_name,
-                sessionsCompleted: totSessions.filter((s) => s.status === "completed").length,
-                sessionsTotal: totSessions.length,
-                outstandingItems: attentionItems.filter((i) => i.entityType === "trainer" && i.entityId === t.id).map((i) => i.detail),
-            };
-        });
+        // ---- Trainer performance this week -------------------------------
+        // Every trainer of the Group, credited exactly like Analytics'
+        // Trainers table: an activity counts for its own trainer and for
+        // every trainer of a multi-trainer day, once each.
+        //   sessionsCompleted = completed activities they delivered
+        //   sessionsTotal     = their activities this week that weren't cancelled
+        const weekCredits = await mtAnalytics.creditTrainers(db, weekActs);
+        const weekTrainers = await mtAnalytics.trainerTable(db, { groupId, credits: weekCredits, bySender: weekAssignments.bySender, membersOnly: true });
+        const totPerformance = weekTrainers.map((t) => ({
+            id: t.id,
+            fullName: t.name,
+            isMasterTrainer: t.isMasterTrainer,
+            sessionsCompleted: t.activitiesDelivered,
+            sessionsTotal: t.activitiesPlanned,
+            outstandingItems: attentionItems.filter((i) => i.entityType === "trainer" && i.entityId === t.id).map((i) => i.detail),
+        }));
 
         // ---- Materials added this week --------------------------------
         const { rows: materialRows } = await db.query(
@@ -2865,16 +2765,30 @@ router.get(
         // derived from the same needs-attention rules + this week's milestone
         // completions + the group's existing completion/attendance figures
         // (reusing the same subqueries already proven in GET /trainees).
-        const { rows: traineeRows } = await db.query(
-            `SELECT st.id, st.full_name,
-              (SELECT CASE WHEN COUNT(*) = 0 THEN NULL
-                      ELSE ROUND(100 * SUM(CASE WHEN a2.status = 'completed' THEN 1 ELSE 0 END) / COUNT(*), 1) END
-                 FROM assignments a2 WHERE a2.student_id = st.id) AS completion_pct,
-              (SELECT CASE WHEN COUNT(*) = 0 THEN NULL
-                      ELSE ROUND(100 * SUM(CASE WHEN att.status IN ('present', 'partial') THEN 1 ELSE 0 END) / COUNT(*), 1) END
-                 FROM attendance att WHERE att.student_id = st.id) AS attendance_rate
-       FROM students st WHERE st.group_id = ? ORDER BY st.full_name`, [groupId]
-        );
+        // The same two per-trainee figures as before (all-time completion
+        // and attendance rates), read as two grouped queries over the
+        // Group's trainee ids instead of two subqueries per trainee -- 500
+        // subqueries for a 250-trainee Group took 1.3 s.
+        const { rows: traineeList } = await db.query("SELECT id, full_name FROM students WHERE group_id = ? ORDER BY full_name", [groupId]);
+        const traineeIds = traineeList.length ? traineeList.map((t) => t.id) : [0];
+        const [{ rows: completionRows }, { rows: attendanceRows }] = await Promise.all([
+            db.query(
+                `SELECT student_id, ROUND(100 * SUM(status = 'completed') / COUNT(*), 1) AS pct
+                   FROM assignments WHERE student_id IN (?) GROUP BY student_id`, [traineeIds]
+            ),
+            db.query(
+                `SELECT student_id, ROUND(100 * SUM(status IN ('present', 'partial')) / COUNT(*), 1) AS pct
+                   FROM attendance WHERE student_id IN (?) GROUP BY student_id`, [traineeIds]
+            ),
+        ]);
+        const completionOf = new Map(completionRows.map((r) => [Number(r.student_id), Number(r.pct)]));
+        const attendanceOf = new Map(attendanceRows.map((r) => [Number(r.student_id), Number(r.pct)]));
+        const traineeRows = traineeList.map((t) => ({
+            id: t.id,
+            full_name: t.full_name,
+            completion_pct: completionOf.has(Number(t.id)) ? completionOf.get(Number(t.id)) : null,
+            attendance_rate: attendanceOf.has(Number(t.id)) ? attendanceOf.get(Number(t.id)) : null,
+        }));
         const milestoneNamesByStudent = {};
         milestoneRows.forEach((m) => {
             (milestoneNamesByStudent[m.student_name] = milestoneNamesByStudent[m.student_name] || []).push(m.milestone_name);
@@ -2903,12 +2817,15 @@ router.get(
             week,
             range: { start, end },
             executiveSummary: {
-                sessionsTotal: Number(sm.sessions_total),
-                sessionsCompleted: Number(sm.sessions_completed),
-                sessionsCancelled: Number(sm.sessions_cancelled),
+                sessionsTotal: weekActivities.total,
+                sessionsCompleted: weekActivities.completed,
+                sessionsCancelled: weekActivities.cancelled,
+                sessionsUpcoming: weekActivities.upcoming,
+                sessionsNotMarked: weekActivities.notMarked,
                 activeTrainees: Number(sm.active_trainees),
-                attendanceRatePct: sm.attendance_rate !== null ? Number(sm.attendance_rate) : null,
-                assignmentsCompleted: Number(sm.assignments_completed),
+                attendanceRatePct: weekAttendance.ratePct,
+                assignmentsCompleted: weekAssignments.totals.completed,
+                assignmentRecipients: weekAssignments.totals.recipients,
                 materialsAdded: Number(sm.materials_added),
                 milestonesAchieved: Number(sm.milestones_achieved),
                 issuesRequiringAttention: attentionItems.length,
@@ -3083,48 +3000,82 @@ router.get(
     })
 );
 
-// GET /api/master-trainer/activity?week=YYYY-MM-DD — audit log entries for
-// every ToT in the group, scoped to the current Friday->Thursday week by
-// default (see weekPeriod.js). This feeds both the Dashboard teaser widget
-// and the dedicated Activity section -- pass `week` (from .../activity/weeks)
-// to view an older week instead.
+// ---- Activity feed (audit log) ---------------------------------------------
+// What happened in this Group: every action by one of its trainers, plus
+// every action on one of its trainees (an attendance, a session, a note...)
+// by anyone -- including a trainer of another Group, or an Admin/system
+// action -- in a Friday->Thursday week (weekPeriod.js).
+//
+// One definition (activityIdsSql) feeds the list, its total and the week
+// picker's counts, so a week's count always equals what its list shows. It
+// is a UNION of two index ranges over fixed id lists -- actions BY the
+// Group's trainers through idx_audit_logs_actor (actor_id, created_at),
+// actions ON its trainees through idx_audit_logs_entity_time (entity_type,
+// entity_id, created_at; migration 045). The old OR over joins read the
+// whole audit log (it only grows); joins without the lists read each
+// person's whole history. Measured, one week, 250-trainee Group with 117k
+// log rows: 286 ms -> 52 ms (50 trainees: 260 ms -> 13 ms).
+function activityIdsSql() {
+    return `SELECT id FROM audit_logs WHERE actor_id IN (?) AND created_at >= ? AND created_at < ?
+             UNION
+             SELECT id FROM audit_logs
+              WHERE entity_type IN (${ACTIVITY_ENTITY_TYPES_SQL}) AND entity_id IN (?)
+                AND created_at >= ? AND created_at < ?`;
+}
+/** The Group's trainers and trainees, as the two id lists (never empty: [0] matches nothing). */
+async function activityScope(db, groupId) {
+    const [{ rows: sup }, { rows: st }] = await Promise.all([
+        db.query("SELECT id FROM supervisors WHERE group_id = ?", [groupId]),
+        db.query("SELECT id FROM students WHERE group_id = ?", [groupId]),
+    ]);
+    const list = (rows) => (rows.length ? rows.map((r) => Number(r.id)) : [0]);
+    return { trainers: list(sup), trainees: list(st) };
+}
+const activityIdsParams = (scope, from, to) => [scope.trainers, from, to, scope.trainees, from, to];
+
+// GET /api/master-trainer/activity?week=YYYY-MM-DD&limit=100&before=<createdAt>|<id>
+// One page of the week's feed, newest first (default 100, max 200), plus
+// the week's total. `before` = the last item's cursor, for "Load more".
 router.get(
     "/activity",
     asyncRoute(async(req, res, db) => {
         const { groupId } = req.masterTrainer;
-        if (!groupId) return noGroupResponse(res, { activity: [] });
+        if (!groupId) return noGroupResponse(res, { activity: [], total: 0, nextCursor: null });
         const { weekStart, weekEnd } = await resolveWeekRange(db, req.query.week);
-
-        // actor_id is NULL for a system action, or can belong to an Admin
-        // rather than a Supervisor -- the previous INNER JOIN to
-        // `supervisors` silently dropped every one of those rows from this
-        // feed instead of showing them. Fixed with a LEFT JOIN, but a
-        // non-supervisor action can only be safely scoped to THIS group
-        // when its entity_id/entity_type resolves to one of this group's
-        // own trainees via the same already-established convention the
-        // sibling Activity queries use (st.group_id) -- never by inventing
-        // a group association the data doesn't actually provide. A
-        // non-supervisor action on an entity_type outside that resolvable
-        // set (e.g. an Admin editing a `trainer_groups` row directly) has
-        // no safe way to know which group it belongs to and is still
-        // correctly excluded here, not guessed at.
-        const { rows } = await db.query(
-            `SELECT al.action, al.created_at, al.actor_id, sup.full_name AS trainer_name,
-                    actor_uc.role AS actor_role, st.full_name AS student_name
-       FROM audit_logs al
-       LEFT JOIN supervisors sup ON sup.id = al.actor_id
-       LEFT JOIN user_credentials actor_uc ON actor_uc.id = al.actor_id
-       LEFT JOIN students st ON st.id = al.entity_id
-         AND al.entity_type IN (${ACTIVITY_ENTITY_TYPES_SQL})
-       WHERE (sup.group_id = ? OR (sup.id IS NULL AND st.group_id = ?))
-         AND al.created_at >= ? AND al.created_at < ?
-       ORDER BY al.created_at DESC
-       LIMIT 500`, [groupId, groupId, weekStart, weekEnd]
-        );
+        const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 1), 200);
+        let cursorSql = "";
+        const cursorParams = [];
+        if (req.query.before) {
+            const m = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\|(\d+)$/.exec(String(req.query.before));
+            if (!m) return res.status(400).json({ error: "Invalid cursor" });
+            cursorSql = "WHERE (al.created_at < ? OR (al.created_at = ? AND al.id < ?))";
+            cursorParams.push(m[1], m[1], Number(m[2]));
+        }
+        const idParams = activityIdsParams(await activityScope(db, groupId), weekStart, weekEnd);
+        const [{ rows }, { rows: totalRows }] = await Promise.all([
+            db.query(
+                `SELECT al.id, al.action, al.created_at, al.actor_id, sup.full_name AS trainer_name,
+                        actor_uc.role AS actor_role, st.full_name AS student_name
+                   FROM (${activityIdsSql()}) ids
+                   JOIN audit_logs al ON al.id = ids.id
+                   LEFT JOIN supervisors sup ON sup.id = al.actor_id
+                   LEFT JOIN user_credentials actor_uc ON actor_uc.id = al.actor_id
+                   LEFT JOIN students st ON st.id = al.entity_id AND al.entity_type IN (${ACTIVITY_ENTITY_TYPES_SQL})
+                   ${cursorSql}
+                  ORDER BY al.created_at DESC, al.id DESC
+                  LIMIT ?`,
+                [...idParams, ...cursorParams, limit + 1]
+            ),
+            db.query(`SELECT COUNT(*) AS total FROM (${activityIdsSql()}) ids`, idParams),
+        ]);
+        const page = rows.slice(0, limit);
+        const last = page[page.length - 1];
         res.json({
             weekStart,
             weekEnd,
-            activity: rows.map((r) => ({
+            total: Number(totalRows[0].total),
+            nextCursor: rows.length > limit && last ? `${String(last.created_at).slice(0, 19)}|${last.id}` : null,
+            activity: page.map((r) => ({
                 action: r.action,
                 trainerName: r.trainer_name || (r.actor_id === null ? "System" : r.actor_role === "admin" ? "Admin" : "Unknown"),
                 studentName: r.student_name,
@@ -3135,8 +3086,8 @@ router.get(
 );
 
 // GET /api/master-trainer/activity/weeks — the last 8 Friday->Thursday
-// weeks (including the current one) with an activity count each, for the
-// "Previous weeks" picker on the dedicated Activity section.
+// weeks (including the current one) with each one's count -- the same
+// definition as the list above, in one query for all eight weeks.
 router.get(
     "/activity/weeks",
     asyncRoute(async(req, res, db) => {
@@ -3144,21 +3095,22 @@ router.get(
         if (!groupId) return noGroupResponse(res, { weeks: [] });
         const { weekStart: currentWeekStart } = await resolveWeekRange(db);
         const weeks = listRecentWeeks(currentWeekStart, 8);
-        for (const week of weeks) {
-            // Same actor/group scoping as GET /activity above -- must count
-            // the same set of rows that route actually returns.
-            const { rows } = await db.query(
-                `SELECT COUNT(*) AS total FROM audit_logs al
-           LEFT JOIN supervisors sup ON sup.id = al.actor_id
-           LEFT JOIN students st ON st.id = al.entity_id
-             AND al.entity_type IN (${ACTIVITY_ENTITY_TYPES_SQL})
-          WHERE (sup.group_id = ? OR (sup.id IS NULL AND st.group_id = ?))
-            AND al.created_at >= ? AND al.created_at < ?
-            AND al.entity_type IN (${ACTIVITY_ENTITY_TYPES_SQL})`,
-                [groupId, groupId, week.weekStart, week.weekEnd]
-            );
-            week.total = Number(rows[0].total);
+        const from = weeks[weeks.length - 1].weekStart;
+        const to = weeks[0].weekEnd;
+        const { rows } = await db.query(
+            `SELECT DATE_FORMAT(al.created_at, '%Y-%m-%d') AS d, COUNT(*) AS n
+               FROM (${activityIdsSql()}) ids JOIN audit_logs al ON al.id = ids.id
+              GROUP BY d`,
+            activityIdsParams(await activityScope(db, groupId), from, to)
+        );
+        const perWeek = new Map(weeks.map((w) => [w.weekStart, 0]));
+        for (const r of rows) {
+            const w = mtAnalytics.fridayOf(r.d);
+            if (perWeek.has(w)) perWeek.set(w, perWeek.get(w) + Number(r.n));
         }
+        weeks.forEach((w) => {
+            w.total = perWeek.get(w.weekStart) || 0;
+        });
         res.json({ weeks });
     })
 );

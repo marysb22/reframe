@@ -442,7 +442,10 @@ async function main() {
   await test("Weekly report, calendar and trainee history name a day's trainers", async () => {
     const weekly = await request("GET", "/master-trainer/reports/weekly?week=2026-04-13", mt);
     const rows = weekly.body.sessions.filter((s) => s.title === "ZZTMT April 15 (renamed)");
-    assert(rows.length === 2, "two trainees in the weekly report");
+    // One item per activity since the reports share Analytics' rules
+    // (utils/mtAnalytics.js): the Group session once, with its 2 trainees.
+    assert(rows.length === 1, "the Group session once in the weekly report");
+    assertEqual(rows[0].trainees, 2, "with its two trainees");
     assertEqual(rows[0].providedByName, `${K}, ZZTMT External Sami`, "weekly names both");
     const cal = await request("GET", "/master-trainer/calendar-sessions?start=2026-04-15&end=2026-04-15", mt);
     assertEqual(cal.body.events.find((e) => e.id === threeId).providedByName, `${K}, ZZTMT External Sami`, "calendar names both");

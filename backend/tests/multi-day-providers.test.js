@@ -348,7 +348,10 @@ async function main() {
     const weekly = await request("GET", "/master-trainer/reports/weekly?week=2026-04-06", mtToken);
     assertEqual(weekly.status, 200, "weekly 200");
     const rows = weekly.body.sessions.filter((s) => s.title === "ZZTMD April training");
-    assertEqual(rows.length, 10, "5 days x 2 trainees");
+    // One item per day (a Group session counts once, with its trainees --
+    // utils/mtAnalytics.js), no longer one per trainee per day.
+    assertEqual(rows.length, 5, "5 days, each once");
+    assert(rows.every((r) => r.trainees === 2), "each day with its 2 trainees");
     const byDate = {};
     for (const r of rows) byDate[String(r.date).slice(0, 10)] = r.providedByName;
     assertEqual(byDate["2026-04-08"], MT, "day 3 (edited) shows Karim");

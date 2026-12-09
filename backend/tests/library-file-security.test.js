@@ -209,7 +209,9 @@ async function main() {
   console.log("\n" + "=".repeat(60));
   console.log(`${passed}/${results.length} passed`);
   console.log("=".repeat(60));
-  if (passed !== results.length) process.exit(1);
+  // Exit explicitly: the DB pool (keep-alive) would otherwise keep the process
+  // running forever, which stopped `npm test`'s && chain at this file.
+  process.exit(passed === results.length ? 0 : 1);
 }
 
 main().catch(async (err) => {
