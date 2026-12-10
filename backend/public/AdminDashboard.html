@@ -4859,6 +4859,26 @@ document.getElementById("addTrainerCreateForm").addEventListener("submit", async
   const memberCode = document.getElementById("atId").value.trim();
   const tempPassword = document.getElementById("atPassword").value.trim();
 
+  // The ID of a Master Trainer who already exists: they are ADDED to this
+  // group (Assign existing), never created again -- one person can lead
+  // several groups. Take the Admin straight there with them selected.
+  if (role === "primary" && memberCode) {
+    const code = memberCode.toUpperCase();
+    const person = allUsers.find((u) => u.role === "supervisor" && u.supervisorType === "primary" && String(u.memberCode || "").toUpperCase() === code);
+    if (person) {
+      const leadsThis = person.groupId === addTrainerGroupId || (person.otherGroups || []).some((g) => g.groupId === addTrainerGroupId);
+      if (leadsThis) return showToast(`${person.full_name} already leads this group.`, "error");
+      if (person.status !== "active") return showToast(`${person.full_name}'s account is suspended. Activate it first.`, "error");
+      switchAddTrainerTab("assign");
+      const select = document.getElementById("atExistingTrainer");
+      select.value = String(person.id);
+      if (select.value === String(person.id)) {
+        showToast(`${person.full_name} (${person.memberCode}) already exists -- selected under "Assign existing". Press "Assign to group" to add them to this group too.`, "info");
+        return;
+      }
+    }
+  }
+
   const result = await createTrainer({ fullName, role, groupId: addTrainerGroupId, memberCode, tempPassword });
   if (!result) return;
 
