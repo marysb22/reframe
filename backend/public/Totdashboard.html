@@ -7052,8 +7052,11 @@
             });
             if (result) {
                 showToast(`Milestone marked ${MILESTONE_STATUS_LABELS[status].toLowerCase()}`, "success");
-                renderMilestonesPanel(document.getElementById("sdPanels"));
             }
+            // Re-read either way: after a failed save (the toast says why)
+            // the dropdown must show what is really saved, not the choice
+            // that was refused.
+            renderMilestonesPanel(document.getElementById("sdPanels"));
         }
 
         // Shared by both attendance-entry paths (a session's own attendance

@@ -4925,17 +4925,9 @@
             <!-- MILESTONES (group-wide, read-only)                             -->
             <!-- ============================================================= -->
             <section class="dash-section" id="section-milestones" data-title="Milestones" data-eyebrow="Insights">
-                <section class="system-card">
-                    <div class="card-title">
-                        <div class="card-title-left"><i class="fa fa-flag-checkered"></i>
-                            <h2>Training Milestones</h2>
-                        </div>
-                    </div>
-                    <div class="mt-readonly-note"><i class="fa fa-eye"></i> View-only &mdash; Trainers (ToT) mark progress from their own dashboard; milestone stages themselves are defined by Admin.</div>
-                    <div id="milestonesGrid" class="material-grid">
-                        <div class="empty-state">Loading...</div>
-                    </div>
-                </section>
+                <!-- Rendered by scripts/mt-milestones.js from
+                     GET /api/master-trainer/milestones (src/utils/mtMilestones.js). -->
+                <div id="mtMilestonesRoot"></div>
             </section>
 
             <!-- ============================================================= -->
@@ -5265,6 +5257,7 @@
     <script src="scripts/group-switcher.js?v=20261206"></script>
     <script src="scripts/hours-by-group.js?v=20261207"></script>
     <script src="scripts/mt-analytics.js?v=20261209"></script>
+    <script src="scripts/mt-milestones.js?v=20261210"></script>
     <script src="scripts/assignments-v2.js?v=20261209"></script>
     <script src="scripts/library-access.js?v=20261108"></script>
     <script src="scripts/guest-providers.js?v=20261208"></script>
@@ -6615,23 +6608,11 @@
 
         const MILESTONE_STATUS_LABELS = { not_started: "Not started", in_progress: "In progress", completed: "Completed" };
 
-        async function loadGroupMilestones() {
-            const grid = document.getElementById("milestonesGrid");
-            grid.innerHTML = '<div class="empty-state">Loading...</div>';
-            const data = await apiRequest("/master-trainer/milestones");
-            if (!data) return;
-            if (!data.milestones.length) {
-                grid.innerHTML = '<div class="empty-state">No milestones have been defined by Admin yet.</div>';
-                return;
-            }
-            grid.innerHTML = data.milestones.map((m) => `
-        <div class="material-card">
-          <h4 style="margin:0 0 4px;">${escapeHtml(m.nameEn)}</h4>
-          <p style="margin:0 0 4px;">${m.completedCount} of ${m.traineeCount} trainee${m.traineeCount === 1 ? "" : "s"}</p>
-          <div class="mt-progress-track"><div class="mt-progress-fill" style="width:${m.completionPct ?? 0}%;"></div></div>
-          <p style="margin:0;">${fmtPct(m.completionPct)}</p>
-          ${m.completedBy.length ? `<div class="rmeta" style="margin-top:8px;">Completed by: ${m.completedBy.map((c) => escapeHtml(c.fullName)).join(", ")}</div>` : ""}
-        </div>`).join("");
+        // scripts/mt-milestones.js renders the whole Milestones section.
+        let mtMilestones = null;
+        function loadGroupMilestones() {
+            if (mtMilestones) return mtMilestones.reload();
+            mtMilestones = window.MtMilestones.mount(document.getElementById("mtMilestonesRoot"), { api: API, token });
         }
 
         // ---- Weekly Training Reports ------------------------------------------

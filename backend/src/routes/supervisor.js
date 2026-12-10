@@ -2050,16 +2050,40 @@ router.put(
     );
     if (!milestoneRows.length) return res.status(404).json({ error: "Milestone not found" });
 
-    const completedAt = status === "completed" ? new Date() : null;
+    if (notes != null && String(notes).length > 2000) {
+      return res.status(400).json({ error: "Notes must be 2000 characters or fewer" });
+    }
+
+    // The row as it was, locked for the rest of this request: re-saving a
+    // stage that is already completed (e.g. to change its notes) must keep
+    // the day it was really completed -- it used to be reset to "now",
+    // moving the achievement to a later week in Weekly Reports.
+    const { rows: beforeRows } = await db.query(
+      "SELECT status, completed_at FROM trainee_milestone_progress WHERE student_id = ? AND milestone_id = ? FOR UPDATE",
+      [studentId, milestoneId]
+    );
+    const before = beforeRows[0] || null;
+    const wasCompleted = !!before && before.status === "completed";
+    // completed_at is assigned BEFORE status in the UPDATE list: MySQL
+    // evaluates the assignments left to right, so `status` there is still
+    // the row's previous status.
     await db.query(
       `INSERT INTO trainee_milestone_progress (student_id, milestone_id, status, completed_at, marked_by, notes)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE status = VALUES(status), completed_at = VALUES(completed_at),
+       VALUES (?, ?, ?, IF(? = 'completed', NOW(), NULL), ?, ?)
+       ON DUPLICATE KEY UPDATE
+         completed_at = IF(VALUES(status) = 'completed', IF(status = 'completed' AND completed_at IS NOT NULL, completed_at, NOW()), NULL),
+         status = VALUES(status),
          marked_by = VALUES(marked_by), notes = VALUES(notes), updated_at = NOW()`,
-      [studentId, milestoneId, status, completedAt, req.user.id, notes || null]
+      [studentId, milestoneId, status, status, req.user.id, notes || null]
     );
+    const { rows: afterRows } = await db.query(
+      "SELECT completed_at FROM trainee_milestone_progress WHERE student_id = ? AND milestone_id = ?",
+      [studentId, milestoneId]
+    );
+    const completedAt = afterRows[0] ? afterRows[0].completed_at : null;
 
-    if (status === "completed") {
+    // Logged once, when the stage becomes completed -- not on every re-save.
+    if (status === "completed" && !wasCompleted) {
       await db.query(
         "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, new_values) VALUES (?, 'milestone_marked_completed', 'trainee_milestone_progress', ?, ?)",
         [req.user.id, studentId, JSON.stringify({ milestoneId, milestoneName: milestoneRows[0].name_en })]

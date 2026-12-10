@@ -5,6 +5,7 @@ const config = require("../config");
 const { requireAuth, requireMasterTrainer, asyncRoute } = require("../middleware/auth");
 const { supervisorEmailSql, memberCodeSql } = require("../utils/masterAccounts");
 const mtAnalytics = require("../utils/mtAnalytics");
+const mtMilestones = require("../utils/mtMilestones");
 const { resolveRange: resolveAnalyticsRange, groupAnalytics } = mtAnalytics;
 const { hoursByGroupForPerson, parseRange } = require("../utils/personHours");
 const { toRecord, toDocument, toMaterial, toMessage, computeTrainingProgress, computeHoursByType } = require("../utils/serializers");
@@ -488,6 +489,7 @@ router.get(
         (SELECT COUNT(*) FROM students WHERE group_id = ?) AS trainee_count,
         (SELECT COUNT(*) FROM training_milestones WHERE is_active = TRUE) AS active_milestone_count,
         (SELECT COUNT(*) FROM trainee_milestone_progress tmp JOIN students st ON st.id = tmp.student_id
+           JOIN training_milestones tm ON tm.id = tmp.milestone_id AND tm.is_active = TRUE
            WHERE st.group_id = ? AND tmp.status = 'completed') AS milestones_completed`,
             Array(3).fill(groupId)
         );
@@ -1341,7 +1343,8 @@ router.get(
                  FROM attendance att WHERE att.student_id = st.id) AS attendance_rate,
               (SELECT MAX(al.created_at) FROM audit_logs al WHERE al.entity_id = st.id
                  AND al.entity_type IN (${ACTIVITY_ENTITY_TYPES_SQL})) AS last_activity_at,
-              (SELECT COUNT(*) FROM trainee_milestone_progress tmp WHERE tmp.student_id = st.id AND tmp.status = 'completed') AS milestones_completed,
+              (SELECT COUNT(*) FROM trainee_milestone_progress tmp JOIN training_milestones tm ON tm.id = tmp.milestone_id AND tm.is_active = TRUE
+                WHERE tmp.student_id = st.id AND tmp.status = 'completed') AS milestones_completed,
               (SELECT COUNT(*) FROM training_milestones WHERE is_active = TRUE) AS milestones_total
        FROM students st
        JOIN user_credentials uc ON uc.id = st.id
@@ -2844,45 +2847,33 @@ router.get(
     })
 );
 
-// GET /api/master-trainer/milestones — group-wide milestone completion
-// overview: for every active milestone, how many of the group's trainees
-// have completed it (and who). Read-only -- marking progress happens on
-// routes/supervisor.js, by the Trainer (ToT) who actually runs the training.
+// GET /api/master-trainer/milestones?search=&page=&pageSize=&stageId=&status=
+// Where this Master Trainer's Group stands on each Admin-defined stage:
+// per-stage completed / in progress / not started, a summary, and one page
+// of trainees with their status on every stage (utils/mtMilestones.js).
+// Read-only -- ToTs mark progress (routes/supervisor.js). The Group is
+// always the caller's own; nothing in the request can point at another.
 router.get(
     "/milestones",
     asyncRoute(async(req, res, db) => {
         const { groupId } = req.masterTrainer;
-        if (!groupId) return noGroupResponse(res, { milestones: [], traineeCount: 0 });
+        if (!groupId) return res.json({ noGroup: true, stages: [], milestones: [], traineeCount: 0, summary: null, trainees: { total: 0, page: 1, pageSize: 25, pages: 1, items: [] } });
 
-        const { rows: traineeCountRows } = await db.query("SELECT COUNT(*) AS count FROM students WHERE group_id = ?", [groupId]);
-        const traineeCount = Number(traineeCountRows[0].count);
-
-        const { rows: milestoneRows } = await db.query(
-            "SELECT id, code, name_en, name_ar, sort_order FROM training_milestones WHERE is_active = TRUE ORDER BY sort_order ASC"
-        );
-
-        const milestones = [];
-        for (const m of milestoneRows) {
-            const { rows: completedRows } = await db.query(
-                `SELECT st.id, st.full_name, tmp.completed_at
-           FROM trainee_milestone_progress tmp
-           JOIN students st ON st.id = tmp.student_id
-          WHERE tmp.milestone_id = ? AND st.group_id = ? AND tmp.status = 'completed'
-          ORDER BY tmp.completed_at DESC`, [m.id, groupId]
-            );
-            milestones.push({
-                id: m.id,
-                code: m.code,
-                nameEn: m.name_en,
-                nameAr: m.name_ar,
-                completedCount: completedRows.length,
-                traineeCount,
-                completionPct: traineeCount > 0 ? Math.round((completedRows.length / traineeCount) * 1000) / 10 : null,
-                completedBy: completedRows.map((r) => ({ id: r.id, fullName: r.full_name, completedAt: r.completed_at })),
-            });
+        const q = req.query;
+        const search = q.search != null ? String(q.search).slice(0, 100) : "";
+        const page = q.page != null ? Number(q.page) : 1;
+        const pageSize = q.pageSize != null ? Number(q.pageSize) : 25;
+        if (!Number.isInteger(page) || page < 1) return res.status(400).json({ error: "page must be a whole number from 1" });
+        if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) return res.status(400).json({ error: "pageSize must be a whole number from 1 to 100" });
+        let stageId = null;
+        let status = null;
+        if (q.stageId != null || q.status != null) {
+            stageId = Number(q.stageId);
+            status = String(q.status || "");
+            if (!Number.isInteger(stageId) || stageId < 1) return res.status(400).json({ error: "Invalid stage" });
+            if (!mtMilestones.STATUSES.includes(status)) return res.status(400).json({ error: "status must be not_started, in_progress or completed" });
         }
-
-        res.json({ milestones, traineeCount });
+        res.json(await mtMilestones.groupMilestoneOverview(db, { groupId, search, page, pageSize, stageId, status }));
     })
 );
 
