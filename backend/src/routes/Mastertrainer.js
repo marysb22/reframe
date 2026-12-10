@@ -6,6 +6,7 @@ const { requireAuth, requireMasterTrainer, asyncRoute } = require("../middleware
 const { supervisorEmailSql, memberCodeSql } = require("../utils/masterAccounts");
 const mtAnalytics = require("../utils/mtAnalytics");
 const mtMilestones = require("../utils/mtMilestones");
+const mtNeedsAttention = require("../utils/mtNeedsAttention");
 const { resolveRange: resolveAnalyticsRange, groupAnalytics } = mtAnalytics;
 const { hoursByGroupForPerson, parseRange } = require("../utils/personHours");
 const { toRecord, toDocument, toMaterial, toMessage, computeTrainingProgress, computeHoursByType } = require("../utils/serializers");
@@ -2437,148 +2438,36 @@ router.get(
     })
 );
 
-// Shared by GET /needs-attention and the Weekly Report's Recommendations
-// section, so both read from exactly one rule implementation. Every rule is
-// a real WHERE clause over real columns; no rule fires on missing data
-// (e.g. a trainee with zero attendance rows is never flagged "low
-// attendance" -- there's no evidence of a problem, only an absence of
-// data, which is not the same thing and would be a fabricated alert).
-async function computeNeedsAttentionItems(db, groupId) {
-    const items = [];
-
-    // Rule: overdue assignments -- past due, not completed and nothing
-    // handed in: the live status of assignmentsQuery.js and Analytics
-    // (utils/mtAnalytics.js), for the Group's own trainees (the trainee's
-    // Group, whoever sent it). ONE item per trainee with how many and the
-    // oldest -- one item per assignment grew to 31,148 items (3.8 MB) for a
-    // 250-trainee Group over four years, unreadable on the page and in the
-    // Weekly Report.
-    const { rows: overdueByTrainee } = await db.query(
-        `SELECT st.id AS student_id, st.full_name AS student_name, COUNT(*) AS n, MIN(a.due_date) AS oldest,
-            SUBSTRING_INDEX(GROUP_CONCAT(a.title ORDER BY a.due_date ASC, a.id ASC SEPARATOR '\\n'), '\\n', 1) AS oldest_title
-     FROM students st
-     JOIN assignments a ON a.student_id = st.id
-      AND a.due_date < CURRENT_DATE AND a.status NOT IN ('completed', 'submitted')
-      AND NOT EXISTS (SELECT 1 FROM assignment_submissions sub WHERE sub.assignment_id = a.id)
-     WHERE st.group_id = ?
-     GROUP BY st.id, st.full_name
-     ORDER BY oldest ASC`, [groupId]
-    );
-    overdueByTrainee.forEach((a) => {
-        const n = Number(a.n);
-        const oldest = String(a.oldest).slice(0, 10);
-        items.push({
-            ruleId: "overdue_assignment",
-            severity: "high",
-            entityType: "trainee",
-            entityId: a.student_id,
-            studentId: a.student_id,
-            entityName: a.student_name,
-            count: n,
-            detail: n === 1 ? `"${a.oldest_title}" was due ${oldest}` : `${n} overdue assignments -- the oldest, "${a.oldest_title}", was due ${oldest}`,
-            since: a.oldest,
-        });
-    });
-
-    // Rule: trainee attendance rate below 70% over the last 30 days -- only
-    // considers trainees who have at least one attendance row in that
-    // window (HAVING total_count >= 1), so silence, not a false alert, is
-    // what a brand-new trainee with no records yet gets.
-    const { rows: lowAttendance } = await db.query(
-        `SELECT st.id, st.full_name,
-            SUM(CASE WHEN att.status IN ('present', 'partial') THEN 1 ELSE 0 END) AS present_count,
-            COUNT(*) AS total_count
-     FROM attendance att
-     JOIN students st ON st.id = att.student_id
-     WHERE st.group_id = ? AND att.attendance_date >= DATE_SUB(CURRENT_DATE, INTERVAL 30 DAY)
-     GROUP BY st.id, st.full_name
-     HAVING total_count >= 1 AND (present_count / total_count) < 0.70`, [groupId]
-    );
-    lowAttendance.forEach((s) => {
-        const rate = Math.round((Number(s.present_count) / Number(s.total_count)) * 1000) / 10;
-        items.push({
-            ruleId: "low_attendance",
-            severity: "medium",
-            entityType: "trainee",
-            entityId: s.id,
-            studentId: s.id,
-            entityName: s.full_name,
-            detail: `Attendance is ${rate}% over the last 30 days (below the 70% threshold)`,
-            since: null,
-        });
-    });
-
-    // Rule: Trainer (ToT) with no session logged in the last 14 days
-    // (including one who has never logged any session at all).
-    const { rows: totActivity } = await db.query(
-        // A per-ToT MAX reads one entry from the end of
-        // idx_sessions_supervisor_date; the LEFT JOIN + GROUP BY it replaces
-        // read each ToT's whole session history (361 ms for a 250-trainee
-        // Group over four years). Same result.
-        `SELECT sup.id, sup.full_name,
-            (SELECT MAX(s.session_date) FROM sessions s WHERE s.supervisor_id = sup.id) AS last_session
-     FROM supervisors sup
-     WHERE sup.group_id = ? AND sup.supervisor_type = 'in_training'`, [groupId]
-    );
-    totActivity.forEach((t) => {
-        const lastSession = t.last_session ? new Date(t.last_session) : null;
-        const daysSince = lastSession ? Math.floor((Date.now() - lastSession.getTime()) / 86400000) : null;
-        if (!lastSession || daysSince > 14) {
-            items.push({
-                ruleId: "tot_inactive",
-                severity: "medium",
-                entityType: "trainer",
-                entityId: t.id,
-                entityName: t.full_name,
-                detail: lastSession ? `No session logged in the last ${daysSince} days` : "No sessions logged yet",
-                since: t.last_session,
-            });
-        }
-    });
-
-    // Rule: a session's date has passed but it was never marked completed
-    // or cancelled -- a missing session report.
-    const { rows: missedSessions } = await db.query(
-        `SELECT s.id, s.title, s.session_date, st.id AS student_id, st.full_name AS student_name, sup.full_name AS trainer_name
-     FROM sessions s
-     JOIN students st ON st.id = s.student_id
-     JOIN supervisors sup ON sup.id = s.supervisor_id
-     WHERE sup.group_id = ? AND s.status = 'scheduled' AND s.session_date < CURRENT_DATE
-     ORDER BY s.session_date ASC`, [groupId]
-    );
-    missedSessions.forEach((s) => {
-        items.push({
-            ruleId: "unmarked_session",
-            severity: "medium",
-            entityType: "session",
-            entityId: s.id,
-            studentId: s.student_id,
-            entityName: s.student_name,
-            detail: `Session with ${s.trainer_name} on ${String(s.session_date).slice(0, 10)} was never marked completed or cancelled`,
-            since: s.session_date,
-        });
-    });
-
-    const severityRank = { high: 0, medium: 1, low: 2 };
-    items.sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
-    return items;
-}
-
 // GET /api/master-trainer/needs-attention
+//   ?category=overdue_assignment|low_attendance|tot_inactive|unmarked_session
+//   &severity=high|medium|low &search=text &page=1 &pageSize=25 (max 100)
+// Every rule lives in utils/mtNeedsAttention.js (shared with the Weekly
+// Report). Alerts are computed live, never stored, so a resolved issue is
+// gone on the next load. counts.* are over all of the Group's alerts; total
+// and items are after the filters. Always the caller's own Group.
 router.get(
     "/needs-attention",
     asyncRoute(async(req, res, db) => {
         const { groupId } = req.masterTrainer;
-        if (!groupId) return noGroupResponse(res, { items: [], counts: { high: 0, medium: 0, low: 0 } });
-
-        const items = await computeNeedsAttentionItems(db, groupId);
+        const f = mtNeedsAttention.parseQuery(req.query);
+        if (f.error) return res.status(400).json({ error: f.error });
+        const rules = mtNeedsAttention.RULES;
+        if (!groupId) {
+            return noGroupResponse(res, { noGroup: true, items: [], total: 0, page: 1, pageSize: f.pageSize, pages: 1, counts: { high: 0, medium: 0, low: 0 }, byCategory: {}, allTotal: 0, rules, today: null });
+        }
+        const { rows: todayRows } = await db.query("SELECT CURDATE() AS today");
+        const today = String(todayRows[0].today).slice(0, 10);
+        const { items } = await mtNeedsAttention.computeNeedsAttention(db, { groupId, today });
+        const counts = mtNeedsAttention.countBy(items);
+        const view = mtNeedsAttention.pageOf(items, f);
         res.json({
-            items,
-            counts: {
-                high: items.filter((i) => i.severity === "high").length,
-                medium: items.filter((i) => i.severity === "medium").length,
-                low: items.filter((i) => i.severity === "low").length,
-            },
+            today,
+            rules,
+            allTotal: items.length,
+            counts: counts.severity,
+            byCategory: counts.category,
+            filters: { category: f.category, severity: f.severity, search: f.search },
+            ...view,
         });
     })
 );
@@ -2723,7 +2612,8 @@ router.get(
 
         // ---- Recommendations (current needs-attention state -- see the
         // route's own comment for why this isn't recomputed historically). --
-        const attentionItems = await computeNeedsAttentionItems(db, groupId);
+        const attention = await mtNeedsAttention.computeNeedsAttention(db, { groupId, today });
+        const attentionItems = attention.items;
 
         // ---- Training activities this week: one item per activity (a Group
         // session once, with its number of trainees), not one per trainee.
@@ -2798,12 +2688,16 @@ router.get(
             (milestoneNamesByStudent[m.student_name] = milestoneNamesByStudent[m.student_name] || []).push(m.milestone_name);
         });
         const traineeProgress = traineeRows.map((s) => {
-            const issues = attentionItems.filter((i) => i.studentId === s.id);
+            // A Group session's unmarked day is one alert for all its
+            // trainees, so each trainee's share comes from unmarkedByTrainee.
+            const issues = attentionItems.filter((i) => i.studentId === Number(s.id) && i.ruleId !== "unmarked_session").map((i) => i.detail);
+            const unmarked = attention.unmarkedByTrainee.get(Number(s.id)) || 0;
+            if (unmarked) issues.push(unmarked === 1 ? "1 training activity was never marked completed or cancelled" : `${unmarked} training activities were never marked completed or cancelled`);
             const achievedThisWeek = milestoneNamesByStudent[s.full_name];
             let bucket, reason;
             if (issues.length) {
                 bucket = "needs_attention";
-                reason = issues.map((i) => i.detail).join("; ");
+                reason = issues.join("; ");
             } else if (achievedThisWeek) {
                 bucket = "completed_milestone";
                 reason = `Completed: ${achievedThisWeek.join(", ")}`;

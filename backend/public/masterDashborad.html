@@ -4898,18 +4898,9 @@
             <!-- NEEDS ATTENTION                                                -->
             <!-- ============================================================= -->
             <section class="dash-section" id="section-needs-attention" data-title="Needs Attention" data-eyebrow="Insights">
-                <section class="system-card">
-                    <div class="card-title">
-                        <div class="card-title-left"><i class="fa fa-triangle-exclamation"></i>
-                            <h2>Needs Attention</h2>
-                        </div>
-                        <span class="tag" id="attentionCount">&mdash;</span>
-                    </div>
-                    <p class="card-subtitle">Automatically identified from real data in your Group -- overdue assignments, low attendance, inactive Trainers, and training activities that were never marked complete or cancelled.</p>
-                    <div id="attentionList">
-                        <div class="empty-state">Loading...</div>
-                    </div>
-                </section>
+                <!-- Rendered by scripts/mt-needs-attention.js from
+                     GET /api/master-trainer/needs-attention (src/utils/mtNeedsAttention.js). -->
+                <div id="mtNeedsAttentionRoot"></div>
             </section>
 
             <!-- ============================================================= -->
@@ -5258,6 +5249,7 @@
     <script src="scripts/hours-by-group.js?v=20261207"></script>
     <script src="scripts/mt-analytics.js?v=20261209"></script>
     <script src="scripts/mt-milestones.js?v=20261211"></script>
+    <script src="scripts/mt-needs-attention.js?v=20261213"></script>
     <script src="scripts/assignments-v2.js?v=20261209"></script>
     <script src="scripts/library-access.js?v=20261108"></script>
     <script src="scripts/guest-providers.js?v=20261208"></script>
@@ -9660,38 +9652,12 @@
         document.getElementById("assignmentStatusFilter").addEventListener("change", renderAssignments);
 
         // ---- Needs Attention --------------------------------------------------
-        // Rule-based, computed server-side from real data only -- see
-        // GET /master-trainer/needs-attention. Never a fabricated alert.
-
-        const ATTENTION_LABELS = {
-            overdue_assignment: "Overdue assignments",
-            low_attendance: "Low attendance",
-            tot_inactive: "Trainer inactivity",
-            unmarked_session: "Unmarked training activity",
-        };
-
-        async function loadNeedsAttention() {
-            const list = document.getElementById("attentionList");
-            list.innerHTML = '<div class="empty-state">Loading...</div>';
-            const data = await apiRequest("/master-trainer/needs-attention");
-            if (!data) return;
-
-            document.getElementById("attentionCount").textContent = `${data.items.length} item${data.items.length === 1 ? "" : "s"}`;
-
-            if (!data.items.length) {
-                list.innerHTML = '<div class="empty-state">Nothing needs attention right now -- your Group is on track.</div>';
-                return;
-            }
-
-            list.innerHTML = `<div class="record-list">${data.items.map((item) => `
-        <div class="record-item">
-          <div>
-            <strong>${escapeHtml(ATTENTION_LABELS[item.ruleId] || item.ruleId)}</strong>
-            <div class="rmeta">${escapeHtml(item.entityName || "")}</div>
-            <div class="rcontent" dir="auto">${escapeHtml(item.detail)}</div>
-          </div>
-          <span class="pill ${item.severity === "high" ? "absent" : "pending"}">${escapeHtml(item.severity)}</span>
-        </div>`).join("")}</div>`;
+        // scripts/mt-needs-attention.js renders the whole section; every rule
+        // is computed on the server (src/utils/mtNeedsAttention.js).
+        let mtNeedsAttention = null;
+        function loadNeedsAttention() {
+            if (mtNeedsAttention) return mtNeedsAttention.reload();
+            mtNeedsAttention = window.MtNeedsAttention.mount(document.getElementById("mtNeedsAttentionRoot"), { api: API, token });
         }
 
         // ---- Analytics ----------------------------------------------------
