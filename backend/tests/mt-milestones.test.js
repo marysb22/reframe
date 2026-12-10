@@ -89,9 +89,9 @@ async function sup(code, type, groupId, primaryId = null) {
   await pool.query("INSERT INTO supervisors (id, full_name, supervisor_type, primary_supervisor_id, group_id) VALUES (?, ?, ?, ?, ?)", [id, `ZZMS ${code}`, type, primaryId, groupId]);
   return id;
 }
-async function trainee(code, groupId, supervisorIds, status = "active") {
+async function trainee(code, groupId, supervisorIds, status = "active", lifecycle = "active") {
   const id = await cred(code, "trainee", status);
-  await pool.query("INSERT INTO students (id, full_name, group_id) VALUES (?, ?, ?)", [id, `ZZMS ${code}`, groupId]);
+  await pool.query("INSERT INTO students (id, full_name, group_id, lifecycle_status) VALUES (?, ?, ?, ?)", [id, `ZZMS ${code}`, groupId, lifecycle]);
   for (const s of supervisorIds) await pool.query("INSERT INTO supervisor_students (supervisor_id, student_id) VALUES (?, ?)", [s, id]);
   return id;
 }
@@ -272,6 +272,84 @@ async function main() {
     const adm = await request("GET", "/admin/milestones", tokenFor(adminRows[0].id, "admin"));
     assertEqual(adm.status, 200, "Admin list");
     assert(S.every((id) => JSON.stringify(adm.body).includes(`"id":${id}`)), "Admin still lists the 5 stages");
+  });
+
+  // ---- Withdrawn and inactive trainees (approved rule) ---------------------
+  // Group L: l1 active, l2 on hold, l3 inactive, l4 withdrawn.
+  //   l1: stage 1 completed; l2: stages 1-2 completed;
+  //   l3: all five completed; l4: stage 1 completed.
+  // Counted: l1, l2 -> stage 1 2/2 (100%), stage 2 1/2 (50%), stages 3-5 0/2;
+  //   overall (1 + 2) / (2 x 5) = 30%; all completed 0 (l3 isn't counted).
+  console.log("\nWithdrawn and inactive trainees");
+  fx.l = (await pool.query("INSERT INTO trainer_groups (name) VALUES ('ZZMS Group L')")).insertId;
+  fx.mtl = await sup("ZZMSMTL", "primary", fx.l);
+  fx.tl = await sup("ZZMSTL", "in_training", fx.l, fx.mtl);
+  fx.l1 = await trainee("ZZMSL1", fx.l, [fx.mtl, fx.tl], "active", "active");
+  fx.l2 = await trainee("ZZMSL2", fx.l, [fx.mtl, fx.tl], "active", "on_hold");
+  fx.l3 = await trainee("ZZMSL3", fx.l, [fx.mtl, fx.tl], "active", "inactive");
+  fx.l4 = await trainee("ZZMSL4", fx.l, [fx.mtl, fx.tl], "active", "withdrawn");
+  const TL = tokenFor(fx.tl, "supervisor"), MTL = tokenFor(fx.mtl, "supervisor");
+  await put(TL, fx.l1, S[0], { status: "completed" });
+  await put(TL, fx.l2, S[0], { status: "completed" });
+  await put(TL, fx.l2, S[1], { status: "completed" });
+  for (const mid of S) await put(TL, fx.l3, mid, { status: "completed" });
+  await put(TL, fx.l4, S[0], { status: "completed" });
+  const progressRows = async () => Number((await pool.query("SELECT COUNT(*) AS n FROM trainee_milestone_progress WHERE student_id IN (?, ?, ?, ?)", [fx.l1, fx.l2, fx.l3, fx.l4])).rows[0].n);
+  const rowsBefore = await progressRows();
+  const lView = () => view(MTL);
+  const stageNums = (v) => v.stages.map((x) => [x.completed, x.traineeCount, x.completionPct]);
+
+  await test("Only active (and on-hold) trainees count: stage 1 2/2, stage 2 1/2, stages 3-5 0/2; overall 30%", async () => {
+    const v = await lView();
+    assertEqual(JSON.stringify(stageNums(v)), JSON.stringify([[2, 2, 100], [1, 2, 50], [0, 2, 0], [0, 2, 0], [0, 2, 0]]));
+    assertEqual(JSON.stringify([v.summary.traineeCount, v.summary.allTrainees, v.summary.excluded.inactive, v.summary.excluded.withdrawn]), JSON.stringify([2, 4, 1, 1]), "counts shown separately");
+    assertEqual(v.summary.allCompleted, 0, "l3's five completed stages aren't counted");
+    assertEqual(v.summary.overallCompletionPct, 30, "overall");
+  });
+  await test("Withdrawn and inactive trainees stay listed, labelled, with their progress", async () => {
+    const items = (await lView()).trainees.items;
+    assertEqual(items.length, 4, "all four listed");
+    const t3 = items.find((x) => x.id === fx.l3), t4 = items.find((x) => x.id === fx.l4);
+    assertEqual(JSON.stringify([t3.lifecycleStatus, t3.countsTowardProgress, t3.completedStages]), JSON.stringify(["inactive", false, 5]), "l3");
+    assertEqual(JSON.stringify([t4.lifecycleStatus, t4.countsTowardProgress, t4.completedStages]), JSON.stringify(["withdrawn", false, 1]), "l4");
+    assertEqual(items.find((x) => x.id === fx.l2).countsTowardProgress, true, "on hold still counts");
+  });
+  await test("The Dashboard uses the same trainees: 30%", async () => {
+    const d = (await request("GET", "/master-trainer/dashboard-summary", MTL)).body;
+    assertEqual(JSON.stringify([d.trainingProgress.basis, d.trainingProgress.value]), JSON.stringify(["milestones", 30]));
+  });
+  await test("Reactivating l3 (through the real status API) brings back its progress: 3 counted, overall 53.3%", async () => {
+    assertEqual((await request("PATCH", `/master-trainer/trainees/${fx.l3}/status`, MTL, { status: "active" })).status, 200, "status change");
+    const v = await lView();
+    assertEqual(JSON.stringify(stageNums(v)), JSON.stringify([[3, 3, 100], [2, 3, 66.7], [1, 3, 33.3], [1, 3, 33.3], [1, 3, 33.3]]));
+    assertEqual(v.summary.allCompleted, 1, "l3 now counts");
+    assertEqual(v.summary.overallCompletionPct, 53.3, "(1 + 2 + 5) / 15");
+    const d = (await request("GET", "/master-trainer/dashboard-summary", MTL)).body;
+    assertEqual(d.trainingProgress.value, 53.3, "Dashboard follows");
+  });
+  await test("Withdrawing a trainee never deletes or changes their progress", async () => {
+    const { rows: before } = await pool.query("SELECT milestone_id, status, completed_at FROM trainee_milestone_progress WHERE student_id = ? ORDER BY milestone_id", [fx.l3]);
+    assertEqual((await request("PATCH", `/master-trainer/trainees/${fx.l3}/status`, MTL, { status: "withdrawn" })).status, 200);
+    const { rows: after } = await pool.query("SELECT milestone_id, status, completed_at FROM trainee_milestone_progress WHERE student_id = ? ORDER BY milestone_id", [fx.l3]);
+    assertEqual(JSON.stringify(after), JSON.stringify(before), "l3's rows unchanged");
+    assertEqual(await progressRows(), rowsBefore, "no row added or removed in Group L");
+    assertEqual((await lView()).summary.overallCompletionPct, 30, "back to 30%");
+  });
+  await test("Nobody left who counts: no percentage (no division by zero), everyone still listed", async () => {
+    for (const id of [fx.l1, fx.l2]) await request("PATCH", `/master-trainer/trainees/${id}/status`, MTL, { status: "inactive" });
+    const v = await lView();
+    assertEqual(v.summary.traineeCount, 0, "counted");
+    assertEqual(v.summary.overallCompletionPct, null, "overall");
+    assert(v.stages.every((x) => x.completionPct === null && x.traineeCount === 0), "every stage: no percentage");
+    assertEqual(v.trainees.total, 4, "all four still listed");
+    const d = (await request("GET", "/master-trainer/dashboard-summary", MTL)).body;
+    assert(d.trainingProgress.basis !== "milestones" || d.trainingProgress.value === null, `Dashboard shows no milestone percentage (${JSON.stringify(d.trainingProgress)})`);
+    assertEqual(await progressRows(), rowsBefore, "progress kept");
+  });
+  await test("One trainee's own milestone view (the ToT's) is unaffected by the Group rule: l3 still 100%", async () => {
+    const own = await request("GET", `/supervisor/students/${fx.l3}/milestones`, TL);
+    assertEqual(own.status, 200);
+    assertEqual(own.body.completionPct, 100);
   });
 
   await cleanup();

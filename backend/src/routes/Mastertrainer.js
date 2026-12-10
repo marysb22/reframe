@@ -486,21 +486,22 @@ router.get(
             `SELECT
         (SELECT COUNT(*) FROM learning_materials lm JOIN supervisors sup ON sup.id = lm.supervisor_id
            WHERE sup.group_id = ? AND lm.material_type != 'book' AND lm.created_at >= DATE_SUB(CURRENT_DATE, INTERVAL 7 DAY)) AS materials_week,
-        (SELECT COUNT(*) FROM students WHERE group_id = ?) AS trainee_count,
+        (SELECT COUNT(*) FROM students WHERE group_id = ? AND lifecycle_status NOT IN (?)) AS trainee_count,
         (SELECT COUNT(*) FROM training_milestones WHERE is_active = TRUE) AS active_milestone_count,
         (SELECT COUNT(*) FROM trainee_milestone_progress tmp JOIN students st ON st.id = tmp.student_id
            JOIN training_milestones tm ON tm.id = tmp.milestone_id AND tm.is_active = TRUE
-           WHERE st.group_id = ? AND tmp.status = 'completed') AS milestones_completed`,
-            Array(3).fill(groupId)
+           WHERE st.group_id = ? AND st.lifecycle_status NOT IN (?) AND tmp.status = 'completed') AS milestones_completed`,
+            [groupId, groupId, mtMilestones.EXCLUDED_LIFECYCLES, groupId, mtMilestones.EXCLUDED_LIFECYCLES]
         );
         const r = rows[0];
 
         const assignmentsTotal = asg.recipients;
         const assignmentsCompleted = asg.completed;
         // Denominator = every active milestone x every trainee in the group
-        // (each trainee is expected to eventually complete every active
-        // milestone); numerator = how many of those trainee-milestone pairs
-        // are actually marked completed. computeTrainingProgress() falls
+        // who counts (withdrawn and inactive trainees don't -- the same rule
+        // as the Milestones page, mtMilestones.EXCLUDED_LIFECYCLES; their
+        // progress is kept, only left out here); numerator = how many of
+        // those trainee-milestone pairs are actually marked completed. computeTrainingProgress() falls
         // back to the assignments basis on its own whenever this is 0.
         const milestonesTotal = Number(r.trainee_count) * Number(r.active_milestone_count);
         const milestonesCompleted = Number(r.milestones_completed);

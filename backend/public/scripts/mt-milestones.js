@@ -126,7 +126,7 @@
     return `<section class="mtm-stage" aria-labelledby="mtmStage${s.id}">
       <div class="mtm-stage-top"><span class="mtm-step" aria-hidden="true">${i + 1}</span><h3 id="mtmStage${s.id}" dir="auto">${esc(s.nameEn)}</h3></div>
       <div><div class="mtm-stage-pct">${pctText(s.completionPct)}</div>
-        <div class="mtm-stage-sub">${num(s.completed)} of ${num(s.traineeCount)} trainee${s.traineeCount === 1 ? "" : "s"} completed</div></div>
+        <div class="mtm-stage-sub">${num(s.completed)} of ${num(s.traineeCount)} counted trainee${s.traineeCount === 1 ? "" : "s"} completed</div></div>
       ${bar(parts, s.traineeCount, s.nameEn)}
       <ul class="mtm-counts">${parts
         .map(
@@ -143,8 +143,9 @@
     return data.trainees.items
       .map((t) => {
         const tags = [];
+        if (t.countsTowardProgress === false) tags.push(`${t.lifecycleStatus} · not counted`);
+        else if (t.lifecycleStatus && t.lifecycleStatus !== "active" && t.lifecycleStatus !== "in_progress") tags.push(t.lifecycleStatus.replace("_", " "));
         if (!t.accountActive) tags.push("account suspended");
-        if (t.lifecycleStatus && t.lifecycleStatus !== "active" && t.lifecycleStatus !== "in_progress") tags.push(t.lifecycleStatus.replace("_", " "));
         return `<tr>
         <td><span class="mtm-name" dir="auto">${esc(t.fullName)}</span>${tags.map((x) => `<span class="mtm-tag">${esc(x)}</span>`).join("")}<span class="mtm-code">${esc(t.memberCode || "")}</span></td>
         ${stages
@@ -158,6 +159,15 @@
       </tr>`;
       })
       .join("");
+  }
+
+  // Who counts toward the percentages, and who is listed but left out
+  // (withdrawn / inactive trainees -- their progress is kept).
+  function excludedText(s) {
+    const ex = s.excluded || { inactive: 0, withdrawn: 0 };
+    const out = ex.inactive + ex.withdrawn;
+    if (!out) return `all trainees in your Group · ${num(s.stageCount)} stages`;
+    return `not counted: ${num(ex.inactive)} inactive · ${num(ex.withdrawn)} withdrawn`;
   }
 
   function skeleton() {
@@ -229,6 +239,7 @@
         return;
       }
       const s = data.summary;
+      const allTrainees = s.allTrainees != null ? s.allTrainees : s.traineeCount;
       const filterStage = state.stageId ? data.stages.find((x) => x.id === state.stageId) : null;
       const filterChip = filterStage
         ? `<span class="mtm-filter">${esc(LABEL[state.status])} · <span dir="auto">${esc(filterStage.nameEn)}</span><button type="button" class="mtm-clear" aria-label="Clear filter">✕</button></span>`
@@ -238,15 +249,20 @@
       const to = Math.min(t.page * t.pageSize, t.total);
       body.innerHTML = `
         <div class="mtm-kpis">
-          <div class="mtm-kpi"><div class="mtm-kpi-label">Trainees</div><div class="mtm-kpi-value">${num(s.traineeCount)}</div><div class="mtm-kpi-sub">in your Group · ${num(s.stageCount)} stages</div></div>
-          <div class="mtm-kpi"><div class="mtm-kpi-label">All stages completed</div><div class="mtm-kpi-value">${num(s.allCompleted)}</div><div class="mtm-kpi-sub">${s.traineeCount ? pctText(Math.round(share(s.allCompleted, s.traineeCount) * 10) / 10) + " of trainees" : "—"}</div></div>
+          <div class="mtm-kpi"><div class="mtm-kpi-label">Counted trainees</div><div class="mtm-kpi-value">${num(s.traineeCount)}</div><div class="mtm-kpi-sub">${excludedText(s)}</div></div>
+          <div class="mtm-kpi"><div class="mtm-kpi-label">All stages completed</div><div class="mtm-kpi-value">${num(s.allCompleted)}</div><div class="mtm-kpi-sub">${s.traineeCount ? pctText(Math.round(share(s.allCompleted, s.traineeCount) * 10) / 10) + " of counted trainees" : "—"}</div></div>
           <div class="mtm-kpi"><div class="mtm-kpi-label">In progress</div><div class="mtm-kpi-value">${num(s.inProgress)}</div><div class="mtm-kpi-sub">${num(s.notStarted)} not started yet</div></div>
           <div class="mtm-kpi"><div class="mtm-kpi-label">Overall completion</div><div class="mtm-kpi-value">${pctText(s.overallCompletionPct)}</div><div class="mtm-kpi-sub">${s.lastUpdatedAt ? "Last update " + esc(fmtDate(s.lastUpdatedAt)) : "No progress recorded yet"}</div></div>
         </div>
-        ${s.traineeCount ? "" : empty("fa-user-graduate", "No trainees in your Group yet.")}
-        ${s.traineeCount ? `<div class="mtm-stages">${data.stages.map(stageCard).join("")}</div>` : ""}
         ${
           s.traineeCount
+            ? `<div class="mtm-stages">${data.stages.map(stageCard).join("")}</div>`
+            : allTrainees
+              ? empty("fa-user-slash", `None of your Group's ${num(allTrainees)} trainees count toward the percentages right now (${num(s.excluded.inactive)} inactive, ${num(s.excluded.withdrawn)} withdrawn). They are listed below with their progress, which is kept.`)
+              : empty("fa-user-graduate", "No trainees in your Group yet.")
+        }
+        ${
+          allTrainees
             ? `<section class="mtm-card" aria-labelledby="mtmTraineesTitle">
           <h3 id="mtmTraineesTitle"><i class="fa fa-user-graduate" aria-hidden="true"></i>Trainees</h3>
           <div class="mtm-legend"><span><span class="mtm-st completed"><i class="fa fa-check" aria-hidden="true"></i></span>Completed</span><span><span class="mtm-st in_progress"><i class="fa fa-hourglass-half" aria-hidden="true"></i></span>In progress</span><span><span class="mtm-st not_started"><i class="fa fa-minus" aria-hidden="true"></i></span>Not started</span></div>

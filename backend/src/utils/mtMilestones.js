@@ -6,20 +6,27 @@
 //   * Stages: training_milestones with is_active = TRUE, in sort_order --
 //     Admin's definitions are the only source. A deactivated stage, and any
 //     progress on it, is left out everywhere here.
-//   * Trainees: everyone currently in the Group (students.group_id) -- the
-//     same set the Dashboard's milestone progress and the Group views use.
-//     A trainee who moved Group takes their progress with them.
+//   * Trainees: everyone currently in the Group (students.group_id). A
+//     trainee who moved Group takes their progress with them.
+//   * Who counts toward the percentages (approved rule): every trainee
+//     except those whose lifecycle status is withdrawn or inactive. Those
+//     stay listed, labelled, with their progress untouched -- they are only
+//     left out of the counts and the denominators. The Dashboard's
+//     milestone progress uses the same rule (EXCLUDED_LIFECYCLES).
 //   * A trainee's status on a stage: their trainee_milestone_progress row
 //     (completed / in_progress / not_started); no row = not started.
 //     (student_id, milestone_id) is UNIQUE, so a trainee is counted at most
 //     once per stage.
-//   * Percentages: completed trainees / trainees in the Group, per stage.
+//   * Percentages: completed counted trainees / counted trainees, per stage.
 //
 // One read of the Group's progress rows (trainees x stages: 1,250 rows for
 // 250 trainees), aggregated here on the server. The browser gets the five
 // stage totals, a summary and ONE page of trainees -- never the whole list.
 
 const STATUSES = ["not_started", "in_progress", "completed"];
+/** Lifecycle statuses left out of milestone counts and percentages. */
+const EXCLUDED_LIFECYCLES = ["withdrawn", "inactive"];
+const countsTowardProgress = (lifecycle) => !EXCLUDED_LIFECYCLES.includes(lifecycle);
 const pct = (part, whole) => (whole > 0 ? Math.round((part / whole) * 1000) / 10 : null);
 
 async function activeMilestones(db) {
@@ -71,11 +78,12 @@ async function groupMilestoneOverview(db, { groupId, search = "", page = 1, page
     return p && STATUSES.includes(p.status) ? p.status : "not_started";
   };
 
-  // Per stage.
-  const traineeCount = ids.length;
+  // Per stage -- over the trainees who count (see EXCLUDED_LIFECYCLES).
+  const countedIds = trainees.filter((t) => countsTowardProgress(t.lifecycle_status)).map((t) => Number(t.id));
+  const traineeCount = countedIds.length;
   const stageOut = stages.map((s) => {
     let completed = 0, inProgress = 0, lastCompletedAt = null;
-    for (const sid of ids) {
+    for (const sid of countedIds) {
       const st = statusOf(sid, s.id);
       if (st === "completed") {
         completed += 1;
@@ -115,6 +123,7 @@ async function groupMilestoneOverview(db, { groupId, search = "", page = 1, page
       memberCode: t.member_code,
       accountActive: t.account_status === "active",
       lifecycleStatus: t.lifecycle_status,
+      countsTowardProgress: countsTowardProgress(t.lifecycle_status),
       stages: st,
       completedStages: done,
       completionPct: pct(done, stages.length),
@@ -123,15 +132,22 @@ async function groupMilestoneOverview(db, { groupId, search = "", page = 1, page
     };
   });
 
+  const counted = perTrainee.filter((t) => t.countsTowardProgress);
   const summary = {
-    traineeCount,
+    traineeCount, // trainees who count toward the percentages
+    allTrainees: perTrainee.length,
+    excluded: {
+      inactive: perTrainee.filter((t) => t.lifecycleStatus === "inactive").length,
+      withdrawn: perTrainee.filter((t) => t.lifecycleStatus === "withdrawn").length,
+    },
     stageCount: stages.length,
-    allCompleted: perTrainee.filter((t) => t.overall === "all_completed").length,
-    inProgress: perTrainee.filter((t) => t.overall === "in_progress").length,
-    notStarted: perTrainee.filter((t) => t.overall === "not_started").length,
-    // Share of all trainee x stage pairs that are completed (the Dashboard's
-    // "Training progress (milestones)" figure, same formula).
-    overallCompletionPct: pct(perTrainee.reduce((n, t) => n + t.completedStages, 0), traineeCount * stages.length),
+    allCompleted: counted.filter((t) => t.overall === "all_completed").length,
+    inProgress: counted.filter((t) => t.overall === "in_progress").length,
+    notStarted: counted.filter((t) => t.overall === "not_started").length,
+    // Share of the counted trainees' trainee x stage pairs that are
+    // completed (the Dashboard's "Training progress (milestones)" figure,
+    // same formula and same trainees). null when nobody counts.
+    overallCompletionPct: pct(counted.reduce((n, t) => n + t.completedStages, 0), traineeCount * stages.length),
     lastUpdatedAt,
   };
 
@@ -154,4 +170,4 @@ async function groupMilestoneOverview(db, { groupId, search = "", page = 1, page
   };
 }
 
-module.exports = { STATUSES, activeMilestones, groupMilestoneOverview };
+module.exports = { STATUSES, EXCLUDED_LIFECYCLES, countsTowardProgress, activeMilestones, groupMilestoneOverview };
