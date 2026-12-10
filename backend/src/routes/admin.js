@@ -1123,7 +1123,7 @@ router.get(
 );
 
 // POST /api/admin/groups
-// { name, masterTrainer: {fullName, memberCode?}, trainers: [{fullName, memberCode?} x2],
+// { name, masterTrainer: {fullName, memberCode?} | {existingId}, trainers: [{fullName, memberCode?} x2],
 //   trainees: [{fullName, memberCode?}, ...], trainerPassword?, traineePassword?, traineeCohort? }
 router.post(
   "/groups",
@@ -1135,7 +1135,26 @@ router.post(
     const traineesIn = Array.isArray(body.trainees) ? body.trainees : [];
 
     if (!name) return res.status(400).json({ error: "Group name is required" });
-    if (!masterTrainerIn.fullName || !String(masterTrainerIn.fullName).trim()) {
+    // The Master Trainer is either created with the Group, or an EXISTING
+    // Master Trainer (masterTrainer.existingId) who then leads this Group as
+    // well as any they already lead -- the same rule as POST
+    // /groups/:id/master-trainer (migration 044): one person, one sign-in,
+    // a linked Group account per extra Group.
+    const hasExisting = masterTrainerIn.existingId != null && masterTrainerIn.existingId !== "";
+    let existingMt = null;
+    if (hasExisting) {
+      const requestedId = Number(masterTrainerIn.existingId);
+      if (!Number.isInteger(requestedId) || requestedId <= 0) return res.status(400).json({ error: "Choose a Master Trainer" });
+      const ownerId = await ownerOf(db, requestedId);
+      const { rows: mtRows } = await db.query(
+        `SELECT s.id, s.full_name, s.supervisor_type, s.group_id, uc.status, uc.member_code
+           FROM supervisors s JOIN user_credentials uc ON uc.id = s.id WHERE s.id = ?`,
+        [ownerId]
+      );
+      existingMt = mtRows[0];
+      if (!existingMt || existingMt.supervisor_type !== "primary") return res.status(400).json({ error: "That account is not a Master Trainer" });
+      if (existingMt.status !== "active") return res.status(409).json({ error: `${existingMt.full_name}'s account is suspended. Activate it first.` });
+    } else if (!masterTrainerIn.fullName || !String(masterTrainerIn.fullName).trim()) {
       return res.status(400).json({ error: "Master Trainer full name is required" });
     }
     // Any number of Trainers (ToT) is allowed, including zero -- a group
@@ -1163,8 +1182,12 @@ router.post(
     // trainer/trainers already created -- asyncRoute rolls back the whole
     // transaction on any thrown error, but an early `return` here commits
     // whatever ran so far, so nothing gets inserted until all codes check out.
-    const masterCode = await resolveMemberCode(db, masterTrainerIn.memberCode, "SUP");
-    if (masterCode.conflict) return res.status(409).json({ error: masterCode.conflict });
+    const masterCode = existingMt ? null : await resolveMemberCode(db, masterTrainerIn.memberCode, "SUP");
+    if (masterCode && masterCode.conflict) {
+      return res.status(409).json({
+        error: `${masterCode.conflict}. To make an existing Master Trainer lead this group too, choose "Existing Master Trainer".`,
+      });
+    }
 
     const trainerCodes = [];
     for (const t of trainersIn) {
@@ -1213,14 +1236,33 @@ router.post(
     // one-by-one edits afterward.
     const traineeCohortId = traineesIn.length ? await resolveCohortId(db, body.traineeCohort) : null;
 
-    const masterTrainer = await insertSupervisorAccount(db, {
-      fullName: masterTrainerIn.fullName,
-      memberCode: masterCode.code,
-      passwordHash: trainerHash,
-      supervisorType: "primary",
-      primarySupervisorId: null,
-      groupId: group.id,
-    });
+    let masterTrainer;
+    if (existingMt) {
+      // Their main account if they lead no Group yet, otherwise a linked
+      // Group account for this one (they keep every Group they lead).
+      const ownerId = Number(existingMt.id);
+      let accountId = ownerId;
+      let created = false;
+      if (existingMt.group_id != null) ({ accountId, created } = await groupAccountFor(db, { ownerId, groupId: group.id, adminId: req.user.id }));
+      const failure = await setTrainerGroup(db, accountId, group.id, req.user.id);
+      // validated above, so this can't happen -- but never commit half a Group
+      if (failure) throw new Error(failure.error);
+      await db.query(
+        "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, new_values) VALUES (?, 'master_trainer_group_added', 'user_credentials', ?, ?)",
+        [req.user.id, ownerId, JSON.stringify({ groupId: group.id, accountId, newGroupAccount: created })]
+      );
+      // They keep signing in with their own ID and password.
+      masterTrainer = { id: accountId, fullName: existingMt.full_name, memberCode: existingMt.member_code, existing: true };
+    } else {
+      masterTrainer = await insertSupervisorAccount(db, {
+        fullName: masterTrainerIn.fullName,
+        memberCode: masterCode.code,
+        passwordHash: trainerHash,
+        supervisorType: "primary",
+        primarySupervisorId: null,
+        groupId: group.id,
+      });
+    }
 
     const trainers = [];
     for (let i = 0; i < trainersIn.length; i++) {

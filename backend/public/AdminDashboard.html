@@ -2283,16 +2283,24 @@
 
                 <div class="system-card">
                     <h3><i class="fa fa-people-group"></i>Create a new group</h3>
-                    <p class="hint">Creates a complete group in one step -- 1 Master Trainer, any number of Trainers (ToT), and their Trainees. IDs auto-generate unless you set them. The Master Trainer and any Trainers share one password; every Trainee in the group shares
+                    <p class="hint">Creates a complete group in one step -- a Master Trainer (new, or one who already leads other groups), any number of Trainers (ToT), and their Trainees. IDs auto-generate unless you set them. The Master Trainer and any Trainers share one password; every Trainee in the group shares
                         another. To add more Trainers to an existing group later, use <a href="#trainerCreate" onclick="showSection('trainerCreate')">Create Trainer</a> or open the group under <a href="#groups" onclick="showSection('groups')">All Groups</a>.</p>
                     <form id="groupForm">
                         <label>Group name</label>
                         <input type="text" id="grpName" required placeholder="e.g. Group A">
 
                         <h4 style="margin:18px 0 8px;font-size:13px;color:var(--muted);">Master Trainer</h4>
-                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+                        <div style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:10px;" role="radiogroup" aria-label="Master Trainer">
+                            <label style="margin:0;display:flex;align-items:center;gap:7px;font-weight:600;cursor:pointer;"><input type="radio" name="grpMasterMode" value="new" checked style="width:auto;margin:0;"> New Master Trainer</label>
+                            <label style="margin:0;display:flex;align-items:center;gap:7px;font-weight:600;cursor:pointer;"><input type="radio" name="grpMasterMode" value="existing" style="width:auto;margin:0;"> Existing Master Trainer</label>
+                        </div>
+                        <div id="grpMasterNewBox" style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
                             <div><label style="margin-top:0;">Full name</label><input type="text" id="grpMasterName" required placeholder="Full name"></div>
                             <div><label style="margin-top:0;">ID (optional)</label><input type="text" id="grpMasterId" placeholder="Auto-generate"></div>
+                        </div>
+                        <div id="grpMasterExistingBox" style="display:none;">
+                            <select id="grpMasterExisting" aria-label="Existing Master Trainer"></select>
+                            <p class="hint" style="margin:6px 0 0;">They keep every group they already lead and switch between them from their console. They keep their own ID and password. More Master Trainers can be added to this group later from All Groups.</p>
                         </div>
 
                         <h4 style="margin:18px 0 8px;font-size:13px;color:var(--muted);">Trainers (ToT) <span style="font-weight:400;color:var(--faint);">(optional -- any number, including none)</span></h4>
@@ -3731,8 +3739,10 @@
             renderRecentAccounts();
             renderSpList();
             renderTrainersList();
-            buildCvGroupFilterOptions();
-            renderCvList();
+            // The CVs screen loads its own pages (loadCvPage) and its Group
+            // filter is filled by loadGroups(). The two calls that used to be
+            // here named functions that no longer exist, so loadUsers() threw
+            // and every "reload users and groups, then ..." step stopped early.
         }
 
         function renderKpis() {
@@ -4448,14 +4458,47 @@ function changeGroupMasterTrainer(groupId, currentTrainerId, name) {
 
 document.getElementById("groupSearch").addEventListener("input", renderGroups);
 
+// Create Group: a new Master Trainer, or one who already exists (and may
+// already lead other Groups -- they keep them; migration 044).
+function setGroupMasterMode(mode) {
+  const existing = mode === "existing";
+  document.querySelectorAll('input[name="grpMasterMode"]').forEach((r) => { r.checked = r.value === mode; });
+  document.getElementById("grpMasterNewBox").style.display = existing ? "none" : "grid";
+  document.getElementById("grpMasterExistingBox").style.display = existing ? "block" : "none";
+  document.getElementById("grpMasterName").required = !existing;
+  if (existing) fillExistingMasterSelect();
+}
+function fillExistingMasterSelect() {
+  const select = document.getElementById("grpMasterExisting");
+  const keep = select.value;
+  const masters = allUsers
+    .filter((u) => u.role === "supervisor" && u.supervisorType === "primary" && u.status === "active")
+    .sort((a, b) => String(a.full_name).localeCompare(String(b.full_name)));
+  select.innerHTML = '<option value="">Select a Master Trainer...</option>' + masters.map((u) => {
+    const groups = [u.groupName, ...(u.otherGroups || []).map((g) => g.groupName)].filter(Boolean);
+    const where = groups.length ? ` — leads ${groups.join(", ")}` : " — no group yet";
+    return `<option value="${u.id}">${escapeHtml(u.full_name)} (${escapeHtml(u.memberCode || u.member_code || "")})${escapeHtml(where)}</option>`;
+  }).join("");
+  if (keep) select.value = keep;
+}
+document.querySelectorAll('input[name="grpMasterMode"]').forEach((r) => r.addEventListener("change", () => setGroupMasterMode(r.value)));
+
 document.getElementById("groupForm").addEventListener("submit", async (e) => {
   e.preventDefault();
 
   const name = document.getElementById("grpName").value.trim();
-  const masterTrainer = {
-    fullName: document.getElementById("grpMasterName").value.trim(),
-    memberCode: document.getElementById("grpMasterId").value.trim() || undefined,
-  };
+  const existingMode = document.querySelector('input[name="grpMasterMode"]:checked').value === "existing";
+  let masterTrainer;
+  if (existingMode) {
+    const existingId = Number(document.getElementById("grpMasterExisting").value);
+    if (!existingId) return showToast("Choose a Master Trainer", "error");
+    masterTrainer = { existingId };
+  } else {
+    masterTrainer = {
+      fullName: document.getElementById("grpMasterName").value.trim(),
+      memberCode: document.getElementById("grpMasterId").value.trim() || undefined,
+    };
+  }
   // Any number of Trainer rows is valid, including none -- empty rows
   // (never filled in) are simply skipped rather than sent as blanks.
   const trainers = [];
@@ -4493,6 +4536,7 @@ document.getElementById("groupForm").addEventListener("submit", async (e) => {
 
   if (result) {
     document.getElementById("groupForm").reset();
+    setGroupMasterMode("new");
     document.getElementById("grpTraineesList").innerHTML = "";
     addTraineeRow();
     document.getElementById("grpTrainersList").innerHTML = "";
@@ -4504,7 +4548,7 @@ document.getElementById("groupForm").addEventListener("submit", async (e) => {
     box.className = "result-box show";
     box.innerHTML = `
       <div class="rlabel">Group "${escapeHtml(result.group.name)}" created</div>
-      <div class="result-row"><span>Master Trainer</span><strong>${escapeHtml(result.masterTrainer.fullName)} (${escapeHtml(result.masterTrainer.memberCode)})</strong></div>
+      <div class="result-row"><span>Master Trainer</span><strong>${escapeHtml(result.masterTrainer.fullName)} (${escapeHtml(result.masterTrainer.memberCode)})${result.masterTrainer.existing ? " -- existing account, keeps their own password" : ""}</strong></div>
       ${result.trainers.map((t) => `<div class="result-row"><span>Trainer (ToT)</span><strong>${escapeHtml(t.fullName)} (${escapeHtml(t.memberCode)})</strong></div>`).join("")}
       <div class="result-row"><span>Trainer password</span><strong>${escapeHtml(result.trainerPassword)}</strong> <button class="copy-btn" onclick="copyText('${result.trainerPassword}')">Copy</button></div>
       ${result.trainees.map((t) => `<div class="result-row"><span>Trainee</span><strong>${escapeHtml(t.fullName)} (${escapeHtml(t.memberCode)})</strong></div>`).join("")}
