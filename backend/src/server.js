@@ -116,6 +116,15 @@ app.use("/uploads/events", express.static(path.join(config.uploadsDir, "events")
 app.use("/uploads", require("./routes/files"));
 app.use(express.static(path.join(__dirname, "../public"), STATIC_CACHE_OPTIONS));
 
+// API answers are per-user (a dashboard, a Group's hours...): never stored
+// by the browser's or any shared/proxy cache, so one user's numbers can't be
+// served to another or shown stale after a Group switch. A route that wants
+// caching can still set its own header.
+app.use("/api", (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  next();
+});
+
 app.use("/api/auth", require("./routes/auth"));
 app.use("/api/admin", require("./routes/admin"));
 app.use("/api/profile", require("./routes/profile"));

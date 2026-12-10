@@ -5624,23 +5624,21 @@
             document.getElementById("trainingNoticeAcceptBtn").focus();
         });
 
+        // The TOTs list (its own section). The Dashboard's hours and
+        // activities cards no longer add up these per-ToT figures: that
+        // left out the Master Trainers' own work and followed each ToT into
+        // whatever Group they are in today. They now come from
+        // /dashboard-summary, computed for the Group's trainees.
         async function loadDashboardHours() {
-            // Sums across every ToT's aggregated stats -- computed server-side
-            // per-ToT in /tots, so this just totals what's already fetched
-            // rather than re-querying (avoids duplicate work when both the
-            // Dashboard and My ToTs sections are opened in the same visit).
             const data = await apiRequest("/master-trainer/tots");
             if (!data) return;
             allTots = data.tots;
-            let hours = 0,
-                sessions = 0;
-            allTots.forEach((t) => {
-                hours += Number(t.training_hours || 0) + Number(t.supervision_hours || 0);
-                sessions += Number(t.session_count || 0);
-            });
-            document.getElementById("kpiHours").textContent = Math.round(hours * 10) / 10;
-            document.getElementById("kpiSessions").textContent = sessions;
             renderTots();
+        }
+
+        /** Hours as stored, up to 2 decimals (0.25 stays 0.25), no trailing zeros. */
+        function fmtHours(n) {
+            return String(Math.round((Number(n) + Number.EPSILON) * 100) / 100);
         }
 
         // "Hours Provided By" breakdown (migration 035) -- one row per
@@ -5678,6 +5676,12 @@
             return ` <span style="color:var(--muted);font-size:11.5px;" dir="auto">&middot; delivered by ${escapeHtml(GuestProviders.deliveredByText(item))}</span>`;
         }
 
+        /** "Training", "Supervision", or the activity's own hour type (e.g. "Application"). */
+        function schedTypeLabel(i) {
+            const t = String(i.sessionType || (i.recordType === "training_session" ? "training" : "supervision"));
+            return t.charAt(0).toUpperCase() + t.slice(1).replace(/_/g, " ");
+        }
+
         async function loadSchedule() {
             const data = await apiRequest("/master-trainer/schedule");
             const list = document.getElementById("scheduleList");
@@ -5694,7 +5698,7 @@
         <li class="sched-item">
           <div class="sched-time">${i.time || "--:--"}<small>${i.isToday ? "Today" : i.date}</small></div>
           <div class="sinfo"><strong>${escapeHtml(i.title || (i.recordType === "training_session" ? "Training activity" : "Supervision activity"))}</strong><span>${escapeHtml(i.studentName)} &middot; with ${escapeHtml(i.trainerName)}${deliveredByHtml(i)}</span></div>
-          <span class="sched-badge ${i.recordType}">${i.recordType === "training_session" ? "Training" : "Supervision"}</span>
+          <span class="sched-badge ${i.recordType}">${escapeHtml(schedTypeLabel(i))}</span>
         </li>`).join("");
         }
 
@@ -5723,6 +5727,10 @@
         async function loadDashboardSummary() {
             const data = await apiRequest("/master-trainer/dashboard-summary");
             if (!data) return;
+            const hoursCard = document.getElementById("kpiHours");
+            hoursCard.textContent = fmtHours(data.trainingSupervisionHours);
+            hoursCard.title = `Training ${fmtHours(data.trainingHours)}h + supervision ${fmtHours(data.supervisionHours)}h, delivered to this Group's trainees`;
+            document.getElementById("kpiSessions").textContent = data.activitiesLogged;
             document.getElementById("kpiSessionsCompleted").textContent = data.sessionsCompleted;
             document.getElementById("kpiSessionsUpcoming").textContent = data.sessionsUpcoming;
             document.getElementById("kpiSessionsCancelled").textContent = data.sessionsCancelled;

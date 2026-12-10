@@ -459,6 +459,7 @@ router.get(
         const { groupId } = req.masterTrainer;
         if (!groupId) {
             return noGroupResponse(res, {
+                trainingHours: 0, supervisionHours: 0, trainingSupervisionHours: 0, activitiesLogged: 0,
                 sessionsCompleted: 0, sessionsUpcoming: 0, sessionsCancelled: 0,
                 assignmentsTotal: 0, assignmentsCompleted: 0, assignmentsOverdue: 0,
                 materialsAddedThisWeek: 0, attendanceRatePct: null, completionRatePct: null,
@@ -496,6 +497,34 @@ router.get(
         );
         const r = rows[0];
 
+        // "Training + supervision hours": every training and supervision hour
+        // delivered to THIS Group's trainees, whoever delivered it (Master
+        // Trainers, co-Master Trainers, ToTs, Guest/External Trainers) --
+        // the same Group rule as everything else here: an hour belongs to
+        // the Group of the trainee it was for, so it never moves when a
+        // trainer changes Group. Made of exactly the parts every other hours
+        // view uses: the shared credit rows (= the "Training Hours by
+        // Provider" card, restricted to these two types) + legacy typed hour
+        // rows + manual hour adjustments for these trainees.
+        const credits = creditRowsSql({ studentGroup: true }, { studentGroup: groupId });
+        const { rows: hourRows } = await db.query(
+            `SELECT code, COALESCE(SUM(hours), 0) AS hours FROM (
+               SELECT code, hours FROM (${credits.sql}) c WHERE code IN ('training', 'supervision')
+               UNION ALL
+               SELECT 'training', th.hours FROM training_hours th JOIN students st ON st.id = th.student_id AND st.group_id = ?
+               UNION ALL
+               SELECT 'supervision', sh.hours FROM supervision_hours sh JOIN students st ON st.id = sh.student_id AND st.group_id = ?
+               UNION ALL
+               SELECT tha.hour_type, tha.hours FROM trainee_hour_adjustments tha JOIN students st ON st.id = tha.student_id AND st.group_id = ?
+                WHERE tha.hour_type IN ('training', 'supervision')
+             ) x GROUP BY code`,
+            [...credits.params, groupId, groupId, groupId]
+        );
+        const hoursOf = (code) => Number((hourRows.find((h) => h.code === code) || {}).hours || 0);
+        const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
+        const trainingHours = hoursOf("training");
+        const supervisionHours = hoursOf("supervision");
+
         const assignmentsTotal = asg.recipients;
         const assignmentsCompleted = asg.completed;
         // Denominator = every active milestone x every trainee in the group
@@ -508,6 +537,13 @@ router.get(
         const milestonesCompleted = Number(r.milestones_completed);
 
         res.json({
+            trainingHours: round2(trainingHours),
+            supervisionHours: round2(supervisionHours),
+            trainingSupervisionHours: round2(trainingHours + supervisionHours),
+            // Every activity of the Group's trainees (a Group Session day
+            // once), whatever its status -- completed + upcoming + not marked
+            // + cancelled below always add up to it.
+            activitiesLogged: act.total,
             sessionsCompleted: act.completed,
             sessionsUpcoming: act.upcoming,
             sessionsCancelled: act.cancelled,
@@ -2238,35 +2274,52 @@ router.get(
         const { groupId } = req.masterTrainer;
         if (!groupId) return noGroupResponse(res, { today: [], upcoming: [] });
 
-        const { rows } = await db.query(
-            // CURDATE() selected alongside the rows (not compared against
-            // Node's own new Date()) -- same fix as supervisor.js's
-            // identical /schedule route: the WHERE clause and the
-            // today/upcoming split below must agree on the exact same
-            // "today", or a session lands on the wrong side of that
-            // boundary whenever the app server's local clock/timezone
-            // isn't in lockstep with MySQL's (new Date().toISOString() is
-            // UTC-based, so this silently misbucketed every session for
-            // however many hours separate local time from UTC, every day).
-            `SELECT s.id, s.session_type, s.title, s.session_date AS date, s.session_time AS time,
-              s.duration_minutes, st.full_name AS student_name, sup.full_name AS trainer_name,
-              ${providerNameSql("s")} AS provided_by_name, s.provided_by_guest_trainer_id AS provided_by_guest_id, s.provided_by_external_trainer_id AS provided_by_external_id,
-              CURDATE() AS today
-       FROM sessions s
-       JOIN students st ON st.id = s.student_id
-       JOIN supervisors sup ON sup.id = s.supervisor_id
-       WHERE sup.group_id = ? AND s.session_date >= CURRENT_DATE
-       ORDER BY s.session_date ASC, (s.session_time IS NULL), s.session_time ASC
-       LIMIT 100`, [groupId]
-        );
+        // The Group's activities from today on -- same rules as the
+        // Dashboard's counts (utils/mtAnalytics.js): an activity belongs to
+        // the Group of its TRAINEES (not to whichever Group its trainer is in
+        // today), a Group Session day is ONE item however many trainees it
+        // has, and a cancelled activity is never listed as upcoming.
+        // "Today" is the database's own CURDATE(), used for both the filter
+        // and the today/upcoming split so they can never disagree.
+        const { rows: todayRows } = await db.query("SELECT CURDATE() AS today");
+        const todayStr = String(todayRows[0].today).slice(0, 10);
+        const traineeIds = await mtAnalytics.groupTraineeIds(db, groupId);
+        // Step 1: the first 100 activities (one per Group day / single
+        // session) with their trainee counts; step 2: their details.
+        const { rows: keys } = traineeIds.length
+            ? await db.query(
+                `SELECT MIN(s.id) AS id, COUNT(*) AS trainees, MIN(s.session_date) AS d, MIN(s.session_time) AS t
+                   FROM sessions s
+                  WHERE s.student_id IN (?) AND s.session_date >= ? AND s.status <> 'cancelled'
+                  GROUP BY COALESCE(s.occasion_id, -s.id)
+                  ORDER BY d ASC, (t IS NULL), t ASC, id ASC
+                  LIMIT 100`,
+                [traineeIds, todayStr]
+            )
+            : { rows: [] };
+        const countOf = new Map(keys.map((k) => [Number(k.id), Number(k.trainees)]));
+        const { rows } = keys.length
+            ? await db.query(
+                `SELECT s.id, s.session_type, s.title, s.session_date AS date, s.session_time AS time,
+                  s.duration_minutes, st.full_name AS student_name, sup.full_name AS trainer_name,
+                  ${providerNameSql("s")} AS provided_by_name, s.provided_by_guest_trainer_id AS provided_by_guest_id, s.provided_by_external_trainer_id AS provided_by_external_id
+                 FROM sessions s
+                 JOIN students st ON st.id = s.student_id
+                 LEFT JOIN supervisors sup ON sup.id = s.supervisor_id
+                WHERE s.id IN (?)
+                ORDER BY s.session_date ASC, (s.session_time IS NULL), s.session_time ASC, s.id ASC`,
+                [[...countOf.keys()]]
+            )
+            : { rows: [] };
 
-        const todayStr = rows.length ? String(rows[0].today) : (await db.query("SELECT CURDATE() AS today")).rows[0].today;
         const today = [],
             upcoming = [];
         for (const r of rows) {
+            const trainees = countOf.get(Number(r.id)) || 1;
             const item = {
                 id: r.id,
-                studentName: r.student_name,
+                traineeCount: trainees,
+                studentName: trainees > 1 ? `${trainees} trainees` : r.student_name,
                 trainerName: r.trainer_name,
                 // Who actually delivered it (migration 035/038) -- may differ from
                 // trainerName (who logged it), including an external Guest Trainer.
@@ -2275,12 +2328,15 @@ router.get(
                 providedByExternalTrainerId: r.provided_by_external_id ?? null,
                 providedByIsExternal: r.provided_by_external_id != null,
                 recordType: r.session_type === "training" ? "training_session" : "supervision_session",
-                date: r.date,
+                // The real hour type (training, supervision, or another active
+                // type) -- recordType above only knows two.
+                sessionType: r.session_type,
+                date: String(r.date).slice(0, 10),
                 time: r.time,
                 durationMinutes: r.duration_minutes,
                 title: r.title,
             };
-            (String(r.date) === todayStr ? today : upcoming).push(item);
+            (item.date === todayStr ? today : upcoming).push(item);
         }
         // A day with several trainers (migration 040) names all of them.
         res.json({
