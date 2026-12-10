@@ -4054,6 +4054,7 @@
                         <span class="mt-scope-badge" id="groupScopeBadge"><i class="fa fa-shield-halved"></i> Scoped to your group only</span>
                     </div>
                     <p class="card-subtitle">Groups are assigned by the admin. Trainers and trainees are displayed separately within each group.</p>
+                    <div id="myGroupsList" hidden style="margin:14px 0 6px;"></div>
                     <div id="groupCoMasters" hidden>
                         <h3 style="margin:18px 0 8px;font-size:14px;">Master Trainers</h3>
                         <p class="card-subtitle" style="margin:0 0 8px;">You lead this group together: everything one of you adds is shared with the others. Each one's hours are counted separately.</p>
@@ -5255,7 +5256,7 @@
 
     <script src="scripts/api-config.js?v=20261104"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
-    <script src="scripts/group-switcher.js?v=20261206"></script>
+    <script src="scripts/group-switcher.js?v=20261210"></script>
     <script src="scripts/hours-by-group.js?v=20261207"></script>
     <script src="scripts/mt-analytics.js?v=20261209"></script>
     <script src="scripts/mt-milestones.js?v=20261211"></script>
@@ -5306,6 +5307,8 @@
         // (one account per Group, migration 044). Shown only with 2+ Groups.
         if (token && window.GroupSwitcher) {
             GroupSwitcher.mount({ api: API, token, mountBefore: document.getElementById("liveClock") });
+            // ...and every Group they lead is listed on the Groups page too.
+            GroupSwitcher.renderList({ api: API, token, container: document.getElementById("myGroupsList") });
         }
         // apiRequest is a function declaration further down this script, so
         // it already exists here; defer to after the page's own setup.

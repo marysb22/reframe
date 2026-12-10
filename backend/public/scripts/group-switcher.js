@@ -34,6 +34,15 @@
       .gsw-item .gsw-item-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .gsw-item .gsw-count { background: var(--danger, #c0392b); color: #fff; border-radius: 999px; font-size: 11px; font-weight: 700; padding: 1px 7px; }
       .gsw-item[disabled] { opacity: .6; cursor: wait; }
+      .gsw-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+      .gsw-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; background: var(--surface); min-width: 0; }
+      .gsw-card.current { border-color: var(--primary); }
+      .gsw-card-name { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+      .gsw-card-tag { font-size: 12px; color: var(--primary); font-weight: 600; white-space: nowrap; }
+      .gsw-card-open { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--primary); background: none; color: var(--primary); border-radius: 999px; padding: 5px 14px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+      .gsw-card-open:hover { background: var(--primary); color: #fff; }
+      .gsw-card-open:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+      .gsw-card-open[disabled] { opacity: .6; cursor: wait; }
       @media (max-width: 760px) { .gsw-menu { position: fixed; left: 12px; right: 12px; top: auto; max-width: none; } }
     `;
     document.head.appendChild(st);
@@ -68,11 +77,65 @@
     adopt(await call(api, token, "POST", "/auth/switch-group", { accountId }));
   }
 
+  // One request per page: the header switcher and the "Your Groups" list on
+  // the Groups page share it.
+  let groupsPromise = null;
+  function list(api, token) {
+    if (!groupsPromise) {
+      groupsPromise = call(api, token, "GET", "/auth/my-groups").then((d) => (d && d.groups) || []);
+      groupsPromise.catch(() => { groupsPromise = null; });
+    }
+    return groupsPromise;
+  }
+
+  /**
+   * "Your Groups": every Group this person leads, as cards in `container`,
+   * the current one marked and each other one with an Open button. Hidden
+   * when they lead only one Group.
+   */
+  async function renderList({ api, token, container }) {
+    if (!api || !token || !container) return;
+    let groups;
+    try { groups = await list(api, token); } catch (e) { container.hidden = true; return; }
+    if (groups.length < 2) { container.hidden = true; container.innerHTML = ""; return; }
+    injectCss();
+    container.innerHTML = `
+      <h3 style="margin:0 0 4px;font-size:14px;">Your Groups (${groups.length})</h3>
+      <p class="card-subtitle" style="margin:0 0 10px;">You lead each of these Groups. This page shows one Group at a time -- open another to see its ToTs, trainees and work.</p>
+      <div class="gsw-cards">
+        ${groups
+          .map(
+            (g) => `<div class="gsw-card${g.current ? " current" : ""}">
+              <div class="gsw-card-name" dir="auto">${esc(g.groupName)}</div>
+              ${g.current
+                ? `<span class="gsw-card-tag"><i class="fa fa-check" aria-hidden="true"></i> Showing now</span>`
+                : `<button type="button" class="gsw-card-open" data-id="${Number(g.accountId)}">Open${g.unreadNotifications ? ` <span class="gsw-count" title="Unread notifications">${Number(g.unreadNotifications)}</span>` : ""}</button>`}
+            </div>`
+          )
+          .join("")}
+      </div>`;
+    container.hidden = false;
+    container.querySelectorAll(".gsw-card-open").forEach((b) =>
+      b.addEventListener("click", async () => {
+        container.querySelectorAll(".gsw-card-open").forEach((x) => (x.disabled = true));
+        b.textContent = "Opening…";
+        try {
+          await switchTo(api, token, Number(b.dataset.id));
+        } catch (err) {
+          container.querySelectorAll(".gsw-card-open").forEach((x) => (x.disabled = false));
+          b.textContent = "Open";
+          if (typeof showToast === "function") showToast(err.message, "error");
+          else alert(err.message);
+        }
+      })
+    );
+  }
+
   async function mount({ api, token, mountBefore }) {
     if (!api || !token || !mountBefore) return;
     let groups;
     try {
-      groups = (await call(api, token, "GET", "/auth/my-groups")).groups || [];
+      groups = await list(api, token);
     } catch (e) {
       return; // the console works exactly as before without the switcher
     }
@@ -152,5 +215,5 @@
     );
   }
 
-  window.GroupSwitcher = { mount };
+  window.GroupSwitcher = { mount, renderList };
 })();
