@@ -520,6 +520,19 @@ async function computeHoursByType(db, { studentId, supervisorId } = {}) {
   const idCol = studentId != null ? "student_id" : "supervisor_id";
   const id = studentId != null ? studentId : supervisorId;
 
+  // A trainer's hours are Individual Hours(trainer, their Group): only what
+  // they delivered to their OWN Group's trainees -- hours they delivered to
+  // another Group (as a guest) or before being moved belong to that Group,
+  // exactly as in their statement (utils/personHours.js) and Admin's view.
+  // With no Group, nothing is filtered.
+  let trainerGroup = null;
+  if (studentId == null) {
+    const { rows } = await db.query("SELECT group_id FROM supervisors WHERE id = ?", [id]);
+    trainerGroup = rows.length && rows[0].group_id != null ? Number(rows[0].group_id) : null;
+  }
+  const inGroup = trainerGroup == null ? "" : " AND student_id IN (SELECT gs.id FROM students gs WHERE gs.group_id = ?)";
+  const groupParam = trainerGroup == null ? [] : [trainerGroup];
+
   const derivedQuery =
     studentId != null
       ? {
@@ -550,22 +563,26 @@ async function computeHoursByType(db, { studentId, supervisorId } = {}) {
           // provider for a day/session with no contributions -- same totals
           // as before for every existing record.
           ...(() => {
-            const credits = creditRowsSql({ internalProviderId: true }, { internalProviderId: id });
+            const credits = trainerGroup == null
+              ? creditRowsSql({ internalProviderId: true }, { internalProviderId: id })
+              : creditRowsSql({ internalProviderId: true, studentGroup: true }, { internalProviderId: id, studentGroup: trainerGroup });
             return { sql: `SELECT code, SUM(hours) AS hours FROM (${credits.sql}) combined GROUP BY code`, params: credits.params };
           })(),
         };
 
   const [legacyRes, derivedRes, adjRes, typesRes] = await Promise.all([
     db.query(
-      `SELECT 'training' AS code, COALESCE(SUM(hours), 0) AS hours FROM training_hours WHERE ${idCol} = ?
+      `SELECT 'training' AS code, COALESCE(SUM(hours), 0) AS hours FROM training_hours WHERE ${idCol} = ?${inGroup}
        UNION ALL
-       SELECT 'supervision' AS code, COALESCE(SUM(hours), 0) AS hours FROM supervision_hours WHERE ${idCol} = ?`,
-      [id, id]
+       SELECT 'supervision' AS code, COALESCE(SUM(hours), 0) AS hours FROM supervision_hours WHERE ${idCol} = ?${inGroup}`,
+      [id, ...groupParam, id, ...groupParam]
     ),
     db.query(derivedQuery.sql, derivedQuery.params),
     studentId != null
       ? db.query(`SELECT hour_type AS code, SUM(hours) AS hours FROM trainee_hour_adjustments WHERE student_id = ? GROUP BY hour_type`, [id])
-      : Promise.resolve({ rows: [] }),
+      : // A trainer's own manual hour adjustments count as their hours, as in
+        // their statement and the Master Trainer's TOTs list.
+        db.query(`SELECT hour_type AS code, SUM(hours) AS hours FROM trainee_hour_adjustments WHERE added_by = ?${inGroup} GROUP BY hour_type`, [id, ...groupParam]),
     db.query("SELECT code, label, is_primary FROM hour_types WHERE is_active = 1 ORDER BY sort_order"),
   ]);
 

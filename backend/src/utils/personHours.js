@@ -56,6 +56,77 @@ function creditQuery(build, accountId, range, extra = {}) {
   return build(filters, values);
 }
 
+const legacyDate = (range, col) => `${range.from ? ` AND ${col} >= ?` : ""}${range.to ? ` AND ${col} <= ?` : ""}`;
+const legacyDateParams = (range) => [range.from, range.to].filter(Boolean);
+
+/**
+ * One person's hours in ONE bucket: the trainees (and ToTs) of `groupId`,
+ * or -- groupId null -- no Group filter at all. Only this person's own
+ * accounts are counted, never anyone else's:
+ *   byType: shared credit rows (each trainer their own minutes) + legacy
+ *           typed rows + hour adjustments they added, per hour type;
+ *   totTraining: ToT training they delivered (its own category).
+ * Raw, unrounded numbers.
+ */
+async function personBucket(db, accounts, groupId, range = {}) {
+  const ph = accounts.map(() => "?").join(",");
+  const byType = {};
+  const add = (code, h) => {
+    if (!h) return;
+    byType[code] = (byType[code] || 0) + Number(h);
+  };
+  let totTraining = 0;
+  for (const acc of accounts) {
+    const extra = groupId == null ? {} : { studentGroup: groupId };
+    const c = creditQuery(creditRowsSql, acc, range, extra);
+    const { rows } = await db.query(`SELECT code, SUM(hours) AS hours FROM (${c.sql}) x WHERE kind = 's' GROUP BY code`, c.params);
+    for (const r of rows) add(r.code, r.hours);
+    const t = creditQuery(totCreditRowsSql, acc, range, groupId == null ? {} : { totGroup: groupId });
+    const { rows: tr } = await db.query(`SELECT COALESCE(SUM(hours), 0) AS hours FROM (${t.sql}) x WHERE kind = 's'`, t.params);
+    totTraining += Number(tr[0].hours);
+  }
+  const studentJoin = groupId == null ? "" : "JOIN students st ON st.id = x.student_id AND st.group_id = ?";
+  const gp = groupId == null ? [] : [groupId];
+  const dp = legacyDateParams(range);
+  const { rows: legacy } = await db.query(
+    `SELECT 'training' AS code, COALESCE(SUM(x.hours), 0) AS hours FROM training_hours x ${studentJoin} WHERE x.supervisor_id IN (${ph})${legacyDate(range, "x.hour_date")}
+     UNION ALL
+     SELECT 'supervision', COALESCE(SUM(x.hours), 0) FROM supervision_hours x ${studentJoin} WHERE x.supervisor_id IN (${ph})${legacyDate(range, "x.hour_date")}`,
+    [...gp, ...accounts, ...dp, ...gp, ...accounts, ...dp]
+  );
+  for (const r of legacy) add(r.code, r.hours);
+  const { rows: adj } = await db.query(
+    `SELECT x.hour_type AS code, SUM(x.hours) AS hours FROM trainee_hour_adjustments x ${studentJoin}
+      WHERE x.added_by IN (${ph})${legacyDate(range, "DATE(x.created_at)")} GROUP BY x.hour_type`,
+    [...gp, ...accounts, ...dp]
+  );
+  for (const r of adj) add(r.code, r.hours);
+  return { byType, totTraining };
+}
+
+/** Rounds a bucket once, for display: { byType, traineeHours, totTrainingHours, total }. */
+function shapeBucket(b) {
+  const byType = {};
+  for (const [k, v] of Object.entries(b.byType)) byType[k] = round2(v);
+  const traineeHours = round2(Object.values(b.byType).reduce((s, v) => s + v, 0));
+  const totTrainingHours = round2(b.totTraining);
+  return { byType, traineeHours, totTrainingHours, total: round2(b.totTraining + Object.values(b.byType).reduce((s, v) => s + v, 0)) };
+}
+
+/**
+ * Individual Hours(person, Group): the hours of the person behind
+ * `accountId` (all of their Group accounts) delivered within `groupId`
+ * only -- exactly that Group's line of their statement below, nothing of
+ * any other person and nothing of any other Group. groupId null = the
+ * person has no Group: everything of theirs, unfiltered.
+ */
+async function individualHours(db, accountId, groupId, range = {}) {
+  const ownerId = await ownerOf(db, accountId);
+  const accounts = await personAccountIds(db, ownerId);
+  if (!accounts.length) return shapeBucket({ byType: {}, totTraining: 0 });
+  return shapeBucket(await personBucket(db, accounts, groupId == null ? null : Number(groupId), range));
+}
+
 /**
  * The statement. `accountId` may be any of the person's accounts.
  * Returns { person, range, hourTypes, groups[], noGroup, totals, consistent }.
@@ -104,54 +175,13 @@ async function hoursByGroupForPerson(db, accountId, range = {}) {
   const ledIds = new Set(ledRows.map((r) => Number(r.group_id)));
   const groupIds = [...new Set([...ledIds, ...touchedRows.map((r) => Number(r.group_id))])];
 
-  const legacyDate = (col) => `${range.from ? ` AND ${col} >= ?` : ""}${range.to ? ` AND ${col} <= ?` : ""}`;
-  const legacyDateParams = [range.from, range.to].filter(Boolean);
-
-  /** One bucket's hours: byType (credits + legacy rows + adjustments) and ToT training. `groupId` null = no Group filter. */
-  async function bucket(groupId) {
-    const byType = {};
-    const add = (code, h) => {
-      if (!h) return;
-      byType[code] = (byType[code] || 0) + Number(h);
-    };
-    let totTraining = 0;
-    for (const acc of accounts) {
-      const extra = groupId == null ? {} : { studentGroup: groupId };
-      const c = creditQuery(creditRowsSql, acc, range, extra);
-      const { rows } = await db.query(`SELECT code, SUM(hours) AS hours FROM (${c.sql}) x WHERE kind = 's' GROUP BY code`, c.params);
-      for (const r of rows) add(r.code, r.hours);
-      const t = creditQuery(totCreditRowsSql, acc, range, groupId == null ? {} : { totGroup: groupId });
-      const { rows: tr } = await db.query(`SELECT COALESCE(SUM(hours), 0) AS hours FROM (${t.sql}) x WHERE kind = 's'`, t.params);
-      totTraining += Number(tr[0].hours);
-    }
-    const studentJoin = groupId == null ? "" : "JOIN students st ON st.id = x.student_id AND st.group_id = ?";
-    const gp = groupId == null ? [] : [groupId];
-    const { rows: legacy } = await db.query(
-      `SELECT 'training' AS code, COALESCE(SUM(x.hours), 0) AS hours FROM training_hours x ${studentJoin} WHERE x.supervisor_id IN (${ph})${legacyDate("x.hour_date")}
-       UNION ALL
-       SELECT 'supervision', COALESCE(SUM(x.hours), 0) FROM supervision_hours x ${studentJoin} WHERE x.supervisor_id IN (${ph})${legacyDate("x.hour_date")}`,
-      [...gp, ...accounts, ...legacyDateParams, ...gp, ...accounts, ...legacyDateParams]
-    );
-    for (const r of legacy) add(r.code, r.hours);
-    const { rows: adj } = await db.query(
-      `SELECT x.hour_type AS code, SUM(x.hours) AS hours FROM trainee_hour_adjustments x ${studentJoin}
-        WHERE x.added_by IN (${ph})${legacyDate("DATE(x.created_at)")} GROUP BY x.hour_type`,
-      [...gp, ...accounts, ...legacyDateParams]
-    );
-    for (const r of adj) add(r.code, r.hours);
-    return { byType, totTraining };
-  }
-
+  // Each bucket is exactly individualHours() for that Group (personBucket),
+  // so a Group line here and the Dashboard figure for the same Group are
+  // one calculation, never two copies that could drift apart.
+  const bucket = (groupId) => personBucket(db, accounts, groupId, range);
   const { rows: typeRows } = await db.query("SELECT code, label FROM hour_types ORDER BY is_primary DESC, sort_order, label");
   const labelOf = new Map(typeRows.map((r) => [r.code, r.label]));
-
-  const shape = (b) => {
-    const byType = {};
-    for (const [k, v] of Object.entries(b.byType)) byType[k] = round2(v);
-    const traineeHours = round2(Object.values(byType).reduce((s, v) => s + v, 0));
-    const totTrainingHours = round2(b.totTraining);
-    return { byType, traineeHours, totTrainingHours, total: round2(traineeHours + totTrainingHours) };
-  };
+  const shape = shapeBucket;
 
   const { rows: nameRows } = groupIds.length
     ? await db.query(`SELECT id, name FROM trainer_groups WHERE id IN (${groupIds.map(() => "?").join(",")})`, groupIds)
@@ -205,4 +235,4 @@ async function hoursByGroupForPerson(db, accountId, range = {}) {
   };
 }
 
-module.exports = { hoursByGroupForPerson, parseRange };
+module.exports = { hoursByGroupForPerson, individualHours, parseRange };

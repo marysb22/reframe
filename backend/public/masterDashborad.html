@@ -3907,7 +3907,7 @@
                     <div class="kpi-card">
                         <div class="kpi-top">
                             <div class="kpi-icon"><i class="fa fa-stopwatch"></i></div>
-                        </div><label>Training + supervision hours</label>
+                        </div><label>My training + supervision hours</label>
                         <h2 id="kpiHours">&mdash;</h2>
                     </div>
                     <div class="kpi-card">
@@ -5661,7 +5661,7 @@
               <strong>${(Math.round(p.hours * 100) / 100)}h</strong>
             </div>`).join("")}
           <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 2px 2px;font-weight:700;">
-            <span>Total</span>
+            <span>Group total (all providers)</span>
             <span>${(Math.round(data.totalHours * 100) / 100)}h</span>
           </div>
         </div>`;
@@ -5728,8 +5728,8 @@
             const data = await apiRequest("/master-trainer/dashboard-summary");
             if (!data) return;
             const hoursCard = document.getElementById("kpiHours");
-            hoursCard.textContent = fmtHours(data.trainingSupervisionHours);
-            hoursCard.title = `Training ${fmtHours(data.trainingHours)}h + supervision ${fmtHours(data.supervisionHours)}h, delivered to this Group's trainees`;
+            hoursCard.textContent = fmtHours(data.myTrainingSupervisionHours);
+            hoursCard.title = `Your own hours in this Group: training ${fmtHours(data.myTrainingHours)}h + supervision ${fmtHours(data.mySupervisionHours)}h (sessions, older typed entries and your hour adjustments). Other trainers' hours are never added here.`;
             document.getElementById("kpiSessions").textContent = data.activitiesLogged;
             document.getElementById("kpiSessionsCompleted").textContent = data.sessionsCompleted;
             document.getElementById("kpiSessionsUpcoming").textContent = data.sessionsUpcoming;

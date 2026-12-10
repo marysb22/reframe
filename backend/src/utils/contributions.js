@@ -365,10 +365,14 @@ function creditRowsSql(filters = {}, values = {}) {
 
   const attendedOccasion = (params) => {
     if (filters.studentGroup) params.push(values.studentGroup);
-    return `EXISTS (SELECT 1 FROM sessions s2
+    // Same meaning as EXISTS (...), written as a LIMIT 1 scalar subquery on
+    // purpose: MySQL turns EXISTS here into a semijoin that scans the whole
+    // attendance table (~850 ms on 240k rows); this form probes per day via
+    // the session_occasions -> sessions index and stops at the first hit.
+    return `(SELECT 1 FROM sessions s2
                    ${filters.studentGroup ? "JOIN students st2 ON st2.id = s2.student_id AND st2.group_id = ?" : ""}
                    JOIN attendance a2 ON a2.session_id = s2.id AND a2.status IN ('present', 'partial')
-                   WHERE s2.occasion_id = so.id AND s2.status != 'cancelled')`;
+                   WHERE s2.occasion_id = so.id AND s2.status != 'cancelled' LIMIT 1) IS NOT NULL`;
   };
 
   // C: Group Session day, legacy provider

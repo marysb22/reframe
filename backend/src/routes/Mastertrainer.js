@@ -8,7 +8,7 @@ const mtAnalytics = require("../utils/mtAnalytics");
 const mtMilestones = require("../utils/mtMilestones");
 const mtNeedsAttention = require("../utils/mtNeedsAttention");
 const { resolveRange: resolveAnalyticsRange, groupAnalytics } = mtAnalytics;
-const { hoursByGroupForPerson, parseRange } = require("../utils/personHours");
+const { hoursByGroupForPerson, individualHours, parseRange } = require("../utils/personHours");
 const { toRecord, toDocument, toMaterial, toMessage, computeTrainingProgress, computeHoursByType } = require("../utils/serializers");
 const { attachMaterialFiles } = require("../utils/materialFiles");
 const { broadcastMessage } = require("../realtime/chatSocket");
@@ -459,7 +459,7 @@ router.get(
         const { groupId } = req.masterTrainer;
         if (!groupId) {
             return noGroupResponse(res, {
-                trainingHours: 0, supervisionHours: 0, trainingSupervisionHours: 0, activitiesLogged: 0,
+                myTrainingHours: 0, mySupervisionHours: 0, myTrainingSupervisionHours: 0, activitiesLogged: 0,
                 sessionsCompleted: 0, sessionsUpcoming: 0, sessionsCancelled: 0,
                 assignmentsTotal: 0, assignmentsCompleted: 0, assignmentsOverdue: 0,
                 materialsAddedThisWeek: 0, attendanceRatePct: null, completionRatePct: null,
@@ -497,33 +497,17 @@ router.get(
         );
         const r = rows[0];
 
-        // "Training + supervision hours": every training and supervision hour
-        // delivered to THIS Group's trainees, whoever delivered it (Master
-        // Trainers, co-Master Trainers, ToTs, Guest/External Trainers) --
-        // the same Group rule as everything else here: an hour belongs to
-        // the Group of the trainee it was for, so it never moves when a
-        // trainer changes Group. Made of exactly the parts every other hours
-        // view uses: the shared credit rows (= the "Training Hours by
-        // Provider" card, restricted to these two types) + legacy typed hour
-        // rows + manual hour adjustments for these trainees.
-        const credits = creditRowsSql({ studentGroup: true }, { studentGroup: groupId });
-        const { rows: hourRows } = await db.query(
-            `SELECT code, COALESCE(SUM(hours), 0) AS hours FROM (
-               SELECT code, hours FROM (${credits.sql}) c WHERE code IN ('training', 'supervision')
-               UNION ALL
-               SELECT 'training', th.hours FROM training_hours th JOIN students st ON st.id = th.student_id AND st.group_id = ?
-               UNION ALL
-               SELECT 'supervision', sh.hours FROM supervision_hours sh JOIN students st ON st.id = sh.student_id AND st.group_id = ?
-               UNION ALL
-               SELECT tha.hour_type, tha.hours FROM trainee_hour_adjustments tha JOIN students st ON st.id = tha.student_id AND st.group_id = ?
-                WHERE tha.hour_type IN ('training', 'supervision')
-             ) x GROUP BY code`,
-            [...credits.params, groupId, groupId, groupId]
-        );
-        const hoursOf = (code) => Number((hourRows.find((h) => h.code === code) || {}).hours || 0);
+        // "My training + supervision hours": Individual Hours(signed-in
+        // person, THIS Group) -- only this person's own hours (all of their
+        // Group accounts), only for this Group's trainees. Never another
+        // trainer's hours (each person has their own line in "Training Hours
+        // by Provider"), never their hours in another Group ("My Hours by
+        // Group" lists each Group separately). The same single calculation as
+        // this Group's line of their statement (utils/personHours.js).
+        const mine = await individualHours(db, req.user.id, groupId);
+        const trainingHours = mine.byType.training || 0;
+        const supervisionHours = mine.byType.supervision || 0;
         const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
-        const trainingHours = hoursOf("training");
-        const supervisionHours = hoursOf("supervision");
 
         const assignmentsTotal = asg.recipients;
         const assignmentsCompleted = asg.completed;
@@ -537,9 +521,9 @@ router.get(
         const milestonesCompleted = Number(r.milestones_completed);
 
         res.json({
-            trainingHours: round2(trainingHours),
-            supervisionHours: round2(supervisionHours),
-            trainingSupervisionHours: round2(trainingHours + supervisionHours),
+            myTrainingHours: round2(trainingHours),
+            mySupervisionHours: round2(supervisionHours),
+            myTrainingSupervisionHours: round2(trainingHours + supervisionHours),
             // Every activity of the Group's trainees (a Group Session day
             // once), whatever its status -- completed + upcoming + not marked
             // + cancelled below always add up to it.
@@ -789,12 +773,14 @@ router.get(
               -- Delivered" must reflect who the hours were attributed to, not
               -- merely who created the session row (a Master Trainer can log
               -- a session on a ToT's behalf, or vice versa).
-              ((SELECT COALESCE(SUM(th.hours), 0) FROM training_hours th WHERE th.supervisor_id = sup.id) +
+              -- Only hours for THIS Group's trainees (Individual Hours(ToT, Group)):
+              -- a ToT's hours in another Group, or from before a move, stay there.
+              ((SELECT COALESCE(SUM(th.hours), 0) FROM training_hours th WHERE th.supervisor_id = sup.id AND th.student_id IN (SELECT gs.id FROM students gs WHERE gs.group_id = sup.group_id)) +
                (SELECT COALESCE(SUM(tha.hours), 0) FROM trainee_hour_adjustments tha
-                  WHERE tha.hour_type = 'training' AND tha.added_by = sup.id)) AS training_hours,
-              ((SELECT COALESCE(SUM(sh.hours), 0) FROM supervision_hours sh WHERE sh.supervisor_id = sup.id) +
+                  WHERE tha.hour_type = 'training' AND tha.added_by = sup.id AND tha.student_id IN (SELECT gs.id FROM students gs WHERE gs.group_id = sup.group_id))) AS training_hours,
+              ((SELECT COALESCE(SUM(sh.hours), 0) FROM supervision_hours sh WHERE sh.supervisor_id = sup.id AND sh.student_id IN (SELECT gs.id FROM students gs WHERE gs.group_id = sup.group_id)) +
                (SELECT COALESCE(SUM(tha.hours), 0) FROM trainee_hour_adjustments tha
-                  WHERE tha.hour_type = 'supervision' AND tha.added_by = sup.id)) AS supervision_hours,
+                  WHERE tha.hour_type = 'supervision' AND tha.added_by = sup.id AND tha.student_id IN (SELECT gs.id FROM students gs WHERE gs.group_id = sup.group_id))) AS supervision_hours,
               (SELECT COALESCE((
                  SELECT SUM(CASE WHEN ta.status = 'partial' THEN ta.minutes_completed ELSE ts.duration_minutes END) / 60
                  FROM tot_training_sessions ts
@@ -825,11 +811,11 @@ router.get(
         // this is purely extra detail for any future UI that wants it.
         const { rows: hourRows } = await db.query(
             `SELECT sup.id AS supervisor_id, ht.code, ht.label, ht.is_primary,
-              COALESCE((SELECT SUM(hours) FROM training_hours WHERE supervisor_id = sup.id), 0) AS legacy_hours,
+              COALESCE((SELECT SUM(hours) FROM training_hours WHERE supervisor_id = sup.id AND student_id IN (SELECT gs.id FROM students gs WHERE gs.group_id = sup.group_id)), 0) AS legacy_hours,
               -- Session-derived hours are added in JS from the shared credit
               -- rows (utils/contributions.js), see derivedByTot below.
               0 AS derived_hours,
-              COALESCE((SELECT SUM(hours) FROM trainee_hour_adjustments WHERE added_by = sup.id AND hour_type = ht.code), 0) AS adjustment_hours
+              COALESCE((SELECT SUM(hours) FROM trainee_hour_adjustments WHERE added_by = sup.id AND hour_type = ht.code AND student_id IN (SELECT gs.id FROM students gs WHERE gs.group_id = sup.group_id)), 0) AS adjustment_hours
        FROM supervisors sup
        JOIN hour_types ht ON ht.is_active = 1
        WHERE sup.group_id = ? AND sup.supervisor_type = 'in_training'`,
@@ -840,7 +826,7 @@ router.get(
         // multi-trainer day gets only their own minutes (migration 040);
         // legacy days/sessions credit their single provider, exactly as the
         // per-ToT subqueries this replaces did.
-        const credits = creditRowsSql({ internalProviderGroup: true }, { internalProviderGroup: groupId });
+        const credits = creditRowsSql({ internalProviderGroup: true, studentGroup: true }, { internalProviderGroup: groupId, studentGroup: groupId });
         const { rows: creditTotals } = await db.query(
             `SELECT provider_id, code, SUM(hours) AS hours FROM (${credits.sql}) combined WHERE kind = 's' GROUP BY provider_id, code`,
             credits.params
