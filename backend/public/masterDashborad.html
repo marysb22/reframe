@@ -4925,6 +4925,15 @@
             <!-- WEEKLY TRAINING REPORTS                                        -->
             <!-- ============================================================= -->
             <section class="dash-section" id="section-reports" data-title="Weekly Reports" data-eyebrow="Insights">
+                <!-- Two views: the reports ToTs submit (scripts/weekly-reports.js,
+                     routes/weeklyReports.js) and the Group's live automatic
+                     overview (initWeeklyReports below, unchanged). -->
+                <div class="wr-tabs no-print" role="tablist" aria-label="Weekly reports">
+                    <button type="button" class="wr-tab" role="tab" id="reportsTabTot" aria-controls="reportsPanelTot" aria-selected="true" data-reports-tab="tot"><i class="fa fa-file-signature"></i> Trainer reports</button>
+                    <button type="button" class="wr-tab" role="tab" id="reportsTabLive" aria-controls="reportsPanelLive" aria-selected="false" data-reports-tab="live"><i class="fa fa-chart-line"></i> Group overview (live)</button>
+                </div>
+                <div id="reportsPanelTot" role="tabpanel" aria-labelledby="reportsTabTot" class="no-print" style="margin-top:16px;"><div id="weeklyReportsReviewRoot"></div></div>
+                <div id="reportsPanelLive" role="tabpanel" aria-labelledby="reportsTabLive" hidden style="margin-top:16px;">
                 <section class="system-card no-print">
                     <div class="card-title">
                         <div class="card-title-left"><i class="fa fa-file-lines"></i>
@@ -4932,7 +4941,7 @@
                         </div>
                         <button class="btn btn-secondary btn-sm" onclick="window.print()"><i class="fa fa-print"></i> Print / Save as PDF</button>
                     </div>
-                    <p class="card-subtitle">A complete, real-data summary of one training week. Pick a week below.</p>
+                    <p class="card-subtitle">A complete, real-data summary of one training week for the whole Group, calculated live from the records. Pick a week below.</p>
                     <div class="toolbar" id="reportHistoryToolbar">
                         <div class="empty-state">Loading recent weeks...</div>
                     </div>
@@ -4940,6 +4949,7 @@
 
                 <div id="reportContent">
                     <div class="empty-state">Loading report...</div>
+                </div>
                 </div>
             </section>
 
@@ -5250,6 +5260,7 @@
     <script src="scripts/mt-analytics.js?v=20261209"></script>
     <script src="scripts/mt-milestones.js?v=20261211"></script>
     <script src="scripts/mt-needs-attention.js?v=20261213"></script>
+    <script src="scripts/weekly-reports.js?v=20261210"></script>
     <script src="scripts/assignments-v2.js?v=20261209"></script>
     <script src="scripts/library-access.js?v=20261108"></script>
     <script src="scripts/guest-providers.js?v=20261208"></script>
@@ -5449,7 +5460,7 @@
             "needs-attention": () => loadNeedsAttention(),
             analytics: () => initAnalytics(),
             milestones: () => loadGroupMilestones(),
-            reports: () => initWeeklyReports(),
+            reports: () => initReportsSection(),
             cvs: () => renderTeamCvs(),
         };
         const loadedSections = new Set(["dashboard"]);
@@ -5932,6 +5943,12 @@
             }
             if (LibraryAccess.handleNotification(relatedEntityType, relatedEntityId)) {
                 if (typeof closeNotifDropdown === "function") closeNotifDropdown();
+                return;
+            }
+            if (relatedEntityType === "weekly_report" && relatedEntityId) {
+                if (typeof closeNotifDropdown === "function") closeNotifDropdown();
+                showSection("reports");
+                initReportsSection(Number(relatedEntityId));
                 return;
             }
             if (relatedEntityType === "message" && relatedEntityId) {
@@ -6618,6 +6635,23 @@
         // report is being viewed -- used to flag Recommendations as
         // reflecting today's state, not that past week's, when they differ.
         let currentActualWeek = null;
+
+        // Weekly Reports section: ToT submissions (default tab) and the live
+        // Group overview (loaded the first time its tab is opened).
+        let weeklyReviewUi = null;
+        let liveOverviewLoaded = false;
+        function showReportsTab(which) {
+            document.querySelectorAll("[data-reports-tab]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.reportsTab === which)));
+            document.getElementById("reportsPanelTot").hidden = which !== "tot";
+            document.getElementById("reportsPanelLive").hidden = which !== "live";
+            if (which === "live" && !liveOverviewLoaded) { liveOverviewLoaded = true; initWeeklyReports(); }
+        }
+        document.querySelectorAll("[data-reports-tab]").forEach((b) => b.addEventListener("click", () => showReportsTab(b.dataset.reportsTab)));
+        function initReportsSection(openId) {
+            WeeklyReports.injectCss();
+            if (!weeklyReviewUi) weeklyReviewUi = WeeklyReports.mountReview(document.getElementById("weeklyReportsReviewRoot"), { api: API, base: window.API_BASE, token });
+            if (openId) { showReportsTab("tot"); weeklyReviewUi.openReport(openId); }
+        }
 
         async function initWeeklyReports() {
             const toolbar = document.getElementById("reportHistoryToolbar");

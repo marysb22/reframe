@@ -4450,6 +4450,7 @@
                 <div class="nav-label">Training Team</div>
                 <ul>
                     <li><a data-section="trainer-space" href="#trainer-space"><i class="fa fa-lock"></i>Trainer Space</a></li>
+                    <li><a data-section="weekly-report" href="#weekly-report"><i class="fa fa-file-signature"></i>Weekly Report</a></li>
                     <li><a data-section="trainer-reports" href="#trainer-reports"><i class="fa fa-file-lines"></i>Trainer Reports</a></li>
                 </ul>
                 <div class="nav-label">Account</div>
@@ -5173,6 +5174,11 @@
                     <div id="trainerSpaceRoot"></div>
                 </section>
             </section>
+            <!-- Weekly Report: rendered by scripts/weekly-reports.js
+                 (routes/weeklyReports.js, migration 046). -->
+            <section class="dash-section" id="section-weekly-report" data-title="Weekly Report" data-eyebrow="Training team">
+                <div id="weeklyReportRoot"></div>
+            </section>
             <section class="dash-section" id="section-trainer-reports" data-title="Trainer Reports" data-eyebrow="Training team">
                 <section class="system-card">
                     <div class="card-title">
@@ -5701,6 +5707,7 @@
     <script src="scripts/library-access.js?v=20261108"></script>
     <script src="scripts/guest-providers.js?v=20261208"></script>
     <script src="scripts/trainer-space.js?v=20261208"></script>
+    <script src="scripts/weekly-reports.js?v=20261210"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.1/socket.io.min.js"></script>
     <script>
         const API = window.API_BASE + "/api";
@@ -5992,7 +5999,7 @@
 
         const SECTION_IDS = [
             "dashboard", "library", "students", "calendar", "events", "materials", "assignments",
-            "meetings", "chat", "documents", "trainer-space", "trainer-reports", "announcements", "profile", "settings",
+            "meetings", "chat", "documents", "trainer-space", "weekly-report", "trainer-reports", "announcements", "profile", "settings",
         ];
 
         const SECTION_LOADERS = {
@@ -6005,7 +6012,10 @@
             documents: () => loadAllDocuments(),
             "trainer-space": () => TrainerSpace.mount(document.getElementById("trainerSpaceRoot"), { sections: ["documents", "materials", "feedback"], myId: getMyUserIdForTrainers }),
             "trainer-reports": () => TrainerSpace.mount(document.getElementById("trainerReportsRoot"), { sections: ["reports"], myId: getMyUserIdForTrainers }),
+            "weekly-report": () => { weeklyReportUi = WeeklyReports.mountTot(document.getElementById("weeklyReportRoot"), { api: API, base: window.API_BASE, token, openReportId: pendingWeeklyReportId }); },
         };
+        let weeklyReportUi = null;
+        let pendingWeeklyReportId = null;
         const loadedSections = new Set(["dashboard", "students", "materials", "announcements"]);
 
         function showSection(name) {
@@ -6647,6 +6657,11 @@
             loadNotifUnreadCount();
             closeNotifDropdown();
             if (LibraryAccess.handleNotification(relatedEntityType, relatedEntityId)) return;
+            if (relatedEntityType === "weekly_report" && relatedEntityId) {
+                if (weeklyReportUi) { showSection("weekly-report"); weeklyReportUi.openReport(relatedEntityId); }
+                else { pendingWeeklyReportId = relatedEntityId; showSection("weekly-report"); pendingWeeklyReportId = null; }
+                return;
+            }
             if (relatedEntityType === "received_assignment" && relatedEntityId) {
                 showSection("assignments");
                 await loadAssignments();

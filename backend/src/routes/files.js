@@ -130,6 +130,28 @@ async function fileOwnedByRow(table, user, filename) {
 // lookup for a key that isn't one of the ones actually listed below
 // resolves to plain undefined, exactly as the code already assumes.
 const AUTHORIZERS = Object.assign(Object.create(null), {
+  // Trainer (ToT) Weekly Report photos and documents (migration 046,
+  // routes/weeklyReports.js): the author; a Master Trainer of the report's
+  // Group, only for a file that was part of a submitted version (never a
+  // draft's unsent file); Admin. Nobody else -- trainees included.
+  "weekly-reports": async (user, filename) => {
+    const { rows } = await pool.query(
+      `SELECT r.author_id, r.group_id,
+              (f.first_version IS NOT NULL) AS submitted
+         FROM tot_weekly_report_files f JOIN tot_weekly_reports r ON r.id = f.report_id
+        WHERE f.filename = ?`,
+      [filename]
+    );
+    if (!rows.length) return false;
+    const r = rows[0];
+    if (user.role === "admin") return true;
+    if (user.role !== "supervisor") return false;
+    if (Number(user.id) === Number(r.author_id)) return true;
+    if (!Number(r.submitted) || r.group_id == null) return false;
+    const { rows: mt } = await pool.query("SELECT 1 FROM supervisors WHERE id = ? AND supervisor_type = 'primary' AND group_id = ?", [user.id, r.group_id]);
+    return mt.length > 0;
+  },
+
   // Profile photos are shown broadly as avatars across chat, group
   // rosters, and tables throughout the app for every role -- low
   // sensitivity, and a real per-file ownership check would break normal

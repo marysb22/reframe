@@ -55,6 +55,12 @@
 -- (re-taken), assignment_batches and assignment_attachments (new), all with
 -- SHOW CREATE TABLE from the local dev database AFTER applying
 -- 042_assignments_recipients_attachments.sql to it.
+--
+-- UPDATED 2026-12-10 for migration 046 (Trainer Weekly Reports): five new
+-- tables at the end of this file -- weekly_report_config, tot_weekly_reports,
+-- tot_weekly_report_files, tot_weekly_report_versions, tot_weekly_report_events --
+-- with SHOW CREATE TABLE from the local dev database AFTER applying
+-- 046_tot_weekly_reports.sql to it. No existing table changed.
 -- =============================================================================
 
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
@@ -1572,3 +1578,99 @@ CREATE TABLE `master_trainer_group_accounts` (
   CONSTRAINT `fk_mtga_created_by` FOREIGN KEY (`created_by`) REFERENCES `user_credentials` (`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_mtga_owner` FOREIGN KEY (`owner_id`) REFERENCES `supervisors` (`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Migration 044: a Master Trainer''s extra Group accounts, each linked to the one account they sign in with (owner_id).';
+
+-- ---- Added by migration 046 (taken from the dev database after applying it) ----
+CREATE TABLE `weekly_report_config` (
+  `id` tinyint NOT NULL,
+  `reports_start_week` date NOT NULL,
+  PRIMARY KEY (`id`),
+  CONSTRAINT `chk_wrc_single_row` CHECK ((`id` = 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `tot_weekly_reports` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `author_id` bigint NOT NULL,
+  `group_id` bigint DEFAULT NULL,
+  `week_start` date NOT NULL,
+  `status` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'draft',
+  `summary` text COLLATE utf8mb4_unicode_ci,
+  `activities_text` text COLLATE utf8mb4_unicode_ci,
+  `challenges` text COLLATE utf8mb4_unicode_ci,
+  `outcomes` text COLLATE utf8mb4_unicode_ci,
+  `next_week_plan` text COLLATE utf8mb4_unicode_ci,
+  `follow_up` text COLLATE utf8mb4_unicode_ci,
+  `version` int NOT NULL DEFAULT '0',
+  `revision` int NOT NULL DEFAULT '0',
+  `submitted_at` datetime DEFAULT NULL,
+  `review_started_at` datetime DEFAULT NULL,
+  `reviewed_at` datetime DEFAULT NULL,
+  `reviewed_by` bigint DEFAULT NULL,
+  `review_comment` text COLLATE utf8mb4_unicode_ci,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_twr_author_week` (`author_id`,`week_start`),
+  KEY `idx_twr_group_week` (`group_id`,`week_start`,`status`),
+  KEY `idx_twr_group_submitted` (`group_id`,`status`,`submitted_at`),
+  KEY `fk_twr_reviewed_by` (`reviewed_by`),
+  CONSTRAINT `fk_twr_author` FOREIGN KEY (`author_id`) REFERENCES `supervisors` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_twr_group` FOREIGN KEY (`group_id`) REFERENCES `trainer_groups` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_twr_reviewed_by` FOREIGN KEY (`reviewed_by`) REFERENCES `supervisors` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `chk_twr_status` CHECK ((`status` in (_utf8mb4'draft',_utf8mb4'submitted',_utf8mb4'under_review',_utf8mb4'changes_requested',_utf8mb4'reviewed'))),
+  CONSTRAINT `chk_twr_version` CHECK (((`version` >= 0) and (`revision` >= 0)))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `tot_weekly_report_files` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `report_id` bigint NOT NULL,
+  `kind` varchar(10) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `filename` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `original_name` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `mime_type` varchar(100) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `size_bytes` int NOT NULL,
+  `caption` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `sort_order` int NOT NULL DEFAULT '0',
+  `uploaded_by` bigint NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `removed_at` datetime DEFAULT NULL,
+  `first_version` int DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_twrf_filename` (`filename`),
+  KEY `idx_twrf_report` (`report_id`,`removed_at`,`kind`,`sort_order`),
+  KEY `fk_twrf_uploaded_by` (`uploaded_by`),
+  CONSTRAINT `fk_twrf_report` FOREIGN KEY (`report_id`) REFERENCES `tot_weekly_reports` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_twrf_uploaded_by` FOREIGN KEY (`uploaded_by`) REFERENCES `user_credentials` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `chk_twrf_kind` CHECK ((`kind` in (_utf8mb4'photo',_utf8mb4'document'))),
+  CONSTRAINT `chk_twrf_size` CHECK ((`size_bytes` >= 0))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `tot_weekly_report_versions` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `report_id` bigint NOT NULL,
+  `version` int NOT NULL,
+  `snapshot` json NOT NULL,
+  `submitted_by` bigint NOT NULL,
+  `submitted_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_twrv_report_version` (`report_id`,`version`),
+  KEY `fk_twrv_submitted_by` (`submitted_by`),
+  CONSTRAINT `fk_twrv_report` FOREIGN KEY (`report_id`) REFERENCES `tot_weekly_reports` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_twrv_submitted_by` FOREIGN KEY (`submitted_by`) REFERENCES `user_credentials` (`id`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `tot_weekly_report_events` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `report_id` bigint NOT NULL,
+  `actor_id` bigint NOT NULL,
+  `action` varchar(30) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `from_status` varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `to_status` varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `version` int DEFAULT NULL,
+  `comment` text COLLATE utf8mb4_unicode_ci,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_twre_report` (`report_id`,`created_at`),
+  KEY `fk_twre_actor` (`actor_id`),
+  CONSTRAINT `fk_twre_actor` FOREIGN KEY (`actor_id`) REFERENCES `user_credentials` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_twre_report` FOREIGN KEY (`report_id`) REFERENCES `tot_weekly_reports` (`id`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
