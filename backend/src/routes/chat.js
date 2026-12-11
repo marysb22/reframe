@@ -183,6 +183,16 @@ async function changeMessage(req, res, db, action) {
 router.patch("/conversations/:key/messages/:id", limited("change"), route((req, res, db) => changeMessage(req, res, db, "edit")));
 router.delete("/conversations/:key/messages/:id", limited("change"), route((req, res, db) => changeMessage(req, res, db, "unsend")));
 
+// "Delete for me": hidden only for the caller; their other tabs drop it too.
+router.post("/conversations/:key/messages/:id/hide", limited("change"), route(async (req, res, db) => {
+  const conv = await core.openConversation(db, req.user.id, req.params.key);
+  const id = await core.hideMessage(db, conv, req.user.id, req.params.id);
+  const unread = await core.unreadIn(db, conv, req.user.id);
+  const io = req.app.get("io");
+  afterCommit(res, () => emitToUsers(io, [Number(req.user.id)], "chat:hidden", { conversation: conv.key, id, unread }));
+  res.json({ conversation: conv.key, id, hidden: true, unread });
+}));
+
 router.post("/conversations/:key/read", route((req, res, db) => movePointer(req, res, db, true)));
 router.post("/conversations/:key/delivered", route((req, res, db) => movePointer(req, res, db, false)));
 

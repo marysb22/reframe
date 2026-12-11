@@ -218,3 +218,16 @@
   .rc-filters { padding: 2px 12px 10px; }
   .rc-row.mine .rc-actions { left: -6px; }
 }
+
+/* Message actions on other people's messages sit to the right of the bubble. */
+.rc-row:not(.mine) .rc-actions { left: auto; right: -8px; translate: 100% 0; }
+/* Delete dialog (inside the chat, not the browser's confirm box). */
+.rc-confirm .rc-modal { width: min(480px, 100%); }
+.rc-confirm-text { margin: 2px 0 4px; color: #54656f; font-size: 14px; line-height: 1.5; }
+.rc-confirm .rc-modal-foot { flex-wrap: wrap; }
+.rc-btn.danger-fill { background: var(--rc-danger); border-color: var(--rc-danger); color: #fff; }
+.rc-btn.danger-fill:hover { background: #b91c1c; }
+@media (max-width: 760px) {
+  .rc-row:not(.mine) .rc-actions { right: -6px; }
+  .rc-confirm .rc-modal-foot .rc-btn { flex: 1 1 auto; }
+}

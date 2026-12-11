@@ -689,8 +689,24 @@ async function unsendMessage(db, conv, userId, messageId) {
   return { message: toApiMessage(rows[0], conv, userId), changed };
 }
 
+/**
+ * "Delete for me": hides one message for this user only. Any message the
+ * user can see may be hidden (theirs or someone else's, sent or unsent).
+ * Nothing is deleted; the other people still see it. Idempotent.
+ */
+async function hideMessage(db, conv, userId, messageId) {
+  const t = T(conv);
+  const { rows } = await db.query(
+    `SELECT m.id FROM ${t.msgs} m WHERE m.id = ? AND m.${t.conv} = ? AND m.id > ?`,
+    [Number(messageId) || 0, conv.id, conv.historyFrom]
+  );
+  if (!rows[0]) throw new ChatError(404, "Message not found");
+  await db.query("INSERT IGNORE INTO chat_message_hidden (user_id, source, message_id) VALUES (?, ?, ?)", [userId, conv.source, rows[0].id]);
+  return Number(rows[0].id);
+}
+
 module.exports = {
-  editMessage, unsendMessage, EDIT_WINDOW_SECONDS, UNSEND_WINDOW_SECONDS, UNSENT_TEXT,
+  editMessage, unsendMessage, hideMessage, EDIT_WINDOW_SECONDS, UNSEND_WINDOW_SECONDS, UNSENT_TEXT,
   syncLegacyRead, addRoomMember, removeRoomMember, isEarlierThread,
   ChatError, chatFeatures, resetChatFeatures, loadPerson, roleLabel, canMessage, findOrCreateDmChat, findOrCreateDirectRoom, directKey,
   resolvePeerConversation, parseKey, openConversation, participantIds, viewerIds, listMessages, receipts, sendMessage, advancePointers,
