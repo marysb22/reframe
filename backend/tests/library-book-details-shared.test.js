@@ -61,9 +61,11 @@ test("All four dialog shells are identical", () => {
   assert(shells.every((s) => s === shells[0]), shells.join("\n"));
 });
 
-test("Cover is never cropped or upscaled: object-fit scale-down, no object-fit cover", () => {
-  assert(/\.bd-frame img \{[^}]*object-fit: scale-down/.test(shared), "scale-down missing");
+test("Cover sized from its own image: never cropped, proportions kept, enlargement capped", () => {
   assert(!/object-fit:\s*cover/.test(shared), "object-fit: cover found");
+  assert(/const MAX_UPSCALE = 2;/.test(shared), "upscale cap missing");
+  assert(/Math\.min\(lim\.w \/ nw, lim\.h \/ nh, MAX_UPSCALE\)/.test(shared), "one scale for both sides (aspect ratio) within limits");
+  assert(/grid-template-columns: auto minmax\(0, 1fr\)/.test(shared), "cover column follows the cover");
 });
 
 test("Every user-supplied value is escaped and gets dir=auto", () => {

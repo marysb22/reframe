@@ -67,10 +67,15 @@
       .bd-close:hover { background: var(--surface-2, #fafbfa); color: var(--text, #16211f); }
       .bd-close:focus-visible, .bd-more:focus-visible, .bd-actions .btn:focus-visible { outline: 2px solid var(--primary, #2e7d78); outline-offset: 2px; }
 
-      .bd { display: grid; grid-template-columns: 300px minmax(0, 1fr); width: 100%; min-height: 0; }
-      .bd-stage { position: relative; display: flex; align-items: center; justify-content: center; padding: 40px 30px; background: linear-gradient(165deg, #f1f5f4 0%, #e6eeec 100%); border-inline-end: 1px solid var(--border-soft, #eef2f1); }
-      .bd-frame { width: 100%; height: 360px; display: flex; align-items: center; justify-content: center; }
-      .bd-frame img { display: block; width: 100%; height: 100%; object-fit: scale-down; object-position: center; filter: drop-shadow(0 14px 22px rgba(15,27,30,.22)) drop-shadow(0 2px 4px rgba(15,27,30,.12)); opacity: 0; transition: opacity .2s; }
+      .bd { display: grid; grid-template-columns: auto minmax(0, 1fr); width: 100%; min-height: 0; }
+      .bd-stage { position: relative; isolation: isolate; overflow: hidden; display: flex; align-items: center; justify-content: center; min-width: 260px; max-width: 400px; padding: 36px 30px; background: linear-gradient(165deg, #f1f5f4 0%, #e6eeec 100%); border-inline-end: 1px solid var(--border-soft, #eef2f1); }
+      /* Ambient backdrop: the cover's own colours, blurred, so the space around a
+         cover of any shape reads as part of it instead of an empty box. */
+      .bd-backdrop { position: absolute; inset: -40px; z-index: -1; background: center / cover no-repeat; filter: blur(34px) saturate(1.25); opacity: 0; transform: scale(1.1); transition: opacity .35s; pointer-events: none; }
+      .bd-backdrop.is-on { opacity: .42; }
+      .bd-frame { display: flex; align-items: center; justify-content: center; }
+      .bd-frame.is-loading { width: 220px; height: 330px; }
+      .bd-frame img { display: block; max-width: 100%; height: auto; border-radius: 3px; filter: drop-shadow(0 14px 22px rgba(15,27,30,.22)) drop-shadow(0 2px 4px rgba(15,27,30,.12)); opacity: 0; transition: opacity .2s; }
       .bd-frame img.is-loaded { opacity: 1; }
       .bd-frame.is-loading { background: linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,.55) 50%, rgba(255,255,255,0) 100%) 0 0 / 200% 100% no-repeat; animation: bd-shimmer 1.2s linear infinite; border-radius: 6px; }
       @keyframes bd-shimmer { from { background-position: 150% 0; } to { background-position: -50% 0; } }
@@ -118,7 +123,8 @@
         .bd-modal #bookDetailsBody { display: block; }
         .bd { grid-template-columns: 1fr; }
         .bd-stage { padding: 52px 24px 24px; border-inline-end: 0; border-bottom: 1px solid var(--border-soft, #eef2f1); }
-        .bd-frame { height: 250px; }
+        .bd-stage { min-width: 0; max-width: none; }
+        .bd-frame.is-loading { width: 170px; height: 250px; }
         .bd-fallback { width: 150px; }
         .bd-scroll { overflow: visible; padding: 22px 20px 8px; }
         .bd-pills { margin-right: 0; }
@@ -170,7 +176,7 @@
       : added ? `Added on ${esc(added)}` : "";
     return `
       <div class="bd">
-        <aside class="bd-stage">${coverHtml(b, opts.coverUrl)}</aside>
+        <aside class="bd-stage"><div class="bd-backdrop" aria-hidden="true"></div>${coverHtml(b, opts.coverUrl)}</aside>
         <section class="bd-main">
           <div class="bd-scroll">
             ${has(opts.typeLabel) || has(b.category) ? `<div class="bd-pills">
@@ -202,11 +208,45 @@
       </div>`;
   }
 
+  // The cover is shown as large as its own image allows: the biggest size that
+  // fits the limits below, keeping its proportions, and never enlarged past
+  // MAX_UPSCALE x its real pixels (a small image would only turn blurry).
+  const MAX_UPSCALE = 2;
+  function coverLimits() {
+    const mobile = window.matchMedia("(max-width: 720px)").matches;
+    return mobile
+      ? { w: Math.min(260, window.innerWidth - 64), h: Math.min(320, window.innerHeight * 0.42) }
+      : { w: 340, h: Math.min(520, window.innerHeight * 0.62) };
+  }
+  function sizeCover(img) {
+    const nw = img.naturalWidth, nh = img.naturalHeight;
+    if (!nw || !nh) return;
+    const lim = coverLimits();
+    const scale = Math.min(lim.w / nw, lim.h / nh, MAX_UPSCALE);
+    img.style.width = Math.round(nw * scale) + "px";
+    img.style.height = Math.round(nh * scale) + "px";
+  }
+  let resizeBound = false;
+  function bindResize() {
+    if (resizeBound) return;
+    resizeBound = true;
+    window.addEventListener("resize", () => {
+      document.querySelectorAll(".bd-frame img.is-loaded").forEach(sizeCover);
+    });
+  }
+
   function wire(root, b) {
     const frame = root.querySelector(".bd-frame");
     const img = frame && frame.querySelector("img");
     if (img) {
-      const done = () => { frame.classList.remove("is-loading"); img.classList.add("is-loaded"); };
+      const done = () => {
+        sizeCover(img);
+        bindResize();
+        frame.classList.remove("is-loading");
+        img.classList.add("is-loaded");
+        const bg = root.querySelector(".bd-backdrop");
+        if (bg) { bg.style.backgroundImage = `url(${JSON.stringify(img.currentSrc || img.src)})`; bg.classList.add("is-on"); }
+      };
       const fail = () => { frame.outerHTML = fallbackHtml(b); };
       if (img.complete && img.naturalWidth) done();
       else if (img.complete) fail();
