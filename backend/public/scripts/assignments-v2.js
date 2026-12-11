@@ -31,6 +31,16 @@
   // Filter options for a recipient's state (labels as on every screen).
   const STATE_FILTERS = [["", "All statuses"], ["pending", "Pending"], ["overdue", "Overdue"], ["submitted", "Submitted (to review)"], ["returned", "For editing"], ["graded", "Graded"], ["completed", "Completed"]];
   const STATUS_PILL = { pending: "pending", submitted: "scheduled", overdue: "overdue", completed: "completed", graded: "completed", returned: "pending" };
+  // Grading mode lives in maxScore: > 0 graded out of it, 0 not graded,
+  // null = created before this option (score optional, no total).
+  const isUngraded = (maxScore) => maxScore != null && maxScore !== "" && Number(maxScore) === 0;
+  const stateLabel = (state, maxScore) => (state === "graded" && isUngraded(maxScore) ? "Reviewed" : STATUS_LABEL[state] || state);
+  const gradingText = (maxScore) => (isUngraded(maxScore) ? "Not graded" : maxScore != null && maxScore !== "" && Number(maxScore) > 0 ? `Out of ${Number(maxScore)}` : "");
+  function gradeCell(state, score, maxScore) {
+    if (state !== "graded") return "&mdash;";
+    if (isUngraded(maxScore)) return '<span class="av2-sub">Reviewed</span>';
+    return `${score != null ? esc(Number(score)) : "&mdash;"}${maxScore ? " / " + esc(Number(maxScore)) : ""}`;
+  }
 
   const esc = (s) => escapeHtml(s == null ? "" : String(s));
   const day = (d) => (d ? String(d).slice(0, 10) : "");
@@ -168,6 +178,16 @@
             <div><label for="av2Due">Deadline</label><input type="date" id="av2Due"></div>
             <div id="av2LinkWrap"><label for="av2Link">Video / resource link <span class="av2-hint">(optional)</span></label><input type="url" id="av2Link" placeholder="https://..."></div>
           </div>
+          <div class="av2-two">
+            <div>
+              <label>Grading</label>
+              <div class="av2-seg" role="group" aria-label="Grading" id="av2Grading">
+                <button type="button" data-g="points" aria-pressed="true">Graded</button>
+                <button type="button" data-g="none" aria-pressed="false">Not graded</button>
+              </div>
+            </div>
+            <div id="av2PointsWrap"><label for="av2Points">Total points</label><input type="number" id="av2Points" min="1" max="999" step="1" value="100" inputmode="numeric"></div>
+          </div>
           <label for="av2Files">Attachments <span class="av2-hint">(PDF, Word or images · up to ${MAX_FILES} files, 25 MB each)</span></label>
           <ul class="av2-files" id="av2Existing"></ul>
           <input type="file" id="av2Files" multiple accept=".pdf,.doc,.docx,image/*">
@@ -179,7 +199,20 @@
       </div>`;
     document.body.appendChild(m);
     document.getElementById("av2Form").addEventListener("submit", onSave);
+    document.querySelectorAll("#av2Grading button").forEach((b) =>
+      b.addEventListener("click", () => {
+        state.gradingTouched = true;
+        setGrading(b.dataset.g);
+      })
+    );
   }
+
+  function setGrading(mode, points) {
+    document.querySelectorAll("#av2Grading button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.g === mode)));
+    document.getElementById("av2PointsWrap").style.visibility = mode === "points" ? "" : "hidden";
+    if (points !== undefined) document.getElementById("av2Points").value = points;
+  }
+  const currentGrading = () => (document.querySelector('#av2Grading button[aria-pressed="true"]') || {}).dataset?.g || "points";
 
   let state = { mode: "create", kind: "trainees", editing: null, onDone: null, remove: new Set() };
 
@@ -258,6 +291,7 @@
     document.getElementById("av2RecipientsFixed").style.display = "none";
     document.getElementById("av2LinkWrap").style.display = "";
     document.getElementById("av2Existing").innerHTML = "";
+    setGrading("points", 100);
     // Same picker as Learning Materials: "Add files", add more in several
     // steps, remove one, thumbnails -- reset to empty on every open.
     if (window.MaterialFiles) MaterialFiles.enhanceInput(document.getElementById("av2Files"), { noun: "assignment" });
@@ -296,6 +330,9 @@
     document.getElementById("av2DescEn").value = a.description || "";
     document.getElementById("av2DescAr").value = a.descriptionAr || "";
     document.getElementById("av2Due").value = day(a.dueDate);
+    // Older assignments (maxScore null) keep their mode unless changed here.
+    if (isUngraded(a.maxScore)) setGrading("none", 100);
+    else setGrading("points", a.maxScore != null && Number(a.maxScore) > 0 ? Number(a.maxScore) : 100);
     // Same picker as Learning Materials: "Add files", add more in several
     // steps, remove one, thumbnails -- reset to empty on every open.
     if (window.MaterialFiles) MaterialFiles.enhanceInput(document.getElementById("av2Files"), { noun: "assignment" });
@@ -323,6 +360,20 @@
     form.append("description", document.getElementById("av2DescEn").value);
     form.append("descriptionAr", document.getElementById("av2DescAr").value);
     form.append("dueDate", document.getElementById("av2Due").value);
+    const legacyUntouched = state.mode === "edit" && state.editing.maxScore == null && !state.gradingTouched;
+    if (!legacyUntouched) {
+      const mode = currentGrading();
+      if (mode === "points") {
+        const pts = Number(document.getElementById("av2Points").value);
+        if (!Number.isFinite(pts) || pts < 1 || pts > 999) {
+          showToast("Total points must be from 1 to 999", "error");
+          document.getElementById("av2Points").focus();
+          return;
+        }
+        form.append("maxScore", String(pts));
+      }
+      form.append("grading", mode);
+    }
     files.forEach((f) => form.append("attachments", f));
 
     let url = `${API}/supervisor/assignments`;
@@ -437,7 +488,7 @@
         <td><strong dir="auto">${esc(a.title)}</strong>${a.titleAr ? `<div class="av2-sub" dir="rtl" lang="ar">${esc(a.titleAr)}</div>` : ""}<div class="av2-sub">Sent ${esc(day(a.createdAt))}${a.legacy ? " · earlier format" : ""}</div></td>
         <td data-label="Recipients">${recipientsLabel(a)}</td>
         <td data-label="Deadline">${esc(a.dueDate || "") || "&mdash;"}</td>
-        <td data-label="Progress">${progressHtml(a.counts)}</td>
+        <td data-label="Progress">${progressHtml(a.counts, a)}</td>
         <td><div class="av2-actions">
           ${toggleButtonHtml(a)}
           <button class="btn btn-secondary" type="button" data-av2-edit="${Number(a.sampleAssignmentId)}">Edit</button>
@@ -451,15 +502,16 @@
   function recipientsLabel(a) {
     const n = a.counts.assigned;
     const kind = a.recipientKind === "trainees" ? (n === 1 ? "trainee" : "trainees") : a.recipientKind === "supervisors" ? (n === 1 ? "trainer" : "trainers") : "people";
-    return `<strong>${n}</strong> ${kind}`;
+    const g = gradingText(a.maxScore);
+    return `<strong>${n}</strong> ${kind}${g ? `<div class="av2-sub">${esc(g)}</div>` : ""}`;
   }
 
   /** "8/12 submitted" + what still needs attention. */
-  function progressHtml(c) {
+  function progressHtml(c, a) {
     const parts = [];
     if (c.awaitingReview) parts.push(`${c.awaitingReview} to review`);
     if (c.returned) parts.push(`${c.returned} for editing`);
-    if (c.graded) parts.push(`${c.graded} graded`);
+    if (c.graded) parts.push(`${c.graded} ${a && isUngraded(a.maxScore) ? "reviewed" : "graded"}`);
     if (c.overdue) parts.push(`${c.overdue} overdue`);
     if (c.lateSubmissions) parts.push(`${c.lateSubmissions} late`);
     return `<strong>${c.submitted}/${c.assigned}</strong> submitted${parts.length ? `<div class="av2-sub">${esc(parts.join(" · "))}</div>` : ""}`;
@@ -575,10 +627,10 @@
           <tbody>${data.recipients
             .map((r) => `<tr>
               <td><span dir="auto">${esc(r.name)}</span><div class="av2-sub">${esc(RECIPIENT_LABEL[r.recipientKind] || "")}${r.group ? " · " + esc(r.group) : ""}</div></td>
-              <td data-label="Status"><span class="pill ${STATUS_PILL[r.state] || "pending"}">${esc(STATUS_LABEL[r.state] || r.state)}</span>${r.late ? '<span class="av2-late">Late</span>' : ""}</td>
+              <td data-label="Status"><span class="pill ${STATUS_PILL[r.state] || "pending"}">${esc(stateLabel(r.state, r.maxScore))}</span>${r.late ? '<span class="av2-late">Late</span>' : ""}</td>
               <td data-label="Submitted">${r.submittedAt ? esc(new Date(String(r.submittedAt).replace(" ", "T")).toLocaleString()) : "&mdash;"}</td>
               <td data-label="Versions">${r.versions || "&mdash;"}</td>
-              <td data-label="Grade">${r.state === "graded" ? `${r.score != null ? esc(r.score) : "&mdash;"}${r.maxScore ? " / " + esc(r.maxScore) : ""}` : "&mdash;"}${r.feedback ? `<div class="av2-sub" dir="auto" title="${esc(r.feedback)}">${esc(r.feedback.length > 60 ? r.feedback.slice(0, 60) + "…" : r.feedback)}</div>` : ""}</td>
+              <td data-label="Grade">${gradeCell(r.state, r.score, r.maxScore)}${r.feedback ? `<div class="av2-sub" dir="auto" title="${esc(r.feedback)}">${esc(r.feedback.length > 60 ? r.feedback.slice(0, 60) + "…" : r.feedback)}</div>` : ""}</td>
               <td data-label="Updated">${esc(day(r.gradedAt || r.submittedAt || r.updatedAt))}</td>
               <td><div class="av2-actions">${canManage && r.submissionId ? `<button class="btn" type="button" data-review-id="${Number(r.assignmentId)}">Review</button>` : ""}${canManage && !r.versions && r.recipientKind === "trainee" ? `<button class="btn btn-secondary" type="button" data-remove-id="${Number(r.assignmentId)}" data-name="${esc(r.name)}">Remove</button>` : ""}</div></td>
             </tr>`)
@@ -618,10 +670,10 @@
           <a href="${UPLOADS}/submissions/${encodeURIComponent(s.filename)}${TOKEN_Q}" target="_blank" rel="noopener"><i class="fa fa-file-arrow-down"></i> ${esc(s.originalName)}</a>
           <div class="av2-sub">Submitted ${esc(new Date(s.submittedAt).toLocaleString())}</div>
           ${s.notes ? `<div class="av2-body" dir="auto" style="margin-top:4px;">${esc(s.notes)}</div>` : ""}
-          ${s.status === "graded" ? `<div class="av2-sub">Grade: ${s.score != null ? esc(s.score) : "&mdash;"}${maxScore ? ` / ${esc(maxScore)}` : ""}${s.feedback ? ` · ${esc(s.feedback)}` : ""}</div>` : ""}
+          ${s.status === "graded" ? `<div class="av2-sub">${isUngraded(maxScore) ? "Reviewed" : `Grade: ${s.score != null ? esc(s.score) : "&mdash;"}${maxScore ? ` / ${esc(maxScore)}` : ""}`}${s.feedback ? ` · ${esc(s.feedback)}` : ""}</div>` : ""}
           ${s.status === "returned" && s.feedback ? `<div class="av2-sub">Changes requested: ${esc(s.feedback)}</div>` : ""}
         </div>
-        <span class="pill ${STATUS_PILL[s.status] || "scheduled"}">${esc(STATUS_LABEL[s.status] || s.status)}</span>
+        <span class="pill ${STATUS_PILL[s.status] || "scheduled"}">${esc(stateLabel(s.status, maxScore))}</span>
       </div>`;
   }
 
@@ -636,7 +688,7 @@
         <h3 id="av2ReviewTitle">Review submission</h3>
         <div id="av2ReviewInfo"></div>
         <div class="av2-two" style="margin-top:12px;">
-          <div><label for="av2Score">Score <span class="av2-hint">(optional)</span></label><input type="number" id="av2Score" step="0.5" min="0"></div>
+          <div id="av2ScoreWrap"><label for="av2Score" id="av2ScoreLabel">Score</label><input type="number" id="av2Score" step="0.5" min="0"></div>
           <div></div>
         </div>
         <label for="av2Feedback">Feedback</label>
@@ -658,6 +710,12 @@
       <div style="margin-top:10px;">${submissionHtml(a.submission, a.maxScore)}</div>
       ${prior.length ? `<div class="av2-sub" style="margin:8px 0 4px;font-weight:600;">Previous attempts (${prior.length})</div>${prior.map((s) => submissionHtml(s, a.maxScore)).join("")}` : ""}`;
     document.getElementById("av2Score").value = a.submission.score != null ? a.submission.score : "";
+    const ungraded = isUngraded(a.maxScore);
+    const total = a.maxScore != null && Number(a.maxScore) > 0 ? Number(a.maxScore) : null;
+    document.getElementById("av2ScoreWrap").style.display = ungraded ? "none" : "";
+    document.getElementById("av2ScoreLabel").innerHTML = total ? `Score <span class="av2-hint">(out of ${esc(total)})</span>` : 'Score <span class="av2-hint">(optional)</span>';
+    if (total) document.getElementById("av2Score").max = String(total); else document.getElementById("av2Score").removeAttribute("max");
+    document.getElementById("av2Grade").textContent = ungraded ? "Mark as reviewed" : "Save grade";
     document.getElementById("av2Feedback").value = a.submission.feedback || "";
     const buttons = [document.getElementById("av2Grade"), document.getElementById("av2Return")];
     buttons.forEach((b) => (b.disabled = false));
@@ -678,7 +736,12 @@
     };
     document.getElementById("av2Grade").onclick = () => {
       const v = document.getElementById("av2Score").value;
-      send("grade", { score: v === "" ? null : Number(v), feedback: document.getElementById("av2Feedback").value }, "Grade saved");
+      if (total && (v === "" || Number(v) < 0 || Number(v) > total)) {
+        showToast(`Enter a score from 0 to ${total}`, "error");
+        document.getElementById("av2Score").focus();
+        return;
+      }
+      send("grade", { score: ungraded || v === "" ? null : Number(v), feedback: document.getElementById("av2Feedback").value }, ungraded ? "Marked as reviewed" : "Grade saved");
     };
     document.getElementById("av2Return").onclick = () => {
       const fb = document.getElementById("av2Feedback").value.trim();
@@ -722,7 +785,7 @@
               <td><strong dir="auto">${esc(a.title)}</strong>${a.titleAr ? `<div class="av2-sub" dir="rtl" lang="ar">${esc(a.titleAr)}</div>` : ""}</td>
               <td><span dir="auto">${esc(a.trainerName)}</span></td>
               <td data-label="Deadline">${esc(day(a.dueDate)) || "&mdash;"}</td>
-              <td><span class="pill ${STATUS_PILL[s] || "pending"}">${esc(STATUS_LABEL[s] || s)}</span>${a.late ? '<span class="av2-late">Late</span>' : ""}</td>
+              <td><span class="pill ${STATUS_PILL[s] || "pending"}">${esc(stateLabel(s, a.maxScore))}</span>${a.late ? '<span class="av2-late">Late</span>' : ""}</td>
               <td><div class="av2-actions"><button class="btn" type="button" data-open="${Number(a.id)}">Open</button></div></td>
             </tr>`;
           })
@@ -752,7 +815,7 @@
     const history = (a.submissions || []).slice().reverse();
     document.getElementById("av2RecTitle").textContent = a.title;
     document.getElementById("av2RecInfo").innerHTML = `
-      <div class="av2-sub" style="margin-bottom:10px;">From ${esc(a.trainerName)} · due ${esc(day(a.dueDate)) || "no deadline"} · <span class="pill ${STATUS_PILL[s] || "pending"}">${esc(STATUS_LABEL[s] || s)}</span></div>
+      <div class="av2-sub" style="margin-bottom:10px;">From ${esc(a.trainerName)} · due ${esc(day(a.dueDate)) || "no deadline"} · <span class="pill ${STATUS_PILL[s] || "pending"}">${esc(stateLabel(s, a.maxScore))}</span></div>
       ${textHtml(a)}
       ${safeUrl(a.contentUrl) ? `<p style="margin:10px 0 0;"><a href="${esc(safeUrl(a.contentUrl))}" target="_blank" rel="noopener noreferrer"><i class="fa fa-play-circle"></i> Open resource link</a></p>` : ""}
       ${(a.attachments || []).length ? `<h5 style="margin:14px 0 4px;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;">Attachments</h5>${attachmentsHtml(a)}` : ""}
@@ -788,5 +851,5 @@
     openModal("av2Rec");
   }
 
-  window.AssignmentsV2 = { openCreate, openEdit, mountSent, mountReceived, attachmentsHtml, textHtml, safeUrl, loadOverviewTable, progressHtml, totalsHtml, toggleButtonHtml, recipientsLabel, STATE_FILTERS, STATUS_LABEL, STATUS_PILL, openReceivedById: (id) => { const a = receivedItems.find((x) => x.id === Number(id)); if (a) openReceived(a); }, reloadReceived: loadReceived };
+  window.AssignmentsV2 = { openCreate, openEdit, mountSent, mountReceived, attachmentsHtml, textHtml, safeUrl, loadOverviewTable, progressHtml, totalsHtml, toggleButtonHtml, recipientsLabel, STATE_FILTERS, STATUS_LABEL, STATUS_PILL, isUngraded, stateLabel, gradingText, openReceivedById: (id) => { const a = receivedItems.find((x) => x.id === Number(id)); if (a) openReceived(a); }, reloadReceived: loadReceived };
 })();

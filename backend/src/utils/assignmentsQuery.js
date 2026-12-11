@@ -10,7 +10,7 @@ const ASSIGNMENT_WITH_SUBMISSION_SELECT = `
          rsup.full_name AS recipient_supervisor_name, rsup.supervisor_type AS recipient_supervisor_type,
          sup.supervisor_type AS creator_supervisor_type,
          sub.id AS submission_id, sub.filename AS submission_filename, sub.original_name AS submission_original_name,
-         sub.notes AS submission_notes, sub.submitted_at, sub.score, sub.feedback, sub.status AS submission_status
+         sub.notes AS submission_notes, sub.submitted_at, sub.score, sub.feedback, sub.status AS submission_status, sub.graded_at AS submission_graded_at
   FROM assignments a
   -- LEFT: since migration 042 a row is addressed to a trainee (student_id)
   -- OR to a supervisor (recipient_supervisor_id); every caller filters on
@@ -73,6 +73,7 @@ function assignmentRowToApi(r, todayStr) {
           score: r.score,
           feedback: r.feedback,
           status: r.submission_status,
+          gradedAt: r.submission_graded_at || null,
         }
       : null,
   };

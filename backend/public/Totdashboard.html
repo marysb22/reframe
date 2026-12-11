@@ -5623,7 +5623,7 @@
 
     <script src="scripts/api-config.js?v=20261104"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
-    <script src="scripts/assignments-v2.js?v=20261211"></script>
+    <script src="scripts/assignments-v2.js?v=20261212"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
     <script src="scripts/guest-providers.js?v=20261208"></script>
@@ -8073,7 +8073,7 @@ async function renderAssignments() {
         <td>${a.createdAt ? escapeHtml(String(a.createdAt).slice(0, 10)) : "&mdash;"}</td>
         <td>${a.dueDate ? escapeHtml(String(a.dueDate).slice(0, 10)) : "&mdash;"}</td>
         <td>${contentBits.join(" ") || "&mdash;"}</td>
-        <td>${AssignmentsV2.progressHtml(a.counts)}</td>
+        <td>${AssignmentsV2.progressHtml(a.counts, a)}</td>
         <td>
           <div class="row-actions">
             ${AssignmentsV2.toggleButtonHtml(a)}

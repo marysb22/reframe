@@ -127,16 +127,18 @@ const TEMPLATES = {
     return { subject: "Assignment Submitted", text, html };
   },
 
-  assignmentGraded({ recipientName, assignmentTitle, score, feedback }) {
+  assignmentGraded({ recipientName, assignmentTitle, score, maxScore, feedback }) {
+    // maxScore 0 = an assignment without a grade: it is "reviewed", not scored.
+    const ungraded = maxScore != null && Number(maxScore) === 0;
     const lines = [
-      "Your assignment has been graded.",
+      ungraded ? "Your assignment has been reviewed." : "Your assignment has been graded.",
       "",
       field("Assignment", assignmentTitle),
-      field("Score", score != null ? score : "Not scored"),
     ];
+    if (!ungraded) lines.push(field("Score", score != null ? (maxScore ? `${score} / ${maxScore}` : score) : "Not scored"));
     if (feedback) lines.push(field("Feedback", feedback));
     const { text, html } = wrap(recipientName, lines);
-    return { subject: "Assignment Graded", text, html };
+    return { subject: ungraded ? "Assignment Reviewed" : "Assignment Graded", text, html };
   },
 
   assignmentReturned({ recipientName, assignmentTitle, feedback }) {

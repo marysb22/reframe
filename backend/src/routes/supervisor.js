@@ -36,7 +36,7 @@ const { broadcastDirectMessage, broadcastMessage } = require("../realtime/chatSo
 const { ASSIGNMENT_WITH_SUBMISSION_SELECT, assignmentRowToApi, attachSubmissionHistories } = require("../utils/assignmentsQuery");
 const { MAX_MATERIAL_FILES, attachMaterialFiles, materialFilenames } = require("../utils/materialFiles");
 const { MAX_ATTACHMENTS, whoAmI, allowedRecipients, resolveRecipients, readText, attachBatchInfo } = require("../utils/assignmentBatches");
-const { schemaFeatures, readRequestKey, readContentUrl, readScore, submissionRateLimited, STATUSES } = require("../utils/assignmentLifecycle");
+const { schemaFeatures, readRequestKey, readContentUrl, readScore, readGrading, isUngraded, submissionRateLimited, STATUSES } = require("../utils/assignmentLifecycle");
 const { recordSubmission, discard: discardUpload } = require("../utils/assignmentSubmit");
 const { buildOverview, loadRecipients, parseOverviewQuery } = require("../utils/assignmentOverview");
 const { kickOutbox, kickOutboxAfter } = require("../utils/emailOutbox");
@@ -2253,6 +2253,13 @@ router.post("/assignments", async (req, res) => {
       return res.status(400).json({ error: link.error });
     }
     const contentUrl = link.value;
+    const grading = readGrading(req.body);
+    if (grading.error) {
+      upload.cleanup && upload.cleanup();
+      return res.status(400).json({ error: grading.error });
+    }
+    // New assignments always have a grading mode; default "out of 100".
+    const maxScore = grading.value === undefined ? 100 : grading.value;
     // Client idempotency key (one per opened "create" form): a double
     // click, a retry after a slow response, or a resent request returns
     // the assignment that already exists instead of creating it again.
@@ -2303,9 +2310,9 @@ router.post("/assignments", async (req, res) => {
       ];
       for (const r of rows) {
         const ins = await db.query(
-          `INSERT INTO assignments (student_id, recipient_supervisor_id, supervisor_id, batch_id, title, title_ar, description, description_ar, content_url, due_date, status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
-          [r.studentId, r.supervisorId, me.id, batchId, text.title, text.titleAr, text.description, text.descriptionAr, contentUrl, text.dueDate]
+          `INSERT INTO assignments (student_id, recipient_supervisor_id, supervisor_id, batch_id, title, title_ar, description, description_ar, content_url, due_date, status, max_score)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+          [r.studentId, r.supervisorId, me.id, batchId, text.title, text.titleAr, text.description, text.descriptionAr, contentUrl, text.dueDate, maxScore]
         );
         created.push(ins.insertId);
         // In-app row inside the transaction; the email only after commit
@@ -2327,7 +2334,7 @@ router.post("/assignments", async (req, res) => {
       }
       await db.query(
         "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, new_values) VALUES (?, 'assignment created', 'assignment_batches', ?, ?)",
-        [me.id, batchId, JSON.stringify({ ...text, recipientKind: target.kind, studentIds: target.studentIds, supervisorIds: target.supervisorIds, attachments: files.map((f) => f.originalname) })]
+        [me.id, batchId, JSON.stringify({ ...text, maxScore, recipientKind: target.kind, studentIds: target.studentIds, supervisorIds: target.supervisorIds, attachments: files.map((f) => f.originalname) })]
       );
       return { status: 201, body: { batchId, createdIds: created, recipientKind: target.kind } };
     });
@@ -2370,6 +2377,11 @@ router.put("/assignments/:id", async (req, res) => {
       try { removeIds = JSON.parse(removeIds); } catch { removeIds = null; }
     }
     removeIds = Array.isArray(removeIds) ? removeIds.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+    const grading = readGrading(req.body);
+    if (grading.error) {
+      upload.cleanup && upload.cleanup();
+      return res.status(400).json({ error: grading.error });
+    }
 
     const result = await inAssignmentTransaction(files, async (db) => {
       const { rows } = await db.query("SELECT * FROM assignments WHERE id = ? AND supervisor_id IN (?) FOR UPDATE", [id, await teamIds(db, req.user.id)]);
@@ -2402,23 +2414,35 @@ router.put("/assignments/:id", async (req, res) => {
         description: text.description !== undefined ? text.description : before.description,
         descriptionAr: text.descriptionAr !== undefined ? text.descriptionAr : before.description_ar,
         dueDate: text.dueDate !== undefined ? text.dueDate : before.due_date ? String(before.due_date).slice(0, 10) : null,
+        maxScore: grading.value !== undefined ? grading.value : row.max_score == null ? null : Number(row.max_score),
       };
       const prev = {
+        maxScore: row.max_score == null ? null : Number(row.max_score),
         title: before.title,
         titleAr: before.title_ar,
         description: before.description,
         descriptionAr: before.description_ar,
         dueDate: before.due_date ? String(before.due_date).slice(0, 10) : null,
       };
-      const changed = Object.keys(next).filter((k) => (next[k] || null) !== (prev[k] || null));
+      const changed = Object.keys(next).filter((k) => (k === "maxScore" ? next[k] !== prev[k] : (next[k] || null) !== (prev[k] || null)));
+      if (changed.includes("maxScore") && next.maxScore > 0) {
+        const { rows: [top] } = await db.query(
+          `SELECT MAX(s.score) AS top FROM assignment_submissions s JOIN assignments a ON a.id = s.assignment_id
+            WHERE a.batch_id = ? AND a.supervisor_id = ?`,
+          [batchId, row.supervisor_id]
+        );
+        if (top && top.top != null && Number(top.top) > next.maxScore) {
+          return { status: 400, body: { error: `A score of ${Number(top.top)} was already given -- total points can't be lower than that` } };
+        }
+      }
 
       await db.query(
         "UPDATE assignment_batches SET title = ?, title_ar = ?, description = ?, description_ar = ?, due_date = ? WHERE id = ?",
         [next.title, next.titleAr, next.description, next.descriptionAr, next.dueDate, batchId]
       );
       await db.query(
-        "UPDATE assignments SET title = ?, title_ar = ?, description = ?, description_ar = ?, due_date = ?, updated_at = NOW() WHERE batch_id = ? AND supervisor_id = ?",
-        [next.title, next.titleAr, next.description, next.descriptionAr, next.dueDate, batchId, row.supervisor_id]
+        "UPDATE assignments SET title = ?, title_ar = ?, description = ?, description_ar = ?, due_date = ?, max_score = ?, updated_at = NOW() WHERE batch_id = ? AND supervisor_id = ?",
+        [next.title, next.titleAr, next.description, next.descriptionAr, next.dueDate, next.maxScore, batchId, row.supervisor_id]
       );
       for (const rid of removeIds) {
         const { rows: f } = await db.query("SELECT filename FROM assignment_attachments WHERE id = ? AND batch_id = ?", [rid, batchId]);
@@ -2684,6 +2708,7 @@ router.put(
 
     // The same grade sent twice (double click / retry): nothing changes and
     // nobody is notified twice.
+    const ungraded = isUngraded(assignment.max_score);
     const sameScore = (latest.score == null ? null : Number(latest.score)) === score.value;
     if (latest.status === "graded" && sameScore && (latest.feedback || null) === feedback.value) {
       return res.json({ success: true, unchanged: true });
@@ -2701,13 +2726,15 @@ router.put(
     await createNotification(db, {
       recipientId: assignment.student_id || assignment.recipient_supervisor_id,
       type: "assignment",
-      title: `${latest.status === "graded" ? "Your grade was updated" : "Your assignment was graded"}: ${assignment.title}`,
+      title: ungraded
+        ? `${latest.status === "graded" ? "Feedback updated" : "Your assignment was reviewed"}: ${assignment.title}`
+        : `${latest.status === "graded" ? "Your grade was updated" : "Your assignment was graded"}: ${assignment.title}`,
       body: feedback.value,
       relatedEntityType: assignment.student_id ? "assignment" : "received_assignment",
       relatedEntityId: assignment.id,
       email: {
         template: "assignmentGraded",
-        data: { assignmentTitle: assignment.title, score: score.value, feedback: feedback.value },
+        data: { assignmentTitle: assignment.title, score: score.value, maxScore: assignment.max_score == null ? null : Number(assignment.max_score), feedback: feedback.value },
         // One email per real change: keyed by the audit row of THIS change,
         // so 15 -> 16 -> 15 emails three times, while a retried identical
         // request never gets here (returns "unchanged" above).
