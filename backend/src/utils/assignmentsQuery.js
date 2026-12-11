@@ -3,6 +3,8 @@
 // mapping function, so the two "assignment + its latest submission" views
 // can never drift out of sync with each other.
 
+const { recipientState } = require("./assignmentLifecycle");
+
 const ASSIGNMENT_WITH_SUBMISSION_SELECT = `
   SELECT a.*, COALESCE(st.full_name, rsup.full_name) AS student_name, sup.full_name AS trainer_name,
          rsup.full_name AS recipient_supervisor_name, rsup.supervisor_type AS recipient_supervisor_type,
@@ -80,6 +82,16 @@ function assignmentRowToApi(r, todayStr) {
   } else if (item.submission && item.status === "pending") {
     item.status = "submitted";
   }
+  // The authoritative lifecycle state (utils/assignmentLifecycle.js):
+  // pending | overdue | submitted | returned | graded | completed, plus a
+  // separate permanent `late` flag. `status` above is kept unchanged for
+  // existing screens; counts and filters use `state`.
+  const st = recipientState(
+    { dueDate: r.due_date, assignmentStatus: r.status, latestStatus: r.submission_status, latestSubmittedAt: r.submitted_at },
+    todayStr
+  );
+  item.state = st.status;
+  item.late = st.late;
   return item;
 }
 

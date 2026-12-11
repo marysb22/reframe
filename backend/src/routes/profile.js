@@ -30,6 +30,9 @@ const { attachBatchInfo } = require("../utils/assignmentBatches");
 const { attachMaterialFiles } = require("../utils/materialFiles");
 const { DOCUMENT_SELECT } = require("../utils/documentsQuery");
 const { teamIds } = require("../utils/groupTeam");
+const { recordSubmission, discard: discardUpload } = require("../utils/assignmentSubmit");
+const { submissionRateLimited } = require("../utils/assignmentLifecycle");
+const { kickOutbox } = require("../utils/emailOutbox");
 const { ownerOf, syncLinkedProfiles, supervisorEmailSql, memberCodeSql } = require("../utils/masterAccounts");
 const {
   NOTICE,
@@ -546,72 +549,58 @@ router.post("/records/:id/submission", requireStudent, (req, res) => {
   submissionUpload.single("submission")(req, res, async (err) => {
     if (err) return res.status(400).json({ error: err.message });
     if (!req.file) return res.status(400).json({ error: "No file uploaded" });
+    if (submissionRateLimited(req.user.id)) {
+      discardUpload(req.file);
+      return res.status(429).json({ error: "Too many submissions -- please wait a minute and try again" });
+    }
     const check = checkFileContent(req.file.path, ["pdf", "office", "image"]);
     if (!check.safe) {
-      fs.unlink(req.file.path, () => {});
+      discardUpload(req.file);
       return res.status(400).json({ error: check.reason });
     }
     await optimizeImageIfPossible(req.file.path, { maxDimension: 1920 });
 
-    const { pool } = require("../db");
-    const assignmentId = req.params.id;
-
+    const assignmentId = Number(req.params.id);
+    if (!Number.isInteger(assignmentId) || assignmentId <= 0) {
+      discardUpload(req.file);
+      return res.status(404).json({ error: "Assignment not found" });
+    }
+    const { getRequestClient, commitAndRelease, rollbackAndRelease } = require("../db");
+    let db;
     try {
-      const { rows: assignmentRows } = await pool.query(
-        "SELECT id, student_id, supervisor_id, title FROM assignments WHERE id = ?",
+      // One transaction with the assignment row locked: parallel requests
+      // for the same assignment (double-click, retry, two tabs) run one
+      // after another, and the second sees the first one's attempt
+      // (utils/assignmentSubmit.js decides what happens then).
+      db = await getRequestClient();
+      const { rows: assignmentRows } = await db.query(
+        "SELECT id, student_id, supervisor_id, title, due_date FROM assignments WHERE id = ? FOR UPDATE",
         [assignmentId]
       );
+      let result;
       if (!assignmentRows.length) {
-        return res.status(404).json({ error: "Assignment not found" });
+        result = { status: 404, keepFile: false, body: { error: "Assignment not found" } };
+      } else if (String(assignmentRows[0].student_id) !== String(req.user.id)) {
+        result = { status: 403, keepFile: false, body: { error: "This assignment doesn't belong to you" } };
+      } else {
+        const { rows: studentRows } = await db.query("SELECT full_name FROM students WHERE id = ?", [req.user.id]);
+        result = await recordSubmission(db, {
+          assignment: assignmentRows[0],
+          file: req.file,
+          notes: req.body && req.body.notes ? String(req.body.notes).slice(0, 5000) : null,
+          studentId: req.user.id,
+          submitterName: (studentRows[0] && studentRows[0].full_name) || "A trainee",
+        });
       }
-      if (String(assignmentRows[0].student_id) !== String(req.user.id)) {
-        return res.status(403).json({ error: "This assignment doesn't belong to you" });
-      }
-
-      const insert = await pool.query(
-        `INSERT INTO assignment_submissions (assignment_id, student_id, filename, original_name, notes)
-         VALUES (?, ?, ?, ?, ?)`,
-        [assignmentId, req.user.id, req.file.filename, req.file.originalname, req.body?.notes || null]
-      );
-
-      await pool.query("UPDATE assignments SET status = 'submitted', updated_at = NOW() WHERE id = ?", [
-        assignmentId,
-      ]);
-
-      await pool.query(
-        "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id) VALUES (?, 'assignment_submitted', 'assignment_submissions', ?)",
-        [req.user.id, insert.insertId]
-      );
-
-      const { rows: studentRows } = await pool.query("SELECT full_name FROM students WHERE id = ?", [req.user.id]);
-      const traineeName = (studentRows[0] && studentRows[0].full_name) || "A trainee";
-      // The creator, and any co-Master Trainer of theirs who reviews it with
-      // them (utils/groupTeam.js); for a ToT's assignment, just the ToT.
-      for (const reviewerId of await teamIds(pool, assignmentRows[0].supervisor_id)) await createNotification(pool, {
-        recipientId: reviewerId,
-        type: "assignment",
-        title: `${traineeName} submitted: ${assignmentRows[0].title}`,
-        relatedEntityType: "assignment",
-        relatedEntityId: assignmentRows[0].id,
-        email: {
-          template: "assignmentSubmitted",
-          data: { assignmentTitle: assignmentRows[0].title, traineeName },
-        },
-      });
-
-      const { rows } = await pool.query("SELECT * FROM assignment_submissions WHERE id = ?", [insert.insertId]);
-
-      res.status(201).json({
-        success: true,
-        submission: {
-          id: rows[0].id,
-          filename: rows[0].filename,
-          originalName: rows[0].original_name,
-          submittedAt: rows[0].submitted_at,
-          status: rows[0].status,
-        },
-      });
+      await commitAndRelease(db);
+      db = null;
+      if (!result.keepFile) discardUpload(req.file);
+      if (result.status === 201) kickOutbox();
+      res.status(result.status).json(result.body);
     } catch (e) {
+      if (db) await rollbackAndRelease(db);
+      discardUpload(req.file);
+      console.error("[assignments] trainee submission failed:", e);
       res.status(500).json({ error: "Internal server error" });
     }
   });

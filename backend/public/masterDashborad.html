@@ -4743,29 +4743,33 @@
                         <div class="kpi-top">
                             <div class="kpi-icon"><i class="fa fa-list-check"></i></div>
                         </div>
-                        <label>Total assignments</label>
+                        <label>Assignments</label>
                         <h2 id="asgKpiTotal">&mdash;</h2>
+                        <div class="av2-kpi-note" id="asgKpiTotalNote"></div>
                     </div>
                     <div class="kpi-card">
                         <div class="kpi-top">
                             <div class="kpi-icon"><i class="fa fa-circle-check"></i></div>
                         </div>
-                        <label>Completed</label>
+                        <label>Assigned trainees</label>
                         <h2 id="asgKpiCompleted">&mdash;</h2>
+                        <div class="av2-kpi-note">across all assignments</div>
                     </div>
                     <div class="kpi-card">
                         <div class="kpi-top">
                             <div class="kpi-icon"><i class="fa fa-hourglass-half"></i></div>
                         </div>
-                        <label>Pending</label>
+                        <label>Submitted</label>
                         <h2 id="asgKpiPending">&mdash;</h2>
+                        <div class="av2-kpi-note" id="asgKpiPendingNote"></div>
                     </div>
                     <div class="kpi-card">
                         <div class="kpi-top">
                             <div class="kpi-icon"><i class="fa fa-triangle-exclamation"></i></div>
                         </div>
-                        <label>Overdue</label>
+                        <label>Not submitted</label>
                         <h2 id="asgKpiOverdue">&mdash;</h2>
+                        <div class="av2-kpi-note" id="asgKpiOverdueNote"></div>
                     </div>
                 </section>
                 <section class="system-card">
@@ -4776,23 +4780,26 @@
                     </div>
                     <div class="mt-readonly-note"><i class="fa fa-eye"></i> Overview of every trainee assignment in your Group, from every trainer. Assignments you send yourself are managed in "Assignments I sent" above.</div>
                     <div class="toolbar">
-                        <input type="text" id="assignmentSearch" placeholder="Search by title or trainee...">
+                        <input type="text" id="assignmentSearch" placeholder="Search by title...">
                         <select id="assignmentTotFilter"><option value="">All ToTs</option></select>
                         <select id="assignmentStatusFilter">
                             <option value="">All statuses</option>
-                            <option value="completed">Completed</option>
                             <option value="pending">Pending</option>
                             <option value="overdue">Overdue</option>
+                            <option value="submitted">Submitted (to review)</option>
+                            <option value="returned">For editing</option>
+                            <option value="graded">Graded</option>
+                            <option value="completed">Completed</option>
                         </select>
                     </div>
                     <table>
                         <thead>
                             <tr>
                                 <th>Title</th>
-                                <th>Trainee</th>
+                                <th>Trainees</th>
                                 <th>Trainer</th>
                                 <th>Due date</th>
-                                <th>Status</th>
+                                <th>Progress</th>
                             </tr>
                         </thead>
                         <tbody id="assignmentsBody">
@@ -4801,6 +4808,7 @@
                             </tr>
                         </tbody>
                     </table>
+                    <div class="av2-pager" id="assignmentsPager"></div>
                 </section>
             </section>
 
@@ -5171,7 +5179,7 @@
     <script src="scripts/mt-milestones.js?v=20261211"></script>
     <script src="scripts/mt-needs-attention.js?v=20261213"></script>
     <script src="scripts/weekly-reports.js?v=20261210"></script>
-    <script src="scripts/assignments-v2.js?v=20261209"></script>
+    <script src="scripts/assignments-v2.js?v=20261211"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
     <script src="scripts/guest-providers.js?v=20261208"></script>
@@ -9551,60 +9559,60 @@
             sel.value = current;
         }
 
+        // One row per ASSIGNMENT across the Group (GET
+        // /master-trainer/assignment-overview, read-only); "Recipients" lists
+        // every trainee's status. Search, filters and paging run on the server.
+        let assignmentsPage = 1;
         async function loadAssignments() {
             const sentRoot = document.getElementById("av2SentRoot");
             if (sentRoot) AssignmentsV2.mountSent(sentRoot, { subtitle: "Send to chosen trainees of your Group or to your ToTs; review and grade what they submit." });
             const recRoot = document.getElementById("av2ReceivedRoot");
             if (recRoot) AssignmentsV2.mountReceived(recRoot);
-            const body = document.getElementById("assignmentsBody");
-            body.innerHTML = '<tr class="loading-row"><td colspan="5">Loading assignments...</td></tr>';
             populateAssignmentTotFilter();
-            const data = await apiRequest("/master-trainer/assignments");
-            if (!data) return;
-            allAssignments = data.assignments;
-            document.getElementById("asgKpiTotal").textContent = data.summary.total;
-            document.getElementById("asgKpiCompleted").textContent = data.summary.completed;
-            document.getElementById("asgKpiPending").textContent = data.summary.pending;
-            document.getElementById("asgKpiOverdue").textContent = data.summary.overdue;
-            renderAssignments();
+            await renderAssignments();
         }
 
-        function renderAssignments() {
-            const search = (document.getElementById("assignmentSearch").value || "").toLowerCase();
-            const totFilter = document.getElementById("assignmentTotFilter").value;
-            const statusFilter = document.getElementById("assignmentStatusFilter").value;
-
-            const filtered = allAssignments.filter((a) => {
-                if (statusFilter && a.status !== statusFilter) return false;
-                if (totFilter && String(a.totId) !== totFilter) return false;
-                if (search) {
-                    const hay = `${a.title || ""} ${a.studentName || ""}`.toLowerCase();
-                    if (!hay.includes(search)) return false;
-                }
-                return true;
-            });
-
+        async function renderAssignments() {
             const body = document.getElementById("assignmentsBody");
-            if (!allAssignments.length) {
-                body.innerHTML = '<tr><td colspan="5" class="empty-state">No assignments in your Group yet.</td></tr>';
-                return;
-            }
-            if (!filtered.length) {
-                body.innerHTML = '<tr><td colspan="5" class="empty-state">No assignments match your filters.</td></tr>';
-                return;
-            }
-            body.innerHTML = filtered.map((a) => `
-        <tr>
-          <td><strong dir="auto">${escapeHtml(a.title)}</strong></td>
-          <td>${escapeHtml(a.studentName)}</td>
-          <td>${escapeHtml(a.trainerName)}</td>
-          <td>${a.dueDate ? String(a.dueDate).slice(0, 10) : "&mdash;"}</td>
-          <td><span class="pill ${a.status}">${escapeHtml(a.status)}</span></td>
-        </tr>`).join("");
+            await AssignmentsV2.loadOverviewTable({
+                base: "/master-trainer/assignment-overview",
+                tbody: body,
+                pager: document.getElementById("assignmentsPager"),
+                colspan: 5,
+                page: assignmentsPage,
+                onPage: (p) => { assignmentsPage = p; renderAssignments(); },
+                q: document.getElementById("assignmentSearch").value.trim(),
+                state: document.getElementById("assignmentStatusFilter").value,
+                creatorId: document.getElementById("assignmentTotFilter").value,
+                canManage: false,
+                emptyText: "No assignments in your Group yet.",
+                onChanged: () => renderAssignments(),
+                onTotals: (t) => {
+                    if (!t) return;
+                    const note = (parts) => parts.filter(([n]) => n).map(([n, l]) => `${n} ${l}`).join(" · ");
+                    document.getElementById("asgKpiTotal").textContent = t.assignments;
+                    document.getElementById("asgKpiTotalNote").textContent = `${t.submissionVersions} file${t.submissionVersions === 1 ? "" : "s"} submitted in total`;
+                    document.getElementById("asgKpiCompleted").textContent = t.assignedRecipients;
+                    document.getElementById("asgKpiPending").textContent = t.submittedRecipients;
+                    document.getElementById("asgKpiPendingNote").textContent = note([[t.awaitingReview, "to review"], [t.graded, "graded"], [t.lateSubmissions, "late"]]);
+                    document.getElementById("asgKpiOverdue").textContent = t.notSubmitted;
+                    document.getElementById("asgKpiOverdueNote").textContent = note([[t.overdue, "overdue"], [t.pending, "not due yet"], [t.completed, "marked complete"]]);
+                },
+                rowHtml: (a) => `
+          <td><strong dir="auto">${escapeHtml(a.title)}</strong><div style="margin-top:6px;">${AssignmentsV2.toggleButtonHtml(a)}</div></td>
+          <td>${AssignmentsV2.recipientsLabel(a)}</td>
+          <td>${escapeHtml(a.creatorName || "")}</td>
+          <td>${a.dueDate ? escapeHtml(String(a.dueDate).slice(0, 10)) : "&mdash;"}</td>
+          <td>${AssignmentsV2.progressHtml(a.counts)}</td>`,
+            });
         }
-        document.getElementById("assignmentSearch").addEventListener("input", renderAssignments);
-        document.getElementById("assignmentTotFilter").addEventListener("change", renderAssignments);
-        document.getElementById("assignmentStatusFilter").addEventListener("change", renderAssignments);
+        let assignmentSearchTimer = null;
+        document.getElementById("assignmentSearch").addEventListener("input", () => {
+            clearTimeout(assignmentSearchTimer);
+            assignmentSearchTimer = setTimeout(() => { assignmentsPage = 1; renderAssignments(); }, 250);
+        });
+        document.getElementById("assignmentTotFilter").addEventListener("change", () => { assignmentsPage = 1; renderAssignments(); });
+        document.getElementById("assignmentStatusFilter").addEventListener("change", () => { assignmentsPage = 1; renderAssignments(); });
 
         // ---- Needs Attention --------------------------------------------------
         // scripts/mt-needs-attention.js renders the whole section; every rule

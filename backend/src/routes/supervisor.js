@@ -36,6 +36,14 @@ const { broadcastDirectMessage, broadcastMessage } = require("../realtime/chatSo
 const { ASSIGNMENT_WITH_SUBMISSION_SELECT, assignmentRowToApi, attachSubmissionHistories } = require("../utils/assignmentsQuery");
 const { MAX_MATERIAL_FILES, attachMaterialFiles, materialFilenames } = require("../utils/materialFiles");
 const { MAX_ATTACHMENTS, whoAmI, allowedRecipients, resolveRecipients, readText, attachBatchInfo } = require("../utils/assignmentBatches");
+const { schemaFeatures, readRequestKey, readContentUrl, readScore, submissionRateLimited, STATUSES } = require("../utils/assignmentLifecycle");
+const { recordSubmission, discard: discardUpload } = require("../utils/assignmentSubmit");
+const { buildOverview, loadRecipients, parseOverviewQuery } = require("../utils/assignmentOverview");
+const { kickOutbox, kickOutboxAfter } = require("../utils/emailOutbox");
+// The only values a Trainer may write to assignments.status directly (the
+// legacy record form). "overdue" is always derived from the due date, and
+// anything else used to reach the CHECK constraint as a 500.
+const LEGACY_ASSIGNMENT_STATUSES = ["pending", "submitted", "completed"];
 const { resolveWeekRange } = require("../utils/weekPeriod");
 const { teamIds } = require("../utils/groupTeam");
 const {
@@ -371,6 +379,9 @@ router.post(
         });
       }
       case "assignment": {
+        if (status != null && status !== "" && !LEGACY_ASSIGNMENT_STATUSES.includes(status)) {
+          return res.status(400).json({ error: "Status must be 'pending', 'submitted' or 'completed'" });
+        }
         const insert = await db.query(
           `INSERT INTO assignments (student_id, supervisor_id, title, description, due_date, status)
            VALUES (?,?,?,?,?,?)`,
@@ -1262,6 +1273,9 @@ router.put(
         [date ?? null, hours, content ?? null, recordId]
       );
     } else if (recordType === "assignment") {
+      if (status != null && status !== "" && !LEGACY_ASSIGNMENT_STATUSES.includes(status)) {
+        return res.status(400).json({ error: "Status must be 'pending', 'submitted' or 'completed'" });
+      }
       await db.query(
         `UPDATE assignments SET due_date = COALESCE(?, due_date), status = COALESCE(?, status), title = COALESCE(?, title), description = COALESCE(?, description), updated_at = NOW() WHERE id = ?`,
         [date ?? null, status ?? null, title ?? null, content ?? null, recordId]
@@ -1328,6 +1342,15 @@ router.delete(
       return res.status(403).json({ error: "You can only delete records you created" });
     }
 
+    if (recordType === "assignment") {
+      // assignment_submissions has ON DELETE CASCADE: deleting a recipient
+      // row that already has work on it would silently destroy the
+      // trainee's submitted files' records, grades and feedback.
+      const { rows: subRows } = await db.query("SELECT COUNT(*) AS n FROM assignment_submissions WHERE assignment_id = ?", [recordId]);
+      if (Number(subRows[0].n) > 0) {
+        return res.status(409).json({ error: "This assignment already has submissions, so it can't be deleted. Its history is kept.", code: "has_submissions" });
+      }
+    }
     if (recordType === "training_session" || recordType === "supervision_session" || recordType === "hour_session") {
       // Attendance is 1:1 with its session going forward (created together
       // by POST /records) -- deleting the session without its attendance
@@ -2205,7 +2228,16 @@ router.post("/assignments", async (req, res) => {
       upload.cleanup && upload.cleanup();
       return res.status(400).json({ error: text.error });
     }
-    const contentUrl = req.body && req.body.contentUrl ? String(req.body.contentUrl).trim().slice(0, 2048) : null;
+    const link = readContentUrl(req.body && req.body.contentUrl);
+    if (link.error) {
+      upload.cleanup && upload.cleanup();
+      return res.status(400).json({ error: link.error });
+    }
+    const contentUrl = link.value;
+    // Client idempotency key (one per opened "create" form): a double
+    // click, a retry after a slow response, or a resent request returns
+    // the assignment that already exists instead of creating it again.
+    const requestKey = readRequestKey((req.body && req.body.requestKey) || req.headers["idempotency-key"]);
 
     const emailJobs = [];
     const result = await inAssignmentTransaction(files, async (db) => {
@@ -2214,11 +2246,29 @@ router.post("/assignments", async (req, res) => {
       const target = await resolveRecipients(db, me, req.body && req.body.recipients);
       if (target.error) return { status: target.status || 400, body: { error: target.error } };
 
-      const batch = await db.query(
-        `INSERT INTO assignment_batches (created_by, title, title_ar, description, description_ar, due_date, recipient_kind)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [me.id, text.title, text.titleAr, text.description, text.descriptionAr, text.dueDate, target.kind]
-      );
+      const features = await schemaFeatures(db);
+      const useKey = !!(requestKey && features.requestKey);
+      let batch;
+      try {
+        batch = await db.query(
+          useKey
+            ? `INSERT INTO assignment_batches (created_by, title, title_ar, description, description_ar, due_date, recipient_kind, request_key)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+            : `INSERT INTO assignment_batches (created_by, title, title_ar, description, description_ar, due_date, recipient_kind)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [me.id, text.title, text.titleAr, text.description, text.descriptionAr, text.dueDate, target.kind, ...(useKey ? [requestKey] : [])]
+        );
+      } catch (e) {
+        if (!(useKey && e.code === "ER_DUP_ENTRY")) throw e;
+        // The same request already committed (the INSERT waited for it):
+        // answer with that assignment; nothing new is written.
+        const { rows: prev } = await db.query(
+          "SELECT id, recipient_kind FROM assignment_batches WHERE created_by = ? AND request_key = ? LOCK IN SHARE MODE",
+          [me.id, requestKey]
+        );
+        const { rows: ids } = await db.query("SELECT id FROM assignments WHERE batch_id = ? ORDER BY id LOCK IN SHARE MODE", [prev[0].id]);
+        return { status: 200, body: { batchId: prev[0].id, createdIds: ids.map((x) => x.id), recipientKind: prev[0].recipient_kind, duplicate: true } };
+      }
       const batchId = batch.insertId;
       for (const f of files) {
         await db.query(
@@ -2241,6 +2291,10 @@ router.post("/assignments", async (req, res) => {
         created.push(ins.insertId);
         // In-app row inside the transaction; the email only after commit
         // (see below), so a rolled-back create never emails anyone.
+        // With migration 047 the email is a tracked email_outbox row in this
+        // same transaction (sent by the worker after commit); before it, the
+        // old after-commit fire-and-forget path below is used.
+        const emailData = { assignmentTitle: text.title, trainerName: me.name || "Your trainer", dueDate: text.dueDate };
         const nid = await createNotification(db, {
           recipientId: r.studentId || r.supervisorId,
           type: "assignment",
@@ -2248,8 +2302,9 @@ router.post("/assignments", async (req, res) => {
           body: text.description || text.descriptionAr || null,
           relatedEntityType: r.studentId ? "assignment" : "received_assignment",
           relatedEntityId: ins.insertId,
+          email: features.outbox ? { template: "newAssignment", data: emailData, eventKey: `asg-new:${ins.insertId}` } : undefined,
         });
-        if (nid) emailJobs.push({ recipientId: r.studentId || r.supervisorId, template: "newAssignment", data: { assignmentTitle: text.title, trainerName: me.name || "Your trainer", dueDate: text.dueDate } });
+        if (nid && !features.outbox) emailJobs.push({ recipientId: r.studentId || r.supervisorId, template: "newAssignment", data: { assignmentTitle: text.title, trainerName: me.name || "Your trainer", dueDate: text.dueDate } });
       }
       await db.query(
         "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, new_values) VALUES (?, 'assignment created', 'assignment_batches', ?, ?)",
@@ -2258,7 +2313,10 @@ router.post("/assignments", async (req, res) => {
       return { status: 201, body: { batchId, createdIds: created, recipientKind: target.kind } };
     });
     if (result.status !== 201) files.forEach((f) => fs.unlink(f.path, () => {}));
-    else sendAssignmentEmails(emailJobs);
+    else {
+      sendAssignmentEmails(emailJobs);
+      kickOutbox();
+    }
     res.status(result.status).json(result.body);
   } catch (err) {
     console.error("[assignments] create failed:", err);
@@ -2427,45 +2485,34 @@ router.post("/received-assignments/:id/submission", (req, res) => {
   submissionUpload.single("submission")(req, res, async (err) => {
     if (err) return res.status(400).json({ error: err.message });
     if (!req.file) return res.status(400).json({ error: "No file uploaded" });
+    if (submissionRateLimited(req.user.id)) {
+      discardUpload(req.file);
+      return res.status(429).json({ error: "Too many submissions -- please wait a minute and try again" });
+    }
     const check = checkFileContent(req.file.path, ["pdf", "office", "image"]);
     if (!check.safe) {
-      fs.unlink(req.file.path, () => {});
+      discardUpload(req.file);
       return res.status(400).json({ error: check.reason });
     }
     await optimizeImageIfPossible(req.file.path, { maxDimension: 1920 });
     try {
       const result = await inAssignmentTransaction([req.file], async (db) => {
         const { rows } = await db.query(
-          "SELECT id, supervisor_id, title FROM assignments WHERE id = ? AND recipient_supervisor_id = ? FOR UPDATE",
+          "SELECT id, supervisor_id, title, due_date FROM assignments WHERE id = ? AND recipient_supervisor_id = ? FOR UPDATE",
           [Number(req.params.id), req.user.id]
         );
-        if (!rows.length) return { status: 404, body: { error: "Assignment not found" } };
-        const a = rows[0];
-        const notes = req.body && req.body.notes ? String(req.body.notes).slice(0, 5000) : null;
-        const ins = await db.query(
-          `INSERT INTO assignment_submissions (assignment_id, student_id, submitted_by_supervisor_id, filename, original_name, notes)
-           VALUES (?, NULL, ?, ?, ?, ?)`,
-          [a.id, req.user.id, req.file.filename, req.file.originalname, notes]
-        );
-        await db.query("UPDATE assignments SET status = 'submitted', updated_at = NOW() WHERE id = ?", [a.id]);
-        await db.query(
-          "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id) VALUES (?, 'assignment_submitted', 'assignment_submissions', ?)",
-          [req.user.id, ins.insertId]
-        );
+        if (!rows.length) return { status: 404, keepFile: false, body: { error: "Assignment not found" } };
         const me = await whoAmI(db, req.user.id);
-        // The creator and their co-Master Trainers (utils/groupTeam.js).
-        for (const reviewerId of await teamIds(db, a.supervisor_id)) {
-          await createNotification(db, {
-            recipientId: reviewerId,
-            type: "assignment",
-            title: `${(me && me.name) || "A trainer"} submitted: ${a.title}`,
-            relatedEntityType: "assignment",
-            relatedEntityId: a.id,
-          });
-        }
-        return { status: 201, body: { success: true, submissionId: ins.insertId } };
+        return recordSubmission(db, {
+          assignment: rows[0],
+          file: req.file,
+          notes: req.body && req.body.notes ? String(req.body.notes).slice(0, 5000) : null,
+          supervisorId: req.user.id,
+          submitterName: (me && me.name) || "A trainer",
+        });
       });
-      if (result.status !== 201) fs.unlink(req.file.path, () => {});
+      if (!result.keepFile) discardUpload(req.file);
+      if (result.status === 201) kickOutbox();
       res.status(result.status).json(result.body);
     } catch (e) {
       console.error("[assignments] supervisor submission failed:", e);
@@ -2473,6 +2520,42 @@ router.post("/received-assignments/:id/submission", (req, res) => {
     }
   });
 });
+
+// GET /api/supervisor/assignment-overview?page=&pageSize=&q=&state=&kind=
+// One entry per ASSIGNMENT (not per recipient) with its recipient counts,
+// and totals that keep assignments / assigned people / submitted people /
+// submitted files apart (utils/assignmentOverview.js). Scope: assignments
+// created by the caller or a co-Master Trainer (utils/groupTeam.js), the
+// same scope as GET /assignments below.
+router.get(
+  "/assignment-overview",
+  asyncRoute(async (req, res, db) => {
+    const query = parseOverviewQuery(req.query);
+    if (query.error) return res.status(400).json({ error: query.error });
+    const out = await buildOverview(db, { scopeSql: "a.supervisor_id IN (?)", scopeParams: [await teamIds(db, req.user.id)], query });
+    res.json(out);
+  })
+);
+
+// GET /api/supervisor/assignment-overview/:key/recipients?state=&q=
+// Every recipient of one assignment: name, Group, state, late, submitted
+// at, versions, grade, feedback, last update. 404 outside the caller's scope.
+router.get(
+  "/assignment-overview/:key/recipients",
+  asyncRoute(async (req, res, db) => {
+    const state = req.query.state ? String(req.query.state) : "";
+    if (state && !STATUSES.includes(state)) return res.status(400).json({ error: "Unknown state" });
+    const out = await loadRecipients(db, {
+      scopeSql: "a.supervisor_id IN (?)",
+      scopeParams: [await teamIds(db, req.user.id)],
+      key: req.params.key,
+      state,
+      search: req.query.q ? String(req.query.q).trim().toLowerCase().slice(0, 200) : "",
+    });
+    if (!out) return res.status(404).json({ error: "Assignment not found" });
+    res.json(out);
+  })
+);
 
 // GET /api/supervisor/assignments?status=&studentId= — full overview,
 // including each assignment's latest submission (if any), in one call.
@@ -2525,115 +2608,141 @@ router.get(
   })
 );
 
+// Grade / return share one guard: the recipient row and its latest attempt
+// are locked, so two reviewers (or a double click) can't interleave, and the
+// transition must be legal (utils/assignmentLifecycle.js).
+async function lockForReview(db, req, res) {
+  const assignmentId = Number(req.params.id);
+  if (!Number.isInteger(assignmentId) || assignmentId <= 0) {
+    res.status(404).json({ error: "Assignment not found" });
+    return null;
+  }
+  // The row lock is the transaction's FIRST statement, so every plain read
+  // below uses a snapshot taken after the lock was granted (it sees what a
+  // previous grader/submitter committed). Scope is checked right after.
+  const { rows: assignmentRows } = await db.query("SELECT * FROM assignments WHERE id = ? FOR UPDATE", [assignmentId]);
+  if (!assignmentRows.length || !(await teamIds(db, req.user.id)).includes(Number(assignmentRows[0].supervisor_id))) {
+    res.status(404).json({ error: "Assignment not found" });
+    return null;
+  }
+  // id DESC as a tiebreaker -- submitted_at has second precision. Not a
+  // locking read (see utils/assignmentSubmit.js): the assignment row lock
+  // already serializes everything that changes this recipient's attempts.
+  const { rows: submissionRows } = await db.query(
+    "SELECT * FROM assignment_submissions WHERE assignment_id = ? ORDER BY submitted_at DESC, id DESC LIMIT 1",
+    [assignmentId]
+  );
+  if (!submissionRows.length) {
+    res.status(409).json({ error: "This trainee hasn't submitted anything yet", code: "no_submission" });
+    return null;
+  }
+  return { assignment: assignmentRows[0], latest: submissionRows[0] };
+}
+
+function readFeedback(v) {
+  if (v == null) return { value: null };
+  if (typeof v !== "string") return { error: "Feedback must be text" };
+  const t = v.trim();
+  if (t.length > 5000) return { error: "Feedback must be 5000 characters or fewer" };
+  return { value: t || null };
+}
+
+function shortHash(str) {
+  return require("crypto").createHash("sha1").update(String(str)).digest("hex").slice(0, 12);
+}
+
 // PUT /api/supervisor/assignments/:id/grade  { score, feedback }
 router.put(
   "/assignments/:id/grade",
   asyncRoute(async (req, res, db) => {
-    const assignmentId = Number(req.params.id);
-    const { rows: assignmentRows } = await db.query(
-      "SELECT * FROM assignments WHERE id = ? AND supervisor_id IN (?)",
-      [assignmentId, await teamIds(db, req.user.id)]
-    );
-    if (!assignmentRows.length) return res.status(404).json({ error: "Assignment not found" });
-    const assignment = assignmentRows[0];
+    const locked = await lockForReview(db, req, res);
+    if (!locked) return;
+    const { assignment, latest } = locked;
+    if (latest.status === "returned") {
+      return res.status(409).json({ error: "This attempt was returned for editing -- wait for the resubmission to grade it", code: "returned" });
+    }
+    const body = req.body || {};
+    const score = readScore(body.score, assignment.max_score);
+    if (score.error) return res.status(400).json({ error: score.error });
+    const feedback = readFeedback(body.feedback);
+    if (feedback.error) return res.status(400).json({ error: feedback.error });
 
-    const { rows: submissionRows } = await db.query(
-      // id DESC as a tiebreaker -- submitted_at is a DATETIME (second
-      // precision), so two submissions landing in the same second (e.g. a
-      // quick resubmit right after being returned) would otherwise leave
-      // "the latest one" ambiguous, and grade/return could silently act on
-      // the wrong row. Matches assignmentsQuery.js's own read-side query,
-      // which already had this tiebreaker.
-      "SELECT id FROM assignment_submissions WHERE assignment_id = ? ORDER BY submitted_at DESC, id DESC LIMIT 1",
-      [assignmentId]
-    );
-    if (!submissionRows.length) return res.status(409).json({ error: "This trainee hasn't submitted anything yet" });
+    // The same grade sent twice (double click / retry): nothing changes and
+    // nobody is notified twice.
+    const sameScore = (latest.score == null ? null : Number(latest.score)) === score.value;
+    if (latest.status === "graded" && sameScore && (latest.feedback || null) === feedback.value) {
+      return res.json({ success: true, unchanged: true });
+    }
 
-    const { score, feedback } = req.body || {};
     await db.query(
       `UPDATE assignment_submissions SET score = ?, feedback = ?, graded_by = ?, graded_at = NOW(), status = 'graded' WHERE id = ?`,
-      [score ?? null, feedback || null, req.user.id, submissionRows[0].id]
+      [score.value, feedback.value, req.user.id, latest.id]
     );
-    await db.query("UPDATE assignments SET status = 'completed', updated_at = NOW() WHERE id = ?", [assignmentId]);
+    await db.query("UPDATE assignments SET status = 'completed', updated_at = NOW() WHERE id = ?", [assignment.id]);
     await db.query(
-      "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, new_values) VALUES (?, 'assignment graded', 'assignment_submissions', ?, ?)",
-      [req.user.id, submissionRows[0].id, JSON.stringify({ score, feedback })]
+      "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, old_values, new_values) VALUES (?, 'assignment graded', 'assignment_submissions', ?, ?, ?)",
+      [req.user.id, latest.id, JSON.stringify({ status: latest.status, score: latest.score, feedback: latest.feedback }), JSON.stringify({ score: score.value, feedback: feedback.value })]
     );
     await createNotification(db, {
       recipientId: assignment.student_id || assignment.recipient_supervisor_id,
       type: "assignment",
-      title: `Your assignment was graded: ${assignment.title}`,
-      body: feedback || null,
+      title: `${latest.status === "graded" ? "Your grade was updated" : "Your assignment was graded"}: ${assignment.title}`,
+      body: feedback.value,
       relatedEntityType: assignment.student_id ? "assignment" : "received_assignment",
-      relatedEntityId: assignmentId,
+      relatedEntityId: assignment.id,
       email: {
         template: "assignmentGraded",
-        data: { assignmentTitle: assignment.title, score, feedback },
+        data: { assignmentTitle: assignment.title, score: score.value, feedback: feedback.value },
+        eventKey: `asg-grade:${latest.id}:${shortHash(`${score.value}|${feedback.value}`)}`,
       },
     });
-
+    kickOutboxAfter(res);
     res.json({ success: true });
   })
 );
 
 // PUT /api/supervisor/assignments/:id/return  { feedback }
-// Sends the trainee's latest submission back for editing instead of
-// grading it -- 'returned' is already a legal assignment_submissions.status
-// value (see schema), this is just the first route that ever sets it.
-// assignments.status goes back to 'submitted' (not 'completed', not
-// 'pending') so assignmentRowToApi()'s existing overdue/submitted
-// derivation stays accurate; the Trainee UI already renders "For Editing"
-// whenever the latest submission's status is 'returned', regardless of
-// what the assignment's own top-level status says.
+// Sends the latest attempt back for editing (submitted or graded -> returned).
+// assignments.status goes back to 'submitted' (as before); the derived
+// state is 'returned' and the recipient may submit a new version.
 router.put(
   "/assignments/:id/return",
   asyncRoute(async (req, res, db) => {
-    const assignmentId = Number(req.params.id);
-    const { rows: assignmentRows } = await db.query(
-      "SELECT * FROM assignments WHERE id = ? AND supervisor_id IN (?)",
-      [assignmentId, await teamIds(db, req.user.id)]
-    );
-    if (!assignmentRows.length) return res.status(404).json({ error: "Assignment not found" });
-    const assignment = assignmentRows[0];
-
-    const { rows: submissionRows } = await db.query(
-      // id DESC as a tiebreaker -- submitted_at is a DATETIME (second
-      // precision), so two submissions landing in the same second (e.g. a
-      // quick resubmit right after being returned) would otherwise leave
-      // "the latest one" ambiguous, and grade/return could silently act on
-      // the wrong row. Matches assignmentsQuery.js's own read-side query,
-      // which already had this tiebreaker.
-      "SELECT id FROM assignment_submissions WHERE assignment_id = ? ORDER BY submitted_at DESC, id DESC LIMIT 1",
-      [assignmentId]
-    );
-    if (!submissionRows.length) return res.status(409).json({ error: "This trainee hasn't submitted anything yet" });
-
-    const { feedback } = req.body || {};
-    if (!feedback || !feedback.trim()) {
+    const feedback = readFeedback((req.body || {}).feedback);
+    if (feedback.error) return res.status(400).json({ error: feedback.error });
+    if (!feedback.value) {
       return res.status(400).json({ error: "Feedback is required when returning an assignment for editing" });
     }
+    const locked = await lockForReview(db, req, res);
+    if (!locked) return;
+    const { assignment, latest } = locked;
+    if (latest.status === "returned" && (latest.feedback || null) === feedback.value) {
+      return res.json({ success: true, unchanged: true });
+    }
+
     await db.query(
       `UPDATE assignment_submissions SET feedback = ?, graded_by = ?, graded_at = NOW(), status = 'returned' WHERE id = ?`,
-      [feedback, req.user.id, submissionRows[0].id]
+      [feedback.value, req.user.id, latest.id]
     );
-    await db.query("UPDATE assignments SET status = 'submitted', updated_at = NOW() WHERE id = ?", [assignmentId]);
+    await db.query("UPDATE assignments SET status = 'submitted', updated_at = NOW() WHERE id = ?", [assignment.id]);
     await db.query(
-      "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, new_values) VALUES (?, 'assignment returned for editing', 'assignment_submissions', ?, ?)",
-      [req.user.id, submissionRows[0].id, JSON.stringify({ feedback })]
+      "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, old_values, new_values) VALUES (?, 'assignment returned for editing', 'assignment_submissions', ?, ?, ?)",
+      [req.user.id, latest.id, JSON.stringify({ status: latest.status, score: latest.score, feedback: latest.feedback }), JSON.stringify({ feedback: feedback.value })]
     );
     await createNotification(db, {
       recipientId: assignment.student_id || assignment.recipient_supervisor_id,
       type: "assignment",
       title: `Changes requested on your assignment: ${assignment.title}`,
-      body: feedback,
+      body: feedback.value,
       relatedEntityType: assignment.student_id ? "assignment" : "received_assignment",
-      relatedEntityId: assignmentId,
+      relatedEntityId: assignment.id,
       email: {
         template: "assignmentReturned",
-        data: { assignmentTitle: assignment.title, feedback },
+        data: { assignmentTitle: assignment.title, feedback: feedback.value },
+        eventKey: `asg-return:${latest.id}:${shortHash(feedback.value)}`,
       },
     });
-
+    kickOutboxAfter(res);
     res.json({ success: true });
   })
 );

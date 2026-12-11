@@ -164,4 +164,6 @@ app.set("io", io);
 
 server.listen(config.port, () => {
   console.log(`API listening on :${config.port}`);
+  // Tracked assignment emails (migration 047); a no-op until the table exists.
+  require("./utils/emailOutbox").startOutboxWorker();
 });

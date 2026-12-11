@@ -16,16 +16,40 @@
 //   AssignmentsV2.mountReceived(container)   -- "Assigned to me" + submit
 //   AssignmentsV2.attachmentsHtml(a)         -- download list (any role)
 //   AssignmentsV2.textHtml(a)                -- English + optional Arabic
+//   AssignmentsV2.loadOverviewTable(opts)    -- one row per ASSIGNMENT with
+//                                               its recipients' progress and an
+//                                               expandable recipient list
+//   AssignmentsV2.safeUrl(u)                 -- http(s) link or null
+//
+// Statuses: the server's `state` (utils/assignmentLifecycle.js) is used
+// everywhere it is present; nothing here re-derives it.
 (function () {
   const MAX_FILES = 10;
   const KIND_LABEL = { trainees: "Trainees", tots: "ToTs", master_trainer: "My Master Trainer" };
   const RECIPIENT_LABEL = { trainee: "Trainee", tot: "ToT", master_trainer: "Master Trainer" };
   const STATUS_LABEL = { pending: "Pending", submitted: "Submitted", overdue: "Overdue", completed: "Completed", graded: "Graded", returned: "For editing" };
+  // Filter options for a recipient's state (labels as on every screen).
+  const STATE_FILTERS = [["", "All statuses"], ["pending", "Pending"], ["overdue", "Overdue"], ["submitted", "Submitted (to review)"], ["returned", "For editing"], ["graded", "Graded"], ["completed", "Completed"]];
   const STATUS_PILL = { pending: "pending", submitted: "scheduled", overdue: "overdue", completed: "completed", graded: "completed", returned: "pending" };
 
   const esc = (s) => escapeHtml(s == null ? "" : String(s));
   const day = (d) => (d ? String(d).slice(0, 10) : "");
-  const displayStatus = (a) => (a.submission && a.submission.status === "graded" ? "graded" : a.submission && a.submission.status === "returned" ? "returned" : a.status || "pending");
+  const displayStatus = (a) => a.state || (a.submission && a.submission.status === "graded" ? "graded" : a.submission && a.submission.status === "returned" ? "returned" : a.status || "pending");
+  /** Only http(s) links are ever put in an href (never javascript:, data:). */
+  function safeUrl(u) {
+    if (!u) return null;
+    try {
+      const x = new URL(String(u), window.location.href);
+      return x.protocol === "http:" || x.protocol === "https:" ? x.href : null;
+    } catch (_) {
+      return null;
+    }
+  }
+  /** One idempotency key per opened "create" form (see POST /supervisor/assignments). */
+  function newRequestKey() {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") return window.crypto.randomUUID();
+    return "k" + Date.now().toString(36) + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12);
+  }
 
   function injectCss() {
     if (document.getElementById("av2-css")) return;
@@ -64,6 +88,18 @@
       .av2-empty { padding: 18px; text-align: center; color: var(--muted); font-size: 13px; }
       .av2-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
       .av2-actions .btn { width: auto; margin: 0; padding: 7px 12px; font-size: 12.5px; }
+      .av2-tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 0 0 10px; }
+      .av2-tools input[type=search], .av2-tools select { padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; font: inherit; font-size: 12.5px; background: var(--surface); color: inherit; }
+      .av2-tools input[type=search] { flex: 1; min-width: 160px; }
+      .av2-totals { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--muted); margin: 0 0 10px; }
+      .av2-totals strong { color: var(--text, inherit); }
+      .av2-pager { display: flex; gap: 8px; align-items: center; justify-content: flex-end; font-size: 12.5px; color: var(--muted); margin-top: 10px; }
+      .av2-pager .btn { width: auto; margin: 0; padding: 6px 12px; font-size: 12.5px; }
+      .av2-detail > td { background: var(--surface-2, #fafbfa); padding: 10px 12px !important; }
+      .av2-late { display: inline-block; margin-inline-start: 6px; font-size: 10.5px; font-weight: 700; color: var(--danger, #b42318); text-transform: uppercase; letter-spacing: .04em; }
+      .av2-kpi-note { font-size: 11.5px; color: var(--muted); margin-top: 4px; min-height: 1em; }
+      .av2-toggle[aria-expanded="true"] i { transform: rotate(90deg); }
+      .av2-toggle i { transition: transform .15s; }
       @media (max-width: 720px) {
         .av2-two { grid-template-columns: 1fr; }
         .av2-table thead { display: none; }
@@ -215,7 +251,7 @@
     ensureModal();
     await loadRecipients();
     if (!recipients) return;
-    state = { mode: "create", kind: "trainees", editing: null, onDone: opts.onDone, remove: new Set() };
+    state = { mode: "create", kind: "trainees", editing: null, onDone: opts.onDone, remove: new Set(), requestKey: newRequestKey() };
     document.getElementById("av2Form").reset();
     document.getElementById("av2Title").textContent = "New assignment";
     document.getElementById("av2RecipientsBlock").style.display = "";
@@ -292,7 +328,16 @@
     let url = `${API}/supervisor/assignments`;
     let method = "POST";
     if (state.mode === "create") {
-      form.append("contentUrl", document.getElementById("av2Link").value.trim());
+      const link = document.getElementById("av2Link").value.trim();
+      if (link && !safeUrl(link)) {
+        showToast("The link must start with http:// or https://", "error");
+        document.getElementById("av2Link").focus();
+        return;
+      }
+      form.append("contentUrl", link);
+      // Same key for every retry of this form: the server creates the
+      // assignment once even if the request is sent again.
+      form.append("requestKey", state.requestKey);
       if (state.kind === "master_trainer") form.append("recipients", JSON.stringify({ kind: "master_trainer" }));
       else {
         const ids = Array.from(document.querySelectorAll("#av2Pick .av2-person:checked")).map((c) => Number(c.value));
@@ -309,6 +354,7 @@
     }
 
     const btn = document.getElementById("av2Save");
+    if (btn.disabled) return;
     btn.disabled = true;
     try {
       const res = await fetch(url, { method, headers: { Authorization: `Bearer ${token}` }, body: form });
@@ -318,7 +364,14 @@
         return;
       }
       closeModal("av2Modal");
-      showToast(state.mode === "create" ? `Assignment sent to ${body.createdIds.length} recipient${body.createdIds.length === 1 ? "" : "s"}` : "Assignment updated", "success");
+      showToast(
+        state.mode === "create"
+          ? body.duplicate
+            ? "This assignment was already sent -- nothing was duplicated"
+            : `Assignment sent to ${body.createdIds.length} recipient${body.createdIds.length === 1 ? "" : "s"}`
+          : "Assignment updated",
+        "success"
+      );
       if (typeof state.onDone === "function") state.onDone(body);
       refreshMounted();
     } finally {
@@ -328,7 +381,6 @@
 
   // ------------------------------------------------------------- sent list
 
-  let sentItems = [];
   let sentHost = null;
   let receivedHost = null;
 
@@ -346,43 +398,215 @@
         <button class="btn" type="button" id="av2NewBtn"><i class="fa fa-plus"></i><span>New assignment</span></button>
       </div>
       <p class="card-subtitle">${esc(opts.subtitle || "Send to chosen trainees or ToTs, review what they submit, and grade.")}</p>
-      <div id="av2SentBody"><div class="av2-empty">Loading...</div></div>`;
+      <div class="av2-totals" id="av2SentTotals"></div>
+      <div class="av2-tools">
+        <input type="search" id="av2SentSearch" placeholder="Search by title..." aria-label="Search assignments by title">
+        <select id="av2SentState" aria-label="Filter by recipient status">${STATE_FILTERS.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("")}</select>
+      </div>
+      <table class="av2-table">
+        <thead><tr><th>Title</th><th>Recipients</th><th>Deadline</th><th>Progress</th><th></th></tr></thead>
+        <tbody id="av2SentBody"><tr><td colspan="5"><div class="av2-empty">Loading...</div></td></tr></tbody>
+      </table>
+      <div class="av2-pager" id="av2SentPager"></div>`;
     host.querySelector("#av2NewBtn").addEventListener("click", () => openCreate());
+    let t = null;
+    host.querySelector("#av2SentSearch").addEventListener("input", () => {
+      clearTimeout(t);
+      t = setTimeout(() => { sentPage = 1; loadSent(); }, 250);
+    });
+    host.querySelector("#av2SentState").addEventListener("change", () => { sentPage = 1; loadSent(); });
     await loadSent();
   }
 
+  let sentPage = 1;
   async function loadSent() {
-    const body = sentHost && sentHost.querySelector("#av2SentBody");
-    if (!body) return;
-    const data = await apiRequest("/supervisor/assignments");
-    if (!data) return;
-    sentItems = data.assignments;
-    if (!sentItems.length) {
-      body.innerHTML = `<div class="av2-empty">You haven't sent any assignments yet.</div>`;
-      return;
+    if (!sentHost || !sentHost.isConnected) return;
+    await loadOverviewTable({
+      base: "/supervisor/assignment-overview",
+      tbody: sentHost.querySelector("#av2SentBody"),
+      pager: sentHost.querySelector("#av2SentPager"),
+      colspan: 5,
+      page: sentPage,
+      onPage: (p) => { sentPage = p; loadSent(); },
+      q: sentHost.querySelector("#av2SentSearch").value,
+      state: sentHost.querySelector("#av2SentState").value,
+      canManage: true,
+      emptyText: "You haven't sent any assignments yet.",
+      onTotals: (t) => { const el = sentHost.querySelector("#av2SentTotals"); if (el) el.innerHTML = totalsHtml(t); },
+      rowHtml: (a) => `
+        <td><strong dir="auto">${esc(a.title)}</strong>${a.titleAr ? `<div class="av2-sub" dir="rtl" lang="ar">${esc(a.titleAr)}</div>` : ""}<div class="av2-sub">Sent ${esc(day(a.createdAt))}${a.legacy ? " · earlier format" : ""}</div></td>
+        <td data-label="Recipients">${recipientsLabel(a)}</td>
+        <td data-label="Deadline">${esc(a.dueDate || "") || "&mdash;"}</td>
+        <td data-label="Progress">${progressHtml(a.counts)}</td>
+        <td><div class="av2-actions">
+          ${toggleButtonHtml(a)}
+          <button class="btn btn-secondary" type="button" data-av2-edit="${Number(a.sampleAssignmentId)}">Edit</button>
+        </div></td>`,
+      onChanged: () => loadSent(),
+    });
+  }
+
+  // ------------------------------------------------------ assignment overview
+
+  function recipientsLabel(a) {
+    const n = a.counts.assigned;
+    const kind = a.recipientKind === "trainees" ? (n === 1 ? "trainee" : "trainees") : a.recipientKind === "supervisors" ? (n === 1 ? "trainer" : "trainers") : "people";
+    return `<strong>${n}</strong> ${kind}`;
+  }
+
+  /** "8/12 submitted" + what still needs attention. */
+  function progressHtml(c) {
+    const parts = [];
+    if (c.awaitingReview) parts.push(`${c.awaitingReview} to review`);
+    if (c.returned) parts.push(`${c.returned} for editing`);
+    if (c.graded) parts.push(`${c.graded} graded`);
+    if (c.overdue) parts.push(`${c.overdue} overdue`);
+    if (c.lateSubmissions) parts.push(`${c.lateSubmissions} late`);
+    return `<strong>${c.submitted}/${c.assigned}</strong> submitted${parts.length ? `<div class="av2-sub">${esc(parts.join(" · "))}</div>` : ""}`;
+  }
+
+  function totalsHtml(t) {
+    if (!t) return "";
+    return [
+      [t.assignments, t.assignments === 1 ? "assignment" : "assignments"],
+      [t.assignedRecipients, "assigned"],
+      [t.submittedRecipients, "submitted"],
+      [t.notSubmitted, "not submitted"],
+      [t.awaitingReview, "to review"],
+      [t.overdue, "overdue"],
+    ].map(([n, l]) => `<span><strong>${Number(n) || 0}</strong> ${esc(l)}</span>`).join("");
+  }
+
+  function toggleButtonHtml(a) {
+    return `<button class="btn av2-toggle" type="button" data-av2-toggle="${esc(a.key)}" aria-expanded="false"><i class="fa fa-chevron-right" aria-hidden="true"></i> Recipients</button>`;
+  }
+
+  function pagerHtml(d) {
+    if (!d || d.pages <= 1) return d && d.total ? `<span>${d.total} assignment${d.total === 1 ? "" : "s"}</span>` : "";
+    return `<span>Page ${d.page} of ${d.pages} · ${d.total} assignments</span>
+      <button class="btn btn-secondary" type="button" data-av2-page="${d.page - 1}" ${d.page <= 1 ? "disabled" : ""}>Previous</button>
+      <button class="btn btn-secondary" type="button" data-av2-page="${d.page + 1}" ${d.page >= d.pages ? "disabled" : ""}>Next</button>`;
+  }
+
+  /**
+   * Renders one row per assignment into opts.tbody (the host's own table)
+   * from GET <opts.base>?page&q&state[&creatorId]. Each row may contain a
+   * [data-av2-toggle] button (expands the recipient list under the row) and
+   * a [data-av2-edit=<assignment id>] button.
+   */
+  async function loadOverviewTable(opts) {
+    injectCss();
+    const params = new URLSearchParams({ page: String(opts.page || 1), pageSize: String(opts.pageSize || 20) });
+    if (opts.q) params.set("q", opts.q);
+    if (opts.state) params.set("state", opts.state);
+    if (opts.creatorId) params.set("creatorId", opts.creatorId);
+    const data = await apiRequest(`${opts.base}?${params}`);
+    if (!data || !opts.tbody.isConnected) return null;
+    if (opts.onTotals) opts.onTotals(data.totals, data);
+    if (opts.pager) {
+      opts.pager.innerHTML = pagerHtml(data);
+      opts.pager.querySelectorAll("[data-av2-page]").forEach((b) => b.addEventListener("click", () => opts.onPage && opts.onPage(Number(b.dataset.av2Page))));
     }
-    body.innerHTML = `
-      <table class="av2-table">
-        <thead><tr><th>Title</th><th>Recipient</th><th>Deadline</th><th>Files</th><th>Status</th><th></th></tr></thead>
-        <tbody>${sentItems
-          .map((a) => {
-            const s = displayStatus(a);
-            return `<tr>
-              <td><strong dir="auto">${esc(a.title)}</strong>${a.titleAr ? `<div class="av2-sub" dir="rtl" lang="ar">${esc(a.titleAr)}</div>` : ""}</td>
-              <td><span dir="auto">${esc(a.recipientName)}</span><div class="av2-sub">${esc(RECIPIENT_LABEL[a.recipientKind] || "")}</div></td>
-              <td data-label="Deadline">${esc(day(a.dueDate)) || "&mdash;"}</td>
-              <td data-label="Files">${(a.attachments || []).length || "&mdash;"}</td>
-              <td><span class="pill ${STATUS_PILL[s] || "pending"}">${esc(STATUS_LABEL[s] || s)}</span></td>
-              <td><div class="av2-actions">
-                ${a.submission ? `<button class="btn" type="button" data-review="${Number(a.id)}">Review</button>` : ""}
-                <button class="btn btn-secondary" type="button" data-edit="${Number(a.id)}">Edit</button>
-              </div></td>
-            </tr>`;
-          })
-          .join("")}</tbody>
-      </table>`;
-    body.querySelectorAll("[data-edit]").forEach((b) => b.addEventListener("click", () => openEdit(sentItems.find((x) => x.id === Number(b.dataset.edit)), { onDone: loadSent })));
-    body.querySelectorAll("[data-review]").forEach((b) => b.addEventListener("click", () => openReview(sentItems.find((x) => x.id === Number(b.dataset.review)))));
+    const items = data.assignments || [];
+    if (!items.length) {
+      const filtered = opts.q || opts.state || opts.creatorId;
+      opts.tbody.innerHTML = `<tr><td colspan="${opts.colspan}"><div class="av2-empty">${esc(filtered ? "No assignments match your filters." : opts.emptyText || "No assignments yet.")}</div></td></tr>`;
+      return data;
+    }
+    opts.tbody.innerHTML = items.map((a) => `<tr data-av2-row="${esc(a.key)}">${opts.rowHtml(a)}</tr>`).join("");
+    opts.tbody.querySelectorAll("[data-av2-toggle]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const tr = b.closest("tr");
+        const next = tr.nextElementSibling;
+        if (next && next.classList.contains("av2-detail")) {
+          next.remove();
+          b.setAttribute("aria-expanded", "false");
+          return;
+        }
+        b.setAttribute("aria-expanded", "true");
+        const d = document.createElement("tr");
+        d.className = "av2-detail";
+        d.innerHTML = `<td colspan="${opts.colspan}"><div class="av2-empty">Loading recipients...</div></td>`;
+        tr.after(d);
+        const base = opts.base.replace(/\/$/, "");
+        recipientsPanel(d.firstElementChild, { url: `${base}/${encodeURIComponent(b.dataset.av2Toggle)}/recipients`, canManage: opts.canManage, onChanged: opts.onChanged, statePreset: opts.state });
+      })
+    );
+    opts.tbody.querySelectorAll("[data-av2-edit]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        const item = await apiRequest(`/supervisor/assignments/${Number(b.dataset.av2Edit)}`);
+        if (item) openEdit(item, { onDone: opts.onChanged });
+      })
+    );
+    return data;
+  }
+
+  /** The recipient list of one assignment, with its own filter + search. */
+  async function recipientsPanel(cell, { url, canManage, onChanged, statePreset }) {
+    // canManage: Review, and Remove for a trainee who has submitted nothing
+    // (the server refuses removing anyone with submissions -- history is kept).
+    cell.innerHTML = `
+      <div class="av2-tools">
+        <input type="search" placeholder="Search by name..." aria-label="Search recipients by name" data-r="q">
+        <select aria-label="Filter recipients by status" data-r="state">${STATE_FILTERS.map(([v, l]) => `<option value="${v}" ${v === (statePreset || "") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+      </div>
+      <div data-r="body"><div class="av2-empty">Loading recipients...</div></div>`;
+    const q = cell.querySelector('[data-r="q"]');
+    const st = cell.querySelector('[data-r="state"]');
+    const body = cell.querySelector('[data-r="body"]');
+    const load = async () => {
+      const p = new URLSearchParams();
+      if (st.value) p.set("state", st.value);
+      if (q.value.trim()) p.set("q", q.value.trim());
+      const data = await apiRequest(`${url}${p.toString() ? "?" + p : ""}`);
+      if (!data) {
+        body.innerHTML = `<div class="av2-empty">Could not load the recipients.</div>`;
+        return;
+      }
+      const c = data.counts;
+      const head = `<div class="av2-totals"><span><strong>${c.assigned}</strong> assigned</span><span><strong>${c.submitted}</strong> submitted</span><span><strong>${c.notSubmitted}</strong> not submitted</span><span><strong>${c.awaitingReview}</strong> to review</span><span><strong>${c.returned}</strong> for editing</span><span><strong>${c.graded}</strong> graded</span><span><strong>${c.overdue}</strong> overdue</span></div>`;
+      if (!data.recipients.length) {
+        body.innerHTML = head + `<div class="av2-empty">No recipients match.</div>`;
+        return;
+      }
+      body.innerHTML = head + `
+        <table class="av2-table">
+          <thead><tr><th>Recipient</th><th>Status</th><th>Submitted</th><th>Versions</th><th>Grade</th><th>Updated</th><th></th></tr></thead>
+          <tbody>${data.recipients
+            .map((r) => `<tr>
+              <td><span dir="auto">${esc(r.name)}</span><div class="av2-sub">${esc(RECIPIENT_LABEL[r.recipientKind] || "")}${r.group ? " · " + esc(r.group) : ""}</div></td>
+              <td data-label="Status"><span class="pill ${STATUS_PILL[r.state] || "pending"}">${esc(STATUS_LABEL[r.state] || r.state)}</span>${r.late ? '<span class="av2-late">Late</span>' : ""}</td>
+              <td data-label="Submitted">${r.submittedAt ? esc(new Date(String(r.submittedAt).replace(" ", "T")).toLocaleString()) : "&mdash;"}</td>
+              <td data-label="Versions">${r.versions || "&mdash;"}</td>
+              <td data-label="Grade">${r.state === "graded" ? `${r.score != null ? esc(r.score) : "&mdash;"}${r.maxScore ? " / " + esc(r.maxScore) : ""}` : "&mdash;"}${r.feedback ? `<div class="av2-sub" dir="auto" title="${esc(r.feedback)}">${esc(r.feedback.length > 60 ? r.feedback.slice(0, 60) + "…" : r.feedback)}</div>` : ""}</td>
+              <td data-label="Updated">${esc(day(r.gradedAt || r.submittedAt || r.updatedAt))}</td>
+              <td><div class="av2-actions">${canManage && r.submissionId ? `<button class="btn" type="button" data-review-id="${Number(r.assignmentId)}">Review</button>` : ""}${canManage && !r.versions && r.recipientKind === "trainee" ? `<button class="btn btn-secondary" type="button" data-remove-id="${Number(r.assignmentId)}" data-name="${esc(r.name)}">Remove</button>` : ""}</div></td>
+            </tr>`)
+            .join("")}</tbody>
+        </table>`;
+      body.querySelectorAll("[data-review-id]").forEach((b) =>
+        b.addEventListener("click", async () => {
+          const item = await apiRequest(`/supervisor/assignments/${Number(b.dataset.reviewId)}`);
+          if (item) openReview(item, { onDone: () => { load(); if (onChanged) onChanged(); } });
+        })
+      );
+      body.querySelectorAll("[data-remove-id]").forEach((b) =>
+        b.addEventListener("click", async () => {
+          if (!window.confirm(`Remove this assignment from ${b.dataset.name}? They have not submitted anything.`)) return;
+          b.disabled = true;
+          const r = await apiRequest(`/supervisor/records/assignment/${Number(b.dataset.removeId)}`, { method: "DELETE" });
+          if (r) {
+            showToast("Removed", "success");
+            load();
+            if (onChanged) onChanged();
+          } else b.disabled = false;
+        })
+      );
+    };
+    let t = null;
+    q.addEventListener("input", () => { clearTimeout(t); t = setTimeout(load, 250); });
+    st.addEventListener("change", load);
+    await load();
   }
 
   // ------------------------------------------------------------------ review
@@ -425,7 +649,7 @@
     document.body.appendChild(m);
   }
 
-  function openReview(a) {
+  function openReview(a, opts = {}) {
     ensureReviewModal();
     const prior = (a.submissions || []).filter((s) => !s.isCurrent).reverse();
     document.getElementById("av2ReviewInfo").innerHTML = `
@@ -435,12 +659,21 @@
       ${prior.length ? `<div class="av2-sub" style="margin:8px 0 4px;font-weight:600;">Previous attempts (${prior.length})</div>${prior.map((s) => submissionHtml(s, a.maxScore)).join("")}` : ""}`;
     document.getElementById("av2Score").value = a.submission.score != null ? a.submission.score : "";
     document.getElementById("av2Feedback").value = a.submission.feedback || "";
+    const buttons = [document.getElementById("av2Grade"), document.getElementById("av2Return")];
+    buttons.forEach((b) => (b.disabled = false));
     const send = async (path, payload, okMsg) => {
-      const r = await apiRequest(`/supervisor/assignments/${Number(a.id)}/${path}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-      if (r) {
-        closeModal("av2Review");
-        showToast(okMsg, "success");
-        refreshMounted();
+      if (buttons.some((b) => b.disabled)) return;
+      buttons.forEach((b) => (b.disabled = true));
+      try {
+        const r = await apiRequest(`/supervisor/assignments/${Number(a.id)}/${path}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+        if (r) {
+          closeModal("av2Review");
+          showToast(r.unchanged ? "Nothing changed" : okMsg, "success");
+          if (typeof opts.onDone === "function") opts.onDone();
+          refreshMounted();
+        }
+      } finally {
+        buttons.forEach((b) => (b.disabled = false));
       }
     };
     document.getElementById("av2Grade").onclick = () => {
@@ -489,7 +722,7 @@
               <td><strong dir="auto">${esc(a.title)}</strong>${a.titleAr ? `<div class="av2-sub" dir="rtl" lang="ar">${esc(a.titleAr)}</div>` : ""}</td>
               <td><span dir="auto">${esc(a.trainerName)}</span></td>
               <td data-label="Deadline">${esc(day(a.dueDate)) || "&mdash;"}</td>
-              <td><span class="pill ${STATUS_PILL[s] || "pending"}">${esc(STATUS_LABEL[s] || s)}</span></td>
+              <td><span class="pill ${STATUS_PILL[s] || "pending"}">${esc(STATUS_LABEL[s] || s)}</span>${a.late ? '<span class="av2-late">Late</span>' : ""}</td>
               <td><div class="av2-actions"><button class="btn" type="button" data-open="${Number(a.id)}">Open</button></div></td>
             </tr>`;
           })
@@ -521,7 +754,7 @@
     document.getElementById("av2RecInfo").innerHTML = `
       <div class="av2-sub" style="margin-bottom:10px;">From ${esc(a.trainerName)} · due ${esc(day(a.dueDate)) || "no deadline"} · <span class="pill ${STATUS_PILL[s] || "pending"}">${esc(STATUS_LABEL[s] || s)}</span></div>
       ${textHtml(a)}
-      ${a.contentUrl ? `<p style="margin:10px 0 0;"><a href="${esc(a.contentUrl)}" target="_blank" rel="noopener"><i class="fa fa-play-circle"></i> Open resource link</a></p>` : ""}
+      ${safeUrl(a.contentUrl) ? `<p style="margin:10px 0 0;"><a href="${esc(safeUrl(a.contentUrl))}" target="_blank" rel="noopener noreferrer"><i class="fa fa-play-circle"></i> Open resource link</a></p>` : ""}
       ${(a.attachments || []).length ? `<h5 style="margin:14px 0 4px;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;">Attachments</h5>${attachmentsHtml(a)}` : ""}
       ${history.length ? `<h5 style="margin:16px 0 6px;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;">Your submissions</h5>${history.map((x) => submissionHtml(x, a.maxScore)).join("")}` : ""}
       ${canSubmit ? `
@@ -535,6 +768,7 @@
       btn.addEventListener("click", async () => {
         const f = document.getElementById("av2RecFile").files[0];
         if (!f) return showToast("Choose a file first", "error");
+        if (btn.disabled) return;
         const form = new FormData();
         form.append("submission", f);
         form.append("notes", document.getElementById("av2RecNotes").value);
@@ -544,7 +778,7 @@
           const body = await res.json().catch(() => null);
           if (!res.ok) return showToast((body && body.error) || "Submission failed", "error");
           closeModal("av2Rec");
-          showToast("Submitted", "success");
+          showToast(body && body.alreadySubmitted ? "Already submitted -- your earlier submission is kept" : "Submitted", "success");
           loadReceived();
         } finally {
           btn.disabled = false;
@@ -554,5 +788,5 @@
     openModal("av2Rec");
   }
 
-  window.AssignmentsV2 = { openCreate, openEdit, mountSent, mountReceived, attachmentsHtml, textHtml, openReceivedById: (id) => { const a = receivedItems.find((x) => x.id === Number(id)); if (a) openReceived(a); }, reloadReceived: loadReceived };
+  window.AssignmentsV2 = { openCreate, openEdit, mountSent, mountReceived, attachmentsHtml, textHtml, safeUrl, loadOverviewTable, progressHtml, totalsHtml, toggleButtonHtml, recipientsLabel, STATE_FILTERS, STATUS_LABEL, STATUS_PILL, openReceivedById: (id) => { const a = receivedItems.find((x) => x.id === Number(id)); if (a) openReceived(a); }, reloadReceived: loadReceived };
 })();

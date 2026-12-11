@@ -4856,20 +4856,28 @@
             <section class="dash-section" id="section-assignments" data-title="Assignments" data-eyebrow="Training">
                 <section class="system-card" id="av2ReceivedRoot"></section>
                 <section class="kpi-grid" id="asgSummaryGrid">
-                    <div class="kpi-card"><label>Total</label>
+                    <!-- Counts from GET /supervisor/assignment-overview: assignments,
+                         the people they were given to, and who has / hasn't
+                         turned something in are four different numbers. -->
+                    <div class="kpi-card"><label>Assignments</label>
                         <h2 id="asgKpiTotal">&mdash;</h2>
+                        <div class="av2-kpi-note" id="asgKpiTotalNote"></div>
                     </div>
-                    <div class="kpi-card"><label>Pending</label>
+                    <div class="kpi-card"><label>Assigned</label>
                         <h2 id="asgKpiPending">&mdash;</h2>
+                        <div class="av2-kpi-note">people, across all assignments</div>
                     </div>
                     <div class="kpi-card"><label>Submitted</label>
                         <h2 id="asgKpiSubmitted">&mdash;</h2>
+                        <div class="av2-kpi-note" id="asgKpiSubmittedNote"></div>
                     </div>
-                    <div class="kpi-card"><label>Overdue</label>
+                    <div class="kpi-card"><label>Not submitted</label>
                         <h2 id="asgKpiOverdue">&mdash;</h2>
+                        <div class="av2-kpi-note" id="asgKpiOverdueNote"></div>
                     </div>
-                    <div class="kpi-card"><label>Graded</label>
+                    <div class="kpi-card"><label>To review</label>
                         <h2 id="asgKpiGraded">&mdash;</h2>
+                        <div class="av2-kpi-note" id="asgKpiGradedNote"></div>
                     </div>
                 </section>
                 <section class="system-card">
@@ -4881,24 +4889,26 @@
                     </div>
                     <p class="card-subtitle">Everything you sent: to your trainees (all or chosen ones) or to your Master Trainer. Review submissions and grade from here.</p>
                     <div class="toolbar">
-                        <input type="text" id="assignmentSearch" placeholder="Search by title or trainee...">
+                        <input type="text" id="assignmentSearch" placeholder="Search by title...">
                         <select id="assignmentStatusFilter">
 <option value="">All statuses</option>
 <option value="pending">Pending (New)</option>
-<option value="submitted">Submitted</option>
 <option value="overdue">Overdue</option>
-<option value="completed">Graded / Completed</option>
+<option value="submitted">Submitted (to review)</option>
+<option value="returned">For editing</option>
+<option value="graded">Graded</option>
+<option value="completed">Completed</option>
 </select>
                     </div>
                     <table>
                         <thead>
                             <tr>
                                 <th>Title</th>
-                                <th>Trainee</th>
+                                <th>Recipients</th>
                                 <th>Date</th>
                                 <th>Due date</th>
                                 <th>Content</th>
-                                <th>Status</th>
+                                <th>Progress</th>
                                 <th>Actions</th>
                             </tr>
                         </thead>
@@ -4908,6 +4918,7 @@
                             </tr>
                         </tbody>
                     </table>
+                    <div class="av2-pager" id="assignmentsPager"></div>
                 </section>
             </section>
 
@@ -5612,7 +5623,7 @@
 
     <script src="scripts/api-config.js?v=20261104"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
-    <script src="scripts/assignments-v2.js?v=20261209"></script>
+    <script src="scripts/assignments-v2.js?v=20261211"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
     <script src="scripts/guest-providers.js?v=20261208"></script>
@@ -6582,8 +6593,7 @@
             if (relatedEntityType === "assignment" && relatedEntityId) {
                 showSection("assignments");
                 await loadAssignments();
-                const target = allAssignments.find((a) => Number(a.id) === Number(relatedEntityId));
-                if (target && target.submission) openGradeModal(target.id);
+                await openGradeById(relatedEntityId);
             } else if (relatedEntityType === "document" && relatedEntityId) {
                 showSection("documents");
                 await loadAllDocuments();
@@ -7635,8 +7645,7 @@ async function openMaterialPreview(id, fileIndex = 0) {
   if (m.materialType === "assignment" && m.matchedAssignmentId) {
     showSection("assignments");
     await loadAssignments();
-    const matched = allAssignments.find((a) => a.id === m.matchedAssignmentId);
-    if (matched && matched.submission) openGradeModal(m.matchedAssignmentId);
+    await openGradeById(m.matchedAssignmentId);
     return;
   }
 
@@ -8003,79 +8012,73 @@ const ASSIGNMENT_STATUS_PILL = {
   graded: "completed",
 };
 
+// One row per ASSIGNMENT (GET /supervisor/assignment-overview), each with
+// its recipients' progress; "Recipients" expands the per-person list
+// (status, submitted at, versions, grade, review). Search, status filter
+// and paging run on the server.
+let assignmentsPage = 1;
 async function loadAssignments() {
-  const body = document.getElementById("assignmentsBody");
-  body.innerHTML = '<tr class="loading-row"><td colspan="7">Loading assignments...</td></tr>';
-  const data = await apiRequest("/supervisor/assignments");
-  if (!data) return;
-  allAssignments = data.assignments;
   const recRoot = document.getElementById("av2ReceivedRoot");
   if (recRoot) AssignmentsV2.mountReceived(recRoot);
-
-  const counts = { total: allAssignments.length, pending: 0, submitted: 0, overdue: 0, graded: 0 };
-  allAssignments.forEach((a) => {
-    const s = assignmentDisplayStatus(a);
-    if (s === "pending") counts.pending++;
-    else if (s === "submitted") counts.submitted++;
-    else if (s === "overdue") counts.overdue++;
-    else if (s === "graded" || s === "completed") counts.graded++;
-  });
-  document.getElementById("asgKpiTotal").textContent = counts.total;
-  document.getElementById("asgKpiPending").textContent = counts.pending;
-  document.getElementById("asgKpiSubmitted").textContent = counts.submitted;
-  document.getElementById("asgKpiOverdue").textContent = counts.overdue;
-  document.getElementById("asgKpiGraded").textContent = counts.graded;
-
-  renderAssignments();
+  await renderAssignments();
 }
 
-function renderAssignments() {
-  const search = (document.getElementById("assignmentSearch").value || "").toLowerCase();
-  const statusFilter = document.getElementById("assignmentStatusFilter").value;
-  const filtered = allAssignments.filter((a) => {
-    const matchesSearch = (a.title || "").toLowerCase().includes(search) || (a.studentName || "").toLowerCase().includes(search);
-    const displayStatus = assignmentDisplayStatus(a);
-    const matchesStatus = !statusFilter || displayStatus === statusFilter || (statusFilter === "completed" && displayStatus === "graded");
-    return matchesSearch && matchesStatus;
-  });
-
+async function renderAssignments() {
   const body = document.getElementById("assignmentsBody");
-  if (!filtered.length) {
-    body.innerHTML = '<tr><td colspan="7" class="empty-state">No assignments match. Create one with "New assignment".</td></tr>';
-    return;
-  }
-
-  body.innerHTML = filtered
-    .sort((a, b) => (a.dueDate || "").localeCompare(b.dueDate || ""))
-    .map((a) => {
-      const displayStatus = assignmentDisplayStatus(a);
+  if (!body.children.length || body.querySelector(".av2-empty")) body.innerHTML = '<tr class="loading-row"><td colspan="7">Loading assignments...</td></tr>';
+  await AssignmentsV2.loadOverviewTable({
+    base: "/supervisor/assignment-overview",
+    tbody: body,
+    pager: document.getElementById("assignmentsPager"),
+    colspan: 7,
+    page: assignmentsPage,
+    onPage: (p) => { assignmentsPage = p; renderAssignments(); },
+    q: document.getElementById("assignmentSearch").value.trim(),
+    state: document.getElementById("assignmentStatusFilter").value,
+    canManage: true,
+    emptyText: 'No assignments yet. Create one with "New assignment".',
+    onChanged: () => renderAssignments(),
+    onTotals: (t) => {
+      if (!t) return;
+      const note = (parts) => parts.filter(([n]) => n).map(([n, l]) => `${n} ${l}`).join(" · ");
+      document.getElementById("asgKpiTotal").textContent = t.assignments;
+      document.getElementById("asgKpiTotalNote").textContent = `${t.submissionVersions} file${t.submissionVersions === 1 ? "" : "s"} submitted in total`;
+      document.getElementById("asgKpiPending").textContent = t.assignedRecipients;
+      document.getElementById("asgKpiSubmitted").textContent = t.submittedRecipients;
+      document.getElementById("asgKpiSubmittedNote").textContent = note([[t.graded, "graded"], [t.returned, "for editing"], [t.lateSubmissions, "late"]]);
+      document.getElementById("asgKpiOverdue").textContent = t.notSubmitted;
+      document.getElementById("asgKpiOverdueNote").textContent = note([[t.overdue, "overdue"], [t.pending, "not due yet"], [t.completed, "marked complete"]]);
+      document.getElementById("asgKpiGraded").textContent = t.awaitingReview;
+      document.getElementById("asgKpiGradedNote").textContent = t.awaitingReview ? "waiting for your grade" : "nothing waiting";
+    },
+    rowHtml: (a) => {
       const contentBits = [];
       (a.attachments || []).forEach((f) => contentBits.push(`<a href="${UPLOADS}/assignments/${encodeURIComponent(f.filename)}${TOKEN_Q}" target="_blank" rel="noopener" title="${escapeHtml(f.originalName || "Attachment")}"><i class="fa fa-paperclip"></i></a>`));
-      if (a.contentUrl) contentBits.push(`<a href="${escapeHtml(a.contentUrl)}" target="_blank" rel="noopener" title="Video/resource link"><i class="fa fa-play-circle"></i></a>`);
-      const canReview = a.submission != null;
+      const link = AssignmentsV2.safeUrl(a.contentUrl);
+      if (link) contentBits.push(`<a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer" title="Video/resource link"><i class="fa fa-play-circle"></i></a>`);
       return `
-      <tr>
-        <td><strong dir="auto">${escapeHtml(a.title || "Untitled")}</strong></td>
-        <td>${escapeHtml(a.studentName)}</td>
+        <td><strong dir="auto">${escapeHtml(a.title || "Untitled")}</strong>${a.titleAr ? `<div class="av2-sub" dir="rtl" lang="ar">${escapeHtml(a.titleAr)}</div>` : ""}</td>
+        <td>${AssignmentsV2.recipientsLabel(a)}</td>
         <td>${a.createdAt ? escapeHtml(String(a.createdAt).slice(0, 10)) : "&mdash;"}</td>
         <td>${a.dueDate ? escapeHtml(String(a.dueDate).slice(0, 10)) : "&mdash;"}</td>
         <td>${contentBits.join(" ") || "&mdash;"}</td>
-        <td><span class="pill ${ASSIGNMENT_STATUS_PILL[displayStatus] || "pending"}">${escapeHtml(ASSIGNMENT_STATUS_LABEL[displayStatus] || displayStatus)}</span></td>
+        <td>${AssignmentsV2.progressHtml(a.counts)}</td>
         <td>
           <div class="row-actions">
-            ${canReview ? `<button class="icon-btn" title="Review submission" onclick="openGradeModal(${a.id})"><i class="fa fa-eye"></i></button>` : ""}
-            <button class="icon-btn" title="Edit" onclick="AssignmentsV2.openEdit(allAssignments.find((x) => x.id === ${a.id}), { onDone: loadAssignments })"><i class="fa fa-pen"></i></button>
-            <button class="icon-btn danger" title="Delete" onclick="confirmDeleteAssignment(${a.id})"><i class="fa fa-trash"></i></button>
+            ${AssignmentsV2.toggleButtonHtml(a)}
+            <button class="icon-btn" title="Edit" data-av2-edit="${Number(a.sampleAssignmentId)}"><i class="fa fa-pen"></i></button>
           </div>
-        </td>
-      </tr>
-    `;
-    })
-    .join("");
+        </td>`;
+    },
+  });
 }
 
-document.getElementById("assignmentSearch").addEventListener("input", renderAssignments);
-document.getElementById("assignmentStatusFilter").addEventListener("change", renderAssignments);
+let assignmentSearchTimer = null;
+document.getElementById("assignmentSearch").addEventListener("input", () => {
+  clearTimeout(assignmentSearchTimer);
+  assignmentSearchTimer = setTimeout(() => { assignmentsPage = 1; renderAssignments(); }, 250);
+});
+document.getElementById("assignmentStatusFilter").addEventListener("change", () => { assignmentsPage = 1; renderAssignments(); });
 
 function openAssignmentModal(assignment) {
   const form = document.getElementById("assignmentModalForm");
@@ -8176,8 +8179,15 @@ function confirmDeleteAssignment(id) {
 
 // ---- Review / grade a submission ---------------------------------------
 
-function openGradeModal(id) {
-  const a = allAssignments.find((x) => x.id === id);
+// The list is one row per assignment now, so one recipient's full record
+// (with every submission version) is fetched when it's needed.
+async function openGradeById(id) {
+  const a = await apiRequest(`/supervisor/assignments/${Number(id)}`);
+  if (a && a.submission) openGradeModal(a);
+}
+
+function openGradeModal(idOrItem) {
+  const a = typeof idOrItem === "object" ? idOrItem : allAssignments.find((x) => x.id === idOrItem);
   if (!a || !a.submission) return;
   document.getElementById("gradeAssignmentId").value = a.id;
   document.getElementById("gradeAssignmentInfo").innerHTML = `
@@ -8221,15 +8231,23 @@ function openGradeModal(id) {
   openModal("gradeModal");
 }
 
+let gradeSaving = false;
 document.getElementById("gradeModalForm").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (gradeSaving) return;
   const id = document.getElementById("gradeAssignmentId").value;
   const score = document.getElementById("gradeScore").value;
   const feedback = document.getElementById("gradeFeedback").value;
-  const result = await apiRequest(`/supervisor/assignments/${id}/grade`, {
-    method: "PUT", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ score: score === "" ? null : Number(score), feedback }),
-  });
+  gradeSaving = true;
+  let result;
+  try {
+    result = await apiRequest(`/supervisor/assignments/${id}/grade`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ score: score === "" ? null : Number(score), feedback }),
+    });
+  } finally {
+    gradeSaving = false;
+  }
   if (result) {
     showSuccessNotification("Grade Saved", "The assignment has been graded successfully.");
     closeModal("gradeModal");
