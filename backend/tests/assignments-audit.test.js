@@ -198,7 +198,7 @@ async function main() {
     eq(c.lateSubmissions, 1, "late submissions exclude overdue-without-submission");
   });
   await test("Input readers: score, link, request key", async () => {
-    eq(readScore("", 20).value, null, "empty");
+    assert(readScore("", 20).error, "empty is refused when there is a total"); eq(readScore("", null).value, null, "older row: empty allowed");
     eq(readScore("19.5", 20).value, 19.5, "ok");
     assert(readScore(-1, 20).error, "negative");
     assert(readScore(21, 20).error, "above max");

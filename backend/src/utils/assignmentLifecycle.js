@@ -109,9 +109,34 @@ function readContentUrl(v) {
   return { value: s };
 }
 
+/**
+ * Grading mode of an assignment, stored in assignments.max_score (no new
+ * column, same convention as Google Classroom's maxPoints):
+ *   max_score > 0  -> graded out of max_score (a score is required)
+ *   max_score = 0  -> not graded: the reviewer marks it "reviewed", no score
+ *   max_score NULL -> assignments from before this option: score optional
+ * Request: { grading: "points" | "none", maxScore }. Returns
+ * { value: number } or { value: undefined } (not sent) or { error }.
+ */
+function readGrading(body) {
+  const g = body && body.grading;
+  if (g === undefined || g === null || g === "") return { value: undefined };
+  if (g === "none") return { value: 0 };
+  if (g !== "points") return { error: "Grading must be 'points' or 'none'" };
+  const raw = body.maxScore === undefined || body.maxScore === null || body.maxScore === "" ? 100 : body.maxScore;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 1 || n > 999) return { error: "Total points must be a number from 1 to 999" };
+  return { value: Math.round(n * 100) / 100 };
+}
+
+const isUngraded = (maxScore) => maxScore != null && Number(maxScore) === 0;
+
 /** Score: empty = no score; else a number 0..max (max_score if set, else 999.99). */
 function readScore(v, maxScore) {
-  if (v === undefined || v === null || v === "") return { value: null };
+  if (isUngraded(maxScore)) return { value: null };
+  if (v === undefined || v === null || v === "") {
+    return maxScore != null && Number(maxScore) > 0 ? { error: `Enter a score from 0 to ${Number(maxScore)}` } : { value: null };
+  }
   const n = Number(v);
   const max = maxScore != null && Number(maxScore) > 0 ? Number(maxScore) : 999.99;
   if (!Number.isFinite(n) || n < 0 || n > max) return { error: `Score must be a number from 0 to ${max}` };
@@ -132,4 +157,4 @@ function submissionRateLimited(userId) {
   return list.length > LIMIT;
 }
 
-module.exports = { STATUSES, isLate, recipientState, summarize, schemaFeatures, readRequestKey, readContentUrl, readScore, submissionRateLimited };
+module.exports = { STATUSES, isLate, recipientState, summarize, schemaFeatures, readRequestKey, readContentUrl, readScore, readGrading, isUngraded, submissionRateLimited };

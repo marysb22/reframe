@@ -1036,10 +1036,10 @@ router.get(
     // computed field (assignmentRowToApi), not a raw column, so it has to
     // be filtered in JS after the query rather than in SQL; the cap
     // applies before that filter, same tradeoff as supervisor.js's
-    // sibling GET /assignments. 500 is far beyond one trainee's realistic
-    // assignment volume even after years of training.
+    // sibling GET /assignments. 2000 covers a four-year program with
+    // plenty of room for one trainee.  The page filters by year client-side.
     const { rows } = await db.query(
-      `${ASSIGNMENT_WITH_SUBMISSION_SELECT} WHERE a.student_id = ? ORDER BY a.due_date IS NULL, a.due_date ASC LIMIT 500`,
+      `${ASSIGNMENT_WITH_SUBMISSION_SELECT} WHERE a.student_id = ? ORDER BY a.due_date IS NULL, a.due_date ASC LIMIT 2000`,
       [req.user.id]
     );
     // CURDATE(), not Node's local/UTC clock -- see assignmentRowToApi's own
@@ -1050,7 +1050,7 @@ router.get(
     if (req.query.status) items = items.filter((i) => i.status === req.query.status);
     await attachSubmissionHistories(db, items);
     await attachBatchInfo(db, items);
-    res.json({ assignments: items });
+    res.json({ assignments: items, today: todayStr });
   })
 );
 
