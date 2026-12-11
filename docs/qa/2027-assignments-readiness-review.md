@@ -188,3 +188,44 @@ The state is the first rule that applies:
 - Due today is not overdue; 00:00:00 the next day is late.
 
 **Time zone:** both sides use the database clock (`CURDATE()`, `NOW()`, `dateStrings`), so they cannot disagree with each other. R0 shows which zone the database uses; that zone was not changed.
+
+## 7. Production read-only results (run by the owner in phpMyAdmin, 2026-12-11)
+**R0 — server and clock:**
+- MariaDB 12.3.4; `time_zone = SYSTEM = UTC`.
+- Every assignment date comparison uses this same clock, so the day changes at 00:00 UTC (02:00/03:00 Beirut). This was already true before the audit. LOW; the time zone was not changed.
+
+**R1 — compatibility:**
+- `user_credentials.id` is `bigint(20)` on InnoDB, so the FK types match.
+- `email_outbox` and `request_key` do not exist yet.
+- `assignment_batches` has **0 rows**: the migration's ALTER runs on an empty table.
+- `assignments` has 103 rows, all without a batch; `assignment_submissions` has 2.
+
+**R2 — status changes:** 101 rows are `pending` with no attempt and 2 are `submitted` with an un-graded attempt. **No existing row changes its displayed status** under the single rule.
+
+**Q3b — the "hi" rows:** six rows. All have supervisor 122, due date 2027-01-09, no batch and 0 submissions.
+
+| trainee | ids (created_at, UTC) |
+|---|---|
+| 119 | 109 (14:29:54), 111 (14:29:56), 113 (14:29:56) |
+| 120 | 110 (14:29:54), 112 (14:29:56), 114 (14:29:56) |
+
+**Cause (confirmed):**
+- 14:29 UTC is 16:29 Beirut on 2026-12-06, before the v2 code reached `main` (`5423415`, 22:11 Beirut).
+- The code then running (`2143786`) had `POST /supervisor/assignments` give the assignment to the creator's whole caseload (trainees 119 and 120) in a loop.
+- That route had no transaction and no idempotency, and the ToT form did not disable its button.
+- **Three submits within 2 seconds therefore created three copies for each trainee.**
+
+**Classification:**
+- 109 and 110 are the originals.
+- **111, 112, 113 and 114 are confirmed duplicates**: identical creator, trainee, title and due date, created within 2 seconds, with no submission.
+
+**Display effect until resolved:**
+- Each trainee sees three "hi" cards.
+- The trainer overview groups the six legacy rows (same creator, title, due date and minute) as **one assignment with 6 recipients**.
+
+Nothing was changed. Removing 111–114 needs the owner's explicit approval.
+
+**How it is prevented now:**
+- The v2 form disables its button and sends a `requestKey` (requires 047).
+- The old create branch of the ToT form is no longer reachable: `openAssignmentModal` is only used for editing.
+- The single-trainee record form has a 60-second duplicate guard.
