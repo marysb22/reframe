@@ -135,6 +135,7 @@ app.use("/api/master-trainer", require("./routes/Mastertrainer"));
 app.use("/api/weekly-reports", require("./routes/weeklyReports"));
 app.use("/api/designer", require("./routes/designer"));
 app.use("/api/chat-rooms", require("./routes/chatRooms"));
+app.use("/api/chat", require("./routes/chat"));
 app.use("/api/ai", require("./routes/ai"));
 app.use("/api", require("./routes/public"));
 

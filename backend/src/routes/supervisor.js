@@ -33,6 +33,7 @@ const {
 const { createNotification, getUserContactInfo } = require("../utils/notifications");
 const { supervisorEmailSql } = require("../utils/masterAccounts");
 const { broadcastDirectMessage, broadcastMessage } = require("../realtime/chatSocket");
+const chatCore = require("../utils/chatCore");
 const { ASSIGNMENT_WITH_SUBMISSION_SELECT, assignmentRowToApi, attachSubmissionHistories } = require("../utils/assignmentsQuery");
 const { MAX_MATERIAL_FILES, attachMaterialFiles, materialFilenames } = require("../utils/materialFiles");
 const { MAX_ATTACHMENTS, whoAmI, allowedRecipients, resolveRecipients, readText, attachBatchInfo } = require("../utils/assignmentBatches");
@@ -2845,6 +2846,7 @@ router.post("/students/:studentId/documents", (req, res) => {
         "SELECT 1 FROM supervisor_students WHERE supervisor_id = ? AND student_id = ?",
         [req.user.id, studentId]
       );
+      await chatCore.syncLegacyRead(db, "dm", chatId, req.user.id);
       if (!assigned.rows.length) {
         fs.unlink(req.file.path, () => {});
         return res.status(403).json({ error: "You are not assigned to this trainee" });
@@ -3327,6 +3329,7 @@ router.post(
       [chatId, req.user.id, content.trim()]
     );
     await db.query("UPDATE chats SET last_message_at = NOW() WHERE id = ?", [chatId]);
+    await chatCore.syncLegacyRead(db, "dm", chatId, req.user.id);
 
     const { rows } = await db.query("SELECT * FROM messages WHERE id = ?", [insert.insertId]);
     const message = toMessage({ ...rows[0], sender_name: req.user.member_code }, req.user.id);
@@ -3346,7 +3349,9 @@ router.post(
         relatedEntityType: "message",
         relatedEntityId: req.user.id,
       });
-      broadcastDirectMessage(req.app.get("io"), studentId, { ...message, isMine: false, senderId: req.user.id }).catch(() => {});
+      const io = req.app.get("io");
+      // After commit, so the recipient can refetch it immediately.
+      res.on("finish", () => { if (res.statusCode < 400) broadcastDirectMessage(io, studentId, { ...message, isMine: false, senderId: req.user.id }).catch(() => {}); });
     } catch (notifyErr) {
       console.error("[supervisor] failed to notify trainee of new message:", notifyErr);
     }
@@ -3394,27 +3399,9 @@ async function loadMyMasterTrainer(db, totId, requestedId) {
 
 /** Find-or-create the Direct Chat room between this ToT and their Master Trainer -- same shape as POST /api/chat-rooms/direct. */
 async function getOrCreateMasterTrainerRoom(db, totId, masterTrainerId, groupId) {
-  const { rows: existing } = await db.query(
-    `SELECT cr.id FROM chat_rooms cr
-       JOIN chat_room_members m1 ON m1.room_id = cr.id AND m1.user_id = ?
-       JOIN chat_room_members m2 ON m2.room_id = cr.id AND m2.user_id = ?
-      WHERE cr.is_direct = TRUE
-      LIMIT 1`,
-    [totId, masterTrainerId]
-  );
-  if (existing.length) return existing[0].id;
-
-  const { rows: nameRows } = await db.query("SELECT full_name FROM supervisors WHERE id = ?", [masterTrainerId]);
-  const name = (nameRows[0] && nameRows[0].full_name) || "Direct message";
-  const room = await db.query("INSERT INTO chat_rooms (name, created_by, group_id, is_direct) VALUES (?, ?, ?, TRUE)", [
-    name,
-    totId,
-    groupId,
-  ]);
-  const roomId = room.insertId;
-  await db.query("INSERT INTO chat_room_members (room_id, user_id, added_by) VALUES (?, ?, ?)", [roomId, totId, totId]);
-  await db.query("INSERT INTO chat_room_members (room_id, user_id, added_by) VALUES (?, ?, ?)", [roomId, masterTrainerId, totId]);
-  return roomId;
+  // Chat 2027: one room per pair (direct_key) -- shared with every other entry point.
+  const { rows: mn } = await db.query("SELECT full_name FROM supervisors WHERE id = ?", [masterTrainerId]);
+  return chatCore.findOrCreateDirectRoom(db, totId, masterTrainerId, groupId, totId, (mn[0] && mn[0].full_name) || "Direct message");
 }
 
 // GET /api/supervisor/master-trainer -- this ToT's own Master Trainer's
@@ -3467,6 +3454,7 @@ router.get(
          WHERE recipient_id = ? AND notification_type = 'message' AND related_entity_id = ? AND is_read = FALSE`,
         [req.user.id, mt.id]
       );
+      await chatCore.syncLegacyRead(db, "room", roomId, req.user.id);
     }
 
     res.json({ roomId, messages: rows.map((r) => toMessage(r, req.user.id)) });
@@ -3495,6 +3483,7 @@ router.post(
       roomId,
       req.user.id,
     ]);
+    await chatCore.syncLegacyRead(db, "room", roomId, req.user.id);
 
     const { rows } = await db.query("SELECT * FROM chat_room_messages WHERE id = ?", [insert.insertId]);
     const message = toMessage({ ...rows[0], sender_name: req.user.member_code }, req.user.id);
@@ -3510,7 +3499,8 @@ router.post(
         relatedEntityType: "message",
         relatedEntityId: req.user.id,
       });
-      broadcastMessage(req.app.get("io"), roomId, { ...message, senderId: req.user.id }).catch(() => {});
+      const io = req.app.get("io");
+      res.on("finish", () => { if (res.statusCode < 400) broadcastMessage(io, roomId, { ...message, senderId: req.user.id }).catch(() => {}); });
     } catch (notifyErr) {
       console.error("[supervisor] failed to notify Master Trainer of new message:", notifyErr);
     }

@@ -106,7 +106,13 @@ function attach(server) {
  *  appends the message locally from the POST response, so their own
  *  channel is explicitly excluded. */
 async function broadcastMessage(io, roomId, message) {
-  const { rows } = await pool.query("SELECT user_id FROM chat_room_members WHERE room_id = ?", [roomId]);
+  // Chat 2027 (048): a member added after this message was sent never
+  // receives it (history_from_message_id = their membership's start).
+  const { chatFeatures } = require("../utils/chatCore");
+  const v048 = (await chatFeatures(pool)).v048;
+  const { rows } = v048
+    ? await pool.query("SELECT user_id FROM chat_room_members WHERE room_id = ? AND COALESCE(history_from_message_id, 0) < ?", [roomId, Number(message.id) || 0])
+    : await pool.query("SELECT user_id FROM chat_room_members WHERE room_id = ?", [roomId]);
   rows.forEach((r) => {
     if (Number(r.user_id) !== Number(message.senderId)) {
       io.to(userChannel(r.user_id)).emit("newMessage", { roomId, message });
@@ -136,4 +142,11 @@ async function evictMember(io, roomId, userId) {
   });
 }
 
-module.exports = { attach, broadcastMessage, broadcastDirectMessage, evictMember };
+/** Chat 2027: one event to each listed user's own channel (every open tab).
+ *  Callers pass ids already filtered by membership + history rule. */
+function emitToUsers(io, userIds, event, payload) {
+  if (!io) return;
+  [...new Set(userIds.map(Number))].forEach((id) => io.to(userChannel(id)).emit(event, payload));
+}
+
+module.exports = { attach, broadcastMessage, broadcastDirectMessage, evictMember, emitToUsers };

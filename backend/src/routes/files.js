@@ -409,14 +409,22 @@ const AUTHORIZERS = Object.assign(Object.create(null), {
   },
 
   chat: async (user, filename) => {
-    const { rows } = await pool.query("SELECT room_id FROM chat_room_messages WHERE attachment_filename = ?", [
-      filename,
-    ]);
+    const v048 = (await require("../utils/chatCore").chatFeatures(pool)).v048;
+    const { rows } = await pool.query(
+      `SELECT id, room_id${v048 ? ", deleted_at" : ""} FROM chat_room_messages WHERE attachment_filename = ?`,
+      [filename]
+    );
     if (!rows.length) return false;
     if (user.role === "admin") return true;
+    // Chat 2027: the file of an unsent message is gone for everyone.
+    if (v048 && rows[0].deleted_at) return false;
+    // Current member only and (048) only for a message inside their current
+    // membership period: a removed/re-added member can't fetch older files.
     const { rows: memberRows } = await pool.query(
-      "SELECT 1 FROM chat_room_members WHERE room_id = ? AND user_id = ?",
-      [rows[0].room_id, user.id]
+      v048
+        ? "SELECT 1 FROM chat_room_members WHERE room_id = ? AND user_id = ? AND COALESCE(history_from_message_id, 0) < ?"
+        : "SELECT 1 FROM chat_room_members WHERE room_id = ? AND user_id = ?",
+      v048 ? [rows[0].room_id, user.id, rows[0].id] : [rows[0].room_id, user.id]
     );
     return memberRows.length > 0;
   },
