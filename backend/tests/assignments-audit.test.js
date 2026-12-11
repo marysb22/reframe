@@ -163,7 +163,7 @@ async function main() {
   await setup();
 
   console.log("\nLifecycle rules (unit)");
-  await test("recipientState: precedence graded > returned > submitted > completed > overdue > pending", async () => {
+  await test("recipientState: precedence graded > completed (manual) > returned > submitted > overdue > pending", async () => {
     const today = "2030-05-10";
     eq(recipientState({ dueDate: "2030-05-01", latestStatus: "graded" }, today).status, "graded", "graded");
     eq(recipientState({ dueDate: "2030-05-01", latestStatus: "returned" }, today).status, "returned", "returned");
@@ -175,6 +175,19 @@ async function main() {
     eq(recipientState({ dueDate: "2030-05-01", latestStatus: "submitted", latestSubmittedAt: "2030-05-02 09:00:00" }, today).late, true, "late");
     eq(recipientState({ dueDate: "2030-05-01", latestStatus: "submitted", latestSubmittedAt: "2030-05-01 23:59:59" }, today).late, false, "same day is on time");
     eq(isLate(null, "2030-01-01"), false, "no submission");
+    // A trainer who closed a row by hand (old record form) keeps it Completed
+    // even if an un-graded attempt exists -- as every screen showed before.
+    eq(recipientState({ dueDate: "2030-05-01", assignmentStatus: "completed", latestStatus: "submitted" }, today).status, "completed", "manual completed beats an un-graded attempt");
+    eq(recipientState({ dueDate: "2030-05-01", assignmentStatus: "completed", latestStatus: "graded" }, today).status, "graded", "graded stays graded");
+    eq(recipientState({ dueDate: "2030-05-01", assignmentStatus: "submitted", latestStatus: "returned" }, today).status, "returned", "returned");
+    // Historical rows: stored 'overdue'/'submitted' without any attempt are derived from the date only.
+    eq(recipientState({ dueDate: "2030-05-20", assignmentStatus: "overdue" }, today).status, "pending", "stored overdue, future date");
+    eq(recipientState({ dueDate: null, assignmentStatus: "submitted" }, today).status, "pending", "stored submitted, no attempt");
+    // late follows the CURRENT deadline
+    eq(recipientState({ dueDate: "2030-05-01", latestStatus: "submitted", latestSubmittedAt: "2030-05-03 10:00:00" }, today).late, true, "late before extension");
+    eq(recipientState({ dueDate: "2030-05-05", latestStatus: "submitted", latestSubmittedAt: "2030-05-03 10:00:00" }, today).late, false, "on time after extension");
+    // day boundary: due today is not overdue; 00:00:00 the next day is late
+    eq(recipientState({ dueDate: "2030-05-09", latestStatus: "submitted", latestSubmittedAt: "2030-05-10 00:00:00" }, today).late, true, "midnight after due day");
   });
   await test("summarize: every recipient counted once; submitted + notSubmitted = assigned", async () => {
     const c = summarize([{ status: "pending" }, { status: "overdue", late: true }, { status: "submitted", late: true }, { status: "returned" }, { status: "graded" }, { status: "completed" }]);
@@ -308,6 +321,50 @@ async function main() {
     const a = await pool.query("SELECT old_values FROM audit_logs WHERE entity_type = 'assignment_submissions' AND entity_id = ? AND action = 'assignment graded' ORDER BY id DESC LIMIT 1", [sub.id]);
     assert(/"score":s*"?15/.test(typeof a.rows[0].old_values === "string" ? a.rows[0].old_values : JSON.stringify(a.rows[0].old_values)), "old score kept in audit");
     eq((await outboxFor(`asg-grade:${sub.id}:`)).length, 2, "second email event");
+    // back to the first value: a real change again -> a third email
+    eq((await api("PUT", `/supervisor/assignments/${row.id}/grade`, T.mtA, { score: 15, feedback: "Fine" })).status, 200, "regrade back");
+    eq((await outboxFor(`asg-grade:${sub.id}:`)).length, 3, "third email event (keyed by the change, not the value)");
+  });
+  await test("Lifecycle end to end: late submit -> return -> resubmit -> grade; counts follow each step", async () => {
+    const r = await create("totA1", { title: `${P} Lifecycle`, recipients: { kind: "trainees", studentIds: [fx.trA2] }, dueDate: "2099-01-01" });
+    const row = (await rowsOfBatch(r.body.batchId))[0];
+    await pool.query("UPDATE assignments SET due_date = CURDATE() - INTERVAL 1 DAY WHERE id = ?", [row.id]);
+    const st = async () => (await api("GET", `/supervisor/assignment-overview/b${r.body.batchId}/recipients`, T.totA1)).body;
+    eq((await st()).recipients[0].state, "overdue", "overdue");
+    eq((await submit(row.id, "trA2", "late1.pdf")).status, 201, "late submit");
+    let b = await st();
+    eq(b.recipients[0].state, "submitted", "submitted");
+    eq(b.recipients[0].late, true, "late");
+    eq(b.counts.overdue, 0, "no longer overdue");
+    eq(b.counts.lateSubmissions, 1, "late counted");
+    eq((await api("PUT", `/supervisor/assignments/${row.id}/return`, T.totA1, { feedback: "More detail" })).status, 200, "return");
+    eq((await st()).recipients[0].state, "returned", "returned");
+    eq((await submit(row.id, "trA2", "late2.pdf")).status, 201, "resubmit");
+    b = await st();
+    eq(b.recipients[0].state, "submitted", "resubmitted");
+    eq(b.recipients[0].versions, 2, "2 versions");
+    eq((await api("PUT", `/supervisor/assignments/${row.id}/grade`, T.totA1, { score: 9 })).status, 200, "grade");
+    b = await st();
+    eq(b.recipients[0].state, "graded", "graded");
+    eq(b.counts.graded, 1, "graded count");
+    eq(b.counts.submitted + b.counts.notSubmitted, b.counts.assigned, "reconciles");
+    // moving the deadline past the attempts removes "late"; nothing stored changes
+    await pool.query("UPDATE assignments SET due_date = CURDATE() + INTERVAL 5 DAY WHERE id = ?", [row.id]);
+    b = await st();
+    eq(b.recipients[0].late, false, "not late after extension");
+    eq(b.recipients[0].state, "graded", "still graded");
+  });
+  await test("A row closed by hand (legacy status=completed) with an un-graded attempt counts as completed, not 'to review'", async () => {
+    const r = await create("totA1", { title: `${P} ManualClose`, recipients: { kind: "trainees", studentIds: [fx.trA1] } });
+    const row = (await rowsOfBatch(r.body.batchId))[0];
+    eq((await submit(row.id, "trA1", "m.pdf")).status, 201, "submit");
+    eq((await api("PUT", `/supervisor/records/assignment/${row.id}`, T.totA1, { status: "completed" })).status, 200, "closed by hand");
+    const b = (await api("GET", `/supervisor/assignment-overview/b${r.body.batchId}/recipients`, T.totA1)).body;
+    eq(b.recipients[0].state, "completed", "completed");
+    eq(b.counts.awaitingReview, 0, "not waiting for review");
+    eq(b.counts.completed, 1, "completed count");
+    eq(b.counts.submitted, 1, "still counted as having submitted");
+    eq(b.counts.notSubmitted, 0, "not 'not submitted'");
   });
 
   console.log("\nIsolation / IDOR");
@@ -420,6 +477,19 @@ async function main() {
   });
 
   console.log("\nLegacy record routes");
+  await test("Legacy single-trainee create: an identical repeat within a minute is refused (409); a different title is not", async () => {
+    const body = { recordType: "assignment", title: `${P} Legacy hi`, date: "2099-03-01", content: "x" };
+    const a = await api("POST", `/supervisor/students/${fx.trA1}/records`, T.totA1, body);
+    assert(a.status === 200 || a.status === 201, `first: ${a.status}`);
+    const b = await api("POST", `/supervisor/students/${fx.trA1}/records`, T.totA1, body);
+    eq(b.status, 409, "repeat");
+    const c = await api("POST", `/supervisor/students/${fx.trA1}/records`, T.totA1, { ...body, title: `${P} Legacy other` });
+    assert(c.status === 200 || c.status === 201, `different title: ${c.status}`);
+    const n = await pool.query("SELECT COUNT(*) AS n FROM assignments WHERE student_id = ? AND title = ?", [fx.trA1, `${P} Legacy hi`]);
+    eq(Number(n.rows[0].n), 1, "one row");
+    const id = (await pool.query("SELECT id FROM assignments WHERE student_id = ? AND title = ?", [fx.trA1, `${P} Legacy hi`])).rows[0].id;
+    eq((await outboxFor(`asg-new:${id}`)).length, 1, "tracked email for the legacy create");
+  });
   await test("PUT /records/assignment with an unknown status -> 400 (was a 500 from the CHECK constraint)", async () => {
     const row = await rowFor(batchMain, fx.trA3);
     const r = await api("PUT", `/supervisor/records/assignment/${row.id}`, T.mtA, { status: "graded" });

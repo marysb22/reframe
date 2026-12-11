@@ -382,6 +382,23 @@ router.post(
         if (status != null && status !== "" && !LEGACY_ASSIGNMENT_STATUSES.includes(status)) {
           return res.status(400).json({ error: "Status must be 'pending', 'submitted' or 'completed'" });
         }
+        // Duplicate-submission guard, same pattern as sessions above: the
+        // same trainer giving the same trainee the same title + deadline
+        // twice within a minute is a double click or a retry (this single-
+        // trainee form has no request key), never a second assignment.
+        const { rows: dupeAssignmentRows } = await db.query(
+          `SELECT id FROM assignments
+           WHERE student_id = ? AND supervisor_id = ? AND title = ? AND due_date <=> ?
+             AND created_at >= NOW() - INTERVAL 60 SECOND`,
+          [studentId, req.user.id, title || "Untitled assignment", date || null]
+        );
+        if (dupeAssignmentRows.length) {
+          return res.status(409).json({
+            error: "This assignment was just added for this trainee. Refresh and check the list before adding it again.",
+            code: "duplicate_assignment",
+            existingId: dupeAssignmentRows[0].id,
+          });
+        }
         const insert = await db.query(
           `INSERT INTO assignments (student_id, supervisor_id, title, description, due_date, status)
            VALUES (?,?,?,?,?,?)`,
@@ -432,8 +449,10 @@ router.post(
         email: {
           template: "newAssignment",
           data: { assignmentTitle: title || "Untitled assignment", trainerName: (trainer && trainer.fullName) || "Your trainer", dueDate: date },
+          eventKey: `asg-new:${insertedId}`,
         },
       });
+      kickOutboxAfter(res);
     } else if (recordType === "training_session" || recordType === "supervision_session" || recordType === "hour_session") {
       const trainer = await getUserContactInfo(db, req.user.id);
       await createNotification(db, {
@@ -2647,10 +2666,6 @@ function readFeedback(v) {
   return { value: t || null };
 }
 
-function shortHash(str) {
-  return require("crypto").createHash("sha1").update(String(str)).digest("hex").slice(0, 12);
-}
-
 // PUT /api/supervisor/assignments/:id/grade  { score, feedback }
 router.put(
   "/assignments/:id/grade",
@@ -2679,7 +2694,7 @@ router.put(
       [score.value, feedback.value, req.user.id, latest.id]
     );
     await db.query("UPDATE assignments SET status = 'completed', updated_at = NOW() WHERE id = ?", [assignment.id]);
-    await db.query(
+    const gradeAudit = await db.query(
       "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, old_values, new_values) VALUES (?, 'assignment graded', 'assignment_submissions', ?, ?, ?)",
       [req.user.id, latest.id, JSON.stringify({ status: latest.status, score: latest.score, feedback: latest.feedback }), JSON.stringify({ score: score.value, feedback: feedback.value })]
     );
@@ -2693,7 +2708,10 @@ router.put(
       email: {
         template: "assignmentGraded",
         data: { assignmentTitle: assignment.title, score: score.value, feedback: feedback.value },
-        eventKey: `asg-grade:${latest.id}:${shortHash(`${score.value}|${feedback.value}`)}`,
+        // One email per real change: keyed by the audit row of THIS change,
+        // so 15 -> 16 -> 15 emails three times, while a retried identical
+        // request never gets here (returns "unchanged" above).
+        eventKey: `asg-grade:${latest.id}:${gradeAudit.insertId}`,
       },
     });
     kickOutboxAfter(res);
@@ -2725,7 +2743,7 @@ router.put(
       [feedback.value, req.user.id, latest.id]
     );
     await db.query("UPDATE assignments SET status = 'submitted', updated_at = NOW() WHERE id = ?", [assignment.id]);
-    await db.query(
+    const returnAudit = await db.query(
       "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, old_values, new_values) VALUES (?, 'assignment returned for editing', 'assignment_submissions', ?, ?, ?)",
       [req.user.id, latest.id, JSON.stringify({ status: latest.status, score: latest.score, feedback: latest.feedback }), JSON.stringify({ feedback: feedback.value })]
     );
@@ -2739,7 +2757,7 @@ router.put(
       email: {
         template: "assignmentReturned",
         data: { assignmentTitle: assignment.title, feedback: feedback.value },
-        eventKey: `asg-return:${latest.id}:${shortHash(feedback.value)}`,
+        eventKey: `asg-return:${latest.id}:${returnAudit.insertId}`,
       },
     });
     kickOutboxAfter(res);

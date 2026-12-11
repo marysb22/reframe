@@ -65,6 +65,7 @@ async function loadScopeRows(db, scopeSql, scopeParams) {
     );
     r.state = s.status;
     r.late = s.late;
+    r.hasAttempt = s.hasAttempt;
   }
   return { rows, today };
 }
@@ -97,7 +98,7 @@ function describeGroup(g) {
   const first = g.rows.reduce((m, r) => (r.id < m.id ? r : m), g.rows[0]);
   const created = g.rows.reduce((m, r) => (String(r.created_at) < m ? String(r.created_at) : m), String(first.created_at));
   const updated = g.rows.reduce((m, r) => (String(r.updated_at) > m ? String(r.updated_at) : m), String(first.updated_at));
-  const counts = summarize(g.rows.map((r) => ({ status: r.state, late: r.late })));
+  const counts = summarize(g.rows.map((r) => ({ status: r.state, late: r.late, hasAttempt: r.hasAttempt })));
   return {
     key: g.key,
     batchId: g.batchId,
@@ -127,7 +128,7 @@ async function buildOverview(db, { scopeSql, scopeParams, query }) {
   const groups = groupRows(rows);
 
   // Totals over everything in scope (never affected by the filters).
-  const allStates = rows.map((r) => ({ status: r.state, late: r.late }));
+  const allStates = rows.map((r) => ({ status: r.state, late: r.late, hasAttempt: r.hasAttempt }));
   const c = summarize(allStates);
   let submissionVersions = 0;
   if (rows.length) {
@@ -269,6 +270,7 @@ async function loadRecipients(db, { scopeSql, scopeParams, key, state, search })
       group: r.group_name || null,
       state: s.status,
       late: s.late,
+      hasAttempt: s.hasAttempt,
       submittedAt: r.latest_submitted_at || null,
       versions: versions.get(Number(r.id)) || 0,
       submissionId: r.submission_id || null,
@@ -280,7 +282,7 @@ async function loadRecipients(db, { scopeSql, scopeParams, key, state, search })
       updatedAt: r.updated_at,
     };
   });
-  const counts = summarize(recipients.map((r) => ({ status: r.state, late: r.late })));
+  const counts = summarize(recipients.map((r) => ({ status: r.state, late: r.late, hasAttempt: r.hasAttempt })));
   if (state) recipients = recipients.filter((r) => r.state === state);
   if (search) recipients = recipients.filter((r) => String(r.name || "").toLowerCase().includes(search));
   return { key, title: rows[0].title, dueDate: day(rows[0].due_date), today, counts, recipients };

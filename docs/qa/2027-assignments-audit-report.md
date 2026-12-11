@@ -32,13 +32,17 @@ Everything lives in `backend/src/utils/assignmentLifecycle.js`. The API returns 
 | state | rule (first that applies) |
 |---|---|
 | `graded` | the latest attempt is graded |
+| `completed` | closed by hand by the trainer (legacy manual status), not graded |
 | `returned` | the latest attempt was returned for editing |
 | `submitted` | the latest attempt is waiting for review |
-| `completed` | no attempt, but the row was marked complete (legacy manual status) |
 | `overdue` | no attempt and the deadline has passed (database `CURDATE()`) |
 | `pending` | otherwise |
 
-`late` is separate and permanent: it is set when the attempt's day is after the due date.
+`late` is separate. It is set when the latest attempt's day is after the **current** due date, so extending a deadline clears it.
+
+Submitted / Not submitted counts follow `hasAttempt` (whether any attempt exists), not the state.
+
+See `2027-assignments-readiness-review.md` for the changes made after review.
 
 Transitions are enforced under a row lock:
 - **submit**: allowed when there is no attempt or the latest is `returned`.

@@ -7276,8 +7276,13 @@ function cancelEditRecord() {
   renderRecordPanel(document.getElementById("sdPanels"), activeTab);
 }
 
+let recordFormSaving = false;
 async function submitRecordForm(e, type) {
   e.preventDefault();
+  // One save at a time: a second click while the first is still in flight
+  // used to create the entry twice (the server also refuses an identical
+  // assignment within a minute -- see POST /students/:id/records).
+  if (recordFormSaving) return;
   // `type` may be a synthetic dynamic-hour-type tab key -- resolve to the
   // real backend recordType (and its hourTypeCode, if any) before sending.
   const config = RECORD_TYPES[type];
@@ -7309,11 +7314,17 @@ async function submitRecordForm(e, type) {
     : `/supervisor/students/${currentStudentId}/records`;
   const method = editingRecordId ? "PUT" : "POST";
 
-  const result = await apiRequest(url, {
-    method,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+  recordFormSaving = true;
+  let result;
+  try {
+    result = await apiRequest(url, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } finally {
+    recordFormSaving = false;
+  }
 
   if (result) {
     showToast(editingRecordId ? "Entry updated" : "Entry added", "success");
@@ -8106,8 +8117,10 @@ function openAssignmentModal(assignment) {
   openModal("assignmentModal");
 }
 
-function editAssignment(id) {
-  const a = allAssignments.find((x) => x.id === id);
+// The Assignments list is one row per assignment now (no per-recipient
+// cache), so the calendar's "open this assignment" fetches the row itself.
+async function editAssignment(id) {
+  const a = allAssignments.find((x) => x.id === id) || (await apiRequest(`/supervisor/assignments/${Number(id)}`));
   if (a) openAssignmentModal(a);
 }
 

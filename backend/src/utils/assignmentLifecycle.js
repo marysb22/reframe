@@ -12,10 +12,17 @@
 //   submitted  latest attempt waiting for review
 //   returned   For Editing: latest attempt sent back; trainee may resubmit
 //   graded     latest attempt graded
-//   completed  marked complete without any submission (legacy manual status)
-// `late` is separate and permanent: an attempt is late when its day is
-// after the due date (dates compared as 'YYYY-MM-DD' strings in the
-// database's own time zone -- dateStrings, no Node conversion).
+//   completed  marked complete by the trainer (legacy manual status) and not
+//              graded -- with or without an attempt. Grading sets the row to
+//              'completed' too but is reported as 'graded'; returning and
+//              (re)submitting set it back to 'submitted', so a stored
+//              'completed' next to an un-graded attempt only exists when a
+//              trainer closed it by hand (old record form). Before this audit
+//              every screen showed such a row as Completed; that is kept.
+// `late`: the latest attempt's day is after the CURRENT due date (dates
+// compared as 'YYYY-MM-DD' strings in the database's own time zone --
+// dateStrings, no Node conversion). Moving the deadline therefore changes
+// `late` for attempts already made; nothing about it is stored.
 //
 // Allowed transitions (enforced by the routes, under a row lock):
 //   submit:  none | returned  -> submitted      (submitted: idempotent retry;
@@ -43,19 +50,23 @@ function recipientState(r, today) {
   const due = day(r.dueDate);
   let status;
   if (r.latestStatus === "graded") status = "graded";
+  else if (r.assignmentStatus === "completed") status = "completed";
   else if (r.latestStatus === "returned") status = "returned";
   else if (r.latestStatus) status = "submitted";
-  else if (r.assignmentStatus === "completed") status = "completed";
   else if (due && due < day(today)) status = "overdue";
   else status = "pending";
-  return { status, late: r.latestSubmittedAt ? isLate(r.latestSubmittedAt, due) : status === "overdue" };
+  return { status, late: r.latestSubmittedAt ? isLate(r.latestSubmittedAt, due) : status === "overdue", hasAttempt: !!r.latestStatus };
 }
 
-/** Counts for a list of recipient states. Every recipient is counted once. */
+/** Counts for a list of recipient states. Every recipient is counted once.
+ *  submitted / notSubmitted = has / has no attempt at all (`hasAttempt`),
+ *  independent of the state -- a row closed by hand after an attempt is
+ *  "completed" AND "submitted". */
 function summarize(states) {
   const c = { assigned: states.length, submitted: 0, notSubmitted: 0, awaitingReview: 0, returned: 0, graded: 0, overdue: 0, lateSubmissions: 0, completed: 0, pending: 0 };
   for (const s of states) {
-    if (["submitted", "returned", "graded"].includes(s.status)) c.submitted++;
+    const has = s.hasAttempt !== undefined ? s.hasAttempt : ["submitted", "returned", "graded"].includes(s.status);
+    if (has) c.submitted++;
     else c.notSubmitted++;
     if (s.status === "submitted") c.awaitingReview++;
     if (s.status === "returned") c.returned++;

@@ -2460,6 +2460,7 @@ router.get(
                 status: legacyStatus,
                 state: st.status,
                 late: st.late,
+                hasAttempt: st.hasAttempt,
                 studentName: r.student_name,
                 totId: r.tot_id,
                 trainerName: r.trainer_name,
@@ -2468,7 +2469,7 @@ router.get(
         const filtered = req.query.status
             ? assignments.filter((a) => a.status === req.query.status || a.state === req.query.status)
             : assignments;
-        const c = summarize(assignments.map((a) => ({ status: a.state, late: a.late })));
+        const c = summarize(assignments.map((a) => ({ status: a.state, late: a.late, hasAttempt: a.hasAttempt })));
         const completed = c.graded + c.completed;
         const assignmentCount = countAssignments(rows);
 
