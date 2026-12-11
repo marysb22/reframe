@@ -21,7 +21,7 @@ function toMessage(row) {
     senderId: row.sender_id,
     senderName: row.sender_name,
     senderPhoto: row.sender_photo,
-    content: row.deleted_at ? null : row.content,
+    content: row.deleted_at ? "Message unsent" : row.content,
     unsent: !!row.deleted_at,
     attachment: row.attachment_filename && !row.deleted_at
       ? {

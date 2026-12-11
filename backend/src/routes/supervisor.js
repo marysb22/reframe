@@ -3271,7 +3271,7 @@ router.get(
   "/messages/previews",
   asyncRoute(async (req, res, db) => {
     const { rows } = await db.query(
-      `SELECT c.student_id, lm.content, lm.created_at
+      `SELECT c.student_id, lm.*
        FROM chats c
        LEFT JOIN messages lm ON lm.id = (
          SELECT id FROM messages m2 WHERE m2.chat_id = c.id ORDER BY m2.created_at DESC, m2.id DESC LIMIT 1
@@ -3282,7 +3282,7 @@ router.get(
     const previews = {};
     rows.forEach((r) => {
       if (r.student_id == null) return;
-      previews[r.student_id] = r.created_at ? { content: r.content, createdAt: r.created_at } : null;
+      previews[r.student_id] = r.created_at ? { content: r.deleted_at ? "Message unsent" : r.content, createdAt: r.created_at } : null;
     });
 
     // The Master Trainer conversation is a separate table entirely
@@ -3292,7 +3292,7 @@ router.get(
     // One conversation per Master Trainer of the Group (there may be several).
     for (const mt of await loadMyMasterTrainers(db, req.user.id)) {
       const { rows: mtRows } = await db.query(
-        `SELECT crm.content, crm.created_at
+        `SELECT crm.*
          FROM chat_room_members me
          JOIN chat_rooms r ON r.id = me.room_id AND r.is_direct = TRUE
          JOIN chat_room_members other ON other.room_id = r.id AND other.user_id = ?
@@ -3303,7 +3303,7 @@ router.get(
         [mt.id, req.user.id]
       );
       if (mtRows.length) {
-        previews[mt.id] = mtRows[0].created_at ? { content: mtRows[0].content, createdAt: mtRows[0].created_at } : null;
+        previews[mt.id] = mtRows[0].created_at ? { content: mtRows[0].deleted_at ? "Message unsent" : mtRows[0].content, createdAt: mtRows[0].created_at } : null;
       }
     }
 

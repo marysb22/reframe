@@ -350,7 +350,7 @@ router.get(
     "/messages/previews",
     asyncRoute(async (req, res, db) => {
         const { rows } = await db.query(
-            `SELECT other.user_id AS tot_id, lm.content, lm.created_at
+            `SELECT other.user_id AS tot_id, lm.*
        FROM chat_room_members me
        JOIN chat_rooms r ON r.id = me.room_id AND r.is_direct = TRUE
        JOIN chat_room_members other ON other.room_id = r.id AND other.user_id != me.user_id
@@ -362,7 +362,7 @@ router.get(
         );
         const previews = {};
         rows.forEach((r) => {
-            previews[r.tot_id] = r.created_at ? { content: r.content, createdAt: r.created_at } : null;
+            previews[r.tot_id] = r.created_at ? { content: r.deleted_at ? "Message unsent" : r.content, createdAt: r.created_at } : null;
         });
         res.json({ previews });
     })

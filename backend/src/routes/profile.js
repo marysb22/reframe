@@ -1318,7 +1318,7 @@ router.get(
   requireStudent,
   asyncRoute(async (req, res, db) => {
     const { rows } = await db.query(
-      `SELECT c.supervisor_id, lm.content, lm.created_at
+      `SELECT c.supervisor_id, lm.*
        FROM chats c
        LEFT JOIN messages lm ON lm.id = (
          SELECT id FROM messages m2 WHERE m2.chat_id = c.id ORDER BY m2.created_at DESC, m2.id DESC LIMIT 1
@@ -1328,7 +1328,7 @@ router.get(
     );
     const previews = {};
     rows.forEach((r) => {
-      previews[r.supervisor_id] = r.created_at ? { content: r.content, createdAt: r.created_at } : null;
+      previews[r.supervisor_id] = r.created_at ? { content: r.deleted_at ? "Message unsent" : r.content, createdAt: r.created_at } : null;
     });
     res.json({ previews });
   })
