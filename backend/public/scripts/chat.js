@@ -59,7 +59,6 @@
   function linkify(escaped) {
     return escaped.replace(/\bhttps?:\/\/[^\s<]+[^\s<.,;:!?)\]'"]/g, (url) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`);
   }
-  const initials = (name) => String(name || "?").trim().split(/\s+/).slice(0, 2).map((w) => w[0] || "").join("").toUpperCase() || "?";
   const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : "c" + Date.now().toString(36) + Math.random().toString(36).slice(2, 12));
   const toDate = (v) => (v instanceof Date ? v : new Date(v));
   const timeOf = (v) => toDate(v).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -83,7 +82,7 @@
   const fileSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
   function avatar(name, photo, { group = false, online = false, sm = false } = {}) {
     const inner = photo && !group ? `<img data-photo="${esc(photo)}" alt="" hidden>` : "";
-    return `<span class="rc-avatar${group ? " group" : ""}${sm ? " sm" : ""}">${group ? '<i class="fa-solid fa-users"></i>' : esc(initials(name))}${inner}${online ? '<span class="rc-online" title="Online"></span>' : ""}</span>`;
+    return `<span class="rc-avatar${group ? " group" : ""}${sm ? " sm" : ""}${online ? " online" : ""}"${online ? ' title="Online"' : ""}><i class="fa-solid ${group ? "fa-users" : "fa-user"}" aria-hidden="true"></i>${inner}</span>`;
   }
 
   // ---------- state ----------
@@ -122,9 +121,12 @@
     el.innerHTML = `
       <aside class="rc-side" aria-label="Conversations">
         <div class="rc-side-head">
-          <label class="rc-search"><i class="fa-solid fa-magnifying-glass"></i><input type="search" placeholder="Search" aria-label="Search conversations" data-rc="search"></label>
-          <button type="button" class="rc-icon-btn" data-rc="new" title="New message" aria-label="New message"><i class="fa-solid fa-pen-to-square"></i></button>
-          ${isSupervisor() ? '<button type="button" class="rc-icon-btn" data-rc="new-group" title="New group" aria-label="New group"><i class="fa-solid fa-users"></i></button>' : ""}
+          <div class="rc-side-title">
+            <h2>Chats</h2>
+            <button type="button" class="rc-icon-btn" data-rc="new" title="New message" aria-label="New message"><i class="fa-solid fa-pen-to-square"></i></button>
+            ${isSupervisor() ? '<button type="button" class="rc-icon-btn" data-rc="new-group" title="New group" aria-label="New group"><i class="fa-solid fa-user-group"></i></button>' : ""}
+          </div>
+          <label class="rc-search"><i class="fa-solid fa-magnifying-glass"></i><input type="search" placeholder="Search chats" aria-label="Search conversations" data-rc="search"></label>
         </div>
         <div class="rc-filters" role="tablist">
           <button type="button" class="rc-filter active" data-filter="all">All</button>
@@ -134,7 +136,7 @@
         <ul class="rc-list" data-rc="list"><li class="rc-list-empty">Loading…</li></ul>
       </aside>
       <main class="rc-main">
-        <div class="rc-empty" data-rc="empty"><i class="fa-regular fa-comments"></i>Select a conversation or start a new one.</div>
+        <div class="rc-empty rc-welcome" data-rc="empty"><span class="rc-welcome-icon"><i class="fa-regular fa-comments"></i></span><strong>Your messages</strong><span>Choose a chat on the left, or start a new one with the pen button.</span></div>
         <div class="rc-conn" data-rc="conn" hidden>Reconnecting… messages will sync automatically.</div>
         <header class="rc-head" data-rc="head" hidden></header>
         <div class="rc-scroll" data-rc="scroll" hidden><button type="button" class="rc-older" data-rc="older" hidden>Load earlier messages</button><div data-rc="msgs"></div></div>
@@ -145,7 +147,7 @@
           <div class="rc-compose-row">
             <button type="button" class="rc-icon-btn" data-rc="attach" title="Attach a file" aria-label="Attach a file" hidden><i class="fa-solid fa-paperclip"></i></button>
             <input type="file" data-rc="file" hidden>
-            <textarea class="rc-input" data-rc="input" rows="1" maxlength="4000" placeholder="Write a message…" aria-label="Message"></textarea>
+            <textarea class="rc-input" data-rc="input" rows="1" maxlength="4000" placeholder="Type a message" aria-label="Message"></textarea>
             <button type="submit" class="rc-send" data-rc="send" title="Send" aria-label="Send" disabled><i class="fa-solid fa-paper-plane"></i></button>
           </div>
           <div class="rc-hint" data-rc="hint" hidden></div>
@@ -228,7 +230,7 @@
   function fitHeight() {
     if (!S.el || S.el.offsetParent === null) return;
     const top = S.el.getBoundingClientRect().top + window.scrollY;
-    S.el.style.height = Math.max(420, Math.round(window.innerHeight - top - 20)) + "px";
+    S.el.style.height = Math.max(420, Math.round(window.innerHeight - top - 24)) + "px";
   }
   function updateSendState() {
     $("send").disabled = !($("input").value.trim() || S.file);
@@ -288,7 +290,7 @@
       return `<li><button type="button" class="rc-item${c.key === S.active ? " active" : ""}${c.unread ? " unread" : ""}" data-key="${esc(c.key)}">
           ${avatar(c.title, c.photo, { group: c.type === "group", online: c.type === "direct" && S.online.has(c.peerId) })}
           <span class="rc-item-body">
-            <span class="rc-item-top"><span class="rc-item-name">${esc(c.title)}${c.peerRole ? ` <span class="rc-item-role">· ${esc(c.peerRole)}</span>` : ""}${c.earlier ? ' <span class="rc-item-role">· Earlier thread</span>' : ""}</span><span class="rc-item-time">${esc(shortTime(last ? last.createdAt : null))}</span></span>
+            <span class="rc-item-top"><span class="rc-item-name">${esc(c.title)}${c.earlier ? ' <span class="rc-tag">Earlier</span>' : ""}</span><span class="rc-item-time">${esc(shortTime(last ? last.createdAt : null))}</span></span>
             <span class="rc-item-bottom"><span class="rc-item-last">${preview || '<span style="opacity:.7">No messages yet</span>'}</span>${c.unread ? `<span class="rc-badge">${c.unread > 99 ? "99+" : c.unread}</span>` : ""}</span>
           </span></button></li>`;
     }).join("");
@@ -371,7 +373,8 @@
     if (typing) sub = `<span class="rc-dots"><span></span><span></span><span></span></span> ${esc(typing)}`;
     else if (c.type === "group") sub = `${c.memberCount} members`;
     else if (c.earlier) sub = `${esc(c.peerRole || "")} · Earlier thread (read only)`;
-    else sub = `${esc(c.peerRole || "")}${S.online.has(c.peerId) ? `${c.peerRole ? " · " : ""}Online` : ""}`;
+    else if (S.online.has(c.peerId)) sub = `<span class="rc-on">Online</span>${c.peerRole ? ` · ${esc(c.peerRole)}` : ""}`;
+    else sub = esc(c.peerRole || "");
     $("head").innerHTML = `
       <button type="button" class="rc-icon-btn rc-back" data-rc="back" aria-label="Back"><i class="fa-solid fa-arrow-left"></i></button>
       ${avatar(c.title, c.photo, { group: c.type === "group", online: c.type === "direct" && S.online.has(c.peerId) })}
