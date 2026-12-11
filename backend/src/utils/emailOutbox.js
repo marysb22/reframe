@@ -24,7 +24,7 @@
 // break anything.
 
 const { pool } = require("../db");
-const { sendEmail, isEmailConfigured } = require("./mailer");
+const { sendEmail, isEmailConfigured, redactSecrets } = require("./mailer");
 const { renderEmailTemplate } = require("./emailTemplates");
 const { schemaFeatures } = require("./assignmentLifecycle");
 
@@ -34,8 +34,10 @@ const POLL_MS = 30 * 1000;
 const STALE_SENDING_MINUTES = 10;
 
 function trimError(msg) {
-  return String(msg || "").slice(0, 500);
+  return redactSecrets(String(msg || "")).slice(0, 500);
 }
+
+const TEST_TO = /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]+$/;
 
 async function contactFor(db, userId) {
   // Required lazily: notifications.js requires this module.
@@ -82,7 +84,11 @@ async function deliverOne(row) {
   if (!isEmailConfigured()) {
     return { status: "skipped", error: "smtp_not_configured: SMTP_HOST/PORT/USER/PASS are not set on this server" };
   }
-  const contact = await contactFor(pool, row.recipient_id);
+  // The admin delivery check goes to the address the admin typed (validated
+  // again here); every other template goes to the recipient's own address.
+  const contact = row.template === "smtpTest"
+    ? (TEST_TO.test(String(data.to || "")) ? { email: String(data.to), fullName: "Administrator" } : null)
+    : await contactFor(pool, row.recipient_id);
   if (!contact || !contact.email) return { status: "skipped", error: "recipient_has_no_email" };
   const rendered = renderEmailTemplate(row.template, { recipientName: contact.fullName || "there", ...data });
   if (!rendered) return { status: "skipped", error: `unknown_template: ${row.template}` };
@@ -93,6 +99,7 @@ async function deliverOne(row) {
 }
 
 let running = false;
+let lastRun = null; // { at, result } -- shown by the admin email check
 
 /**
  * Processes one batch of due rows. Safe to run from several processes at
@@ -150,9 +157,12 @@ async function runOnce() {
   if (running) return null;
   running = true;
   try {
-    return await processOutbox();
+    const result = await processOutbox();
+    lastRun = { at: new Date().toISOString(), result };
+    return result;
   } catch (err) {
     console.error("[emailOutbox] worker error:", err.message);
+    lastRun = { at: new Date().toISOString(), error: redactSecrets(err.message).slice(0, 200) };
     return null;
   } finally {
     running = false;
@@ -182,4 +192,8 @@ function startOutboxWorker() {
   setTimeout(runOnce, 5000).unref?.();
 }
 
-module.exports = { enqueueEmail, processOutbox, kickOutbox, kickOutboxAfter, startOutboxWorker, MAX_ATTEMPTS };
+function workerStatus() {
+  return { started: !!timer, pollSeconds: POLL_MS / 1000, maxAttempts: MAX_ATTEMPTS, lastRun };
+}
+
+module.exports = { enqueueEmail, processOutbox, kickOutbox, kickOutboxAfter, startOutboxWorker, workerStatus, MAX_ATTEMPTS, TEST_TO };

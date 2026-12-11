@@ -126,6 +126,7 @@ app.use("/api", (req, res, next) => {
 });
 
 app.use("/api/auth", require("./routes/auth"));
+app.use("/api/admin/email", require("./routes/emailDiagnostics"));
 app.use("/api/admin", require("./routes/admin"));
 app.use("/api/profile", require("./routes/profile"));
 app.use("/api/supervisor", require("./routes/supervisor"));
