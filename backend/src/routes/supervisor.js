@@ -3691,9 +3691,12 @@ router.post("/materials", (req, res) => {
       { name: "files", maxCount: MAX_MATERIAL_FILES },
     ])(req, res, async (err) => {
       const uploaded = [...((req.files && req.files.file) || []), ...((req.files && req.files.files) || [])];
-      const discard = () => uploaded.forEach((f) => fs.unlink(f.path, () => {}));
+      // Awaited: the response is sent only after the rejected files are gone
+      // from disk (a fire-and-forget unlink let a client -- and the
+      // material-files test -- briefly see files that were being deleted).
+      const discard = () => Promise.all(uploaded.map((f) => fs.promises.unlink(f.path).catch(() => {})));
       if (err) {
-        discard();
+        await discard();
         materialsUploadGuard.markFinished(req.user.id);
         if (err.code === "LIMIT_FILE_SIZE") {
           return res.status(400).json({ error: `File is too large. The maximum allowed size is ${config.materialUploadMaxMb}MB per file.` });
@@ -3713,24 +3716,24 @@ router.post("/materials", (req, res) => {
         const { title, description, materialType, studentId, idempotencyKey, targetSupervisorId, shareWithGroup, teamSection } = req.body || {};
         if (!uploaded.length) return res.status(400).json({ error: "Choose at least one file" });
         if (uploaded.length > MAX_MATERIAL_FILES) {
-          discard();
+          await discard();
           return res.status(400).json({ error: `At most ${MAX_MATERIAL_FILES} files per material` });
         }
         if (!title || !String(title).trim() || !materialType) {
-          discard();
+          await discard();
           return res.status(400).json({ error: "title and materialType are required" });
         }
         // The schema's own CHECK constraint on learning_materials.material_type
         // is silently unenforced on MySQL below 8.0.16 (its own header
         // comment says so) -- validated here independently.
         if (!MATERIAL_TYPES.includes(materialType)) {
-          discard();
+          await discard();
           return res.status(400).json({ error: `materialType must be one of: ${MATERIAL_TYPES.join(", ")}` });
         }
 
         const existing = await findByIdempotencyKey(pool, idempotencyKey);
         if (existing) {
-          discard();
+          await discard();
           const [again] = await attachMaterialFiles(pool, [toMaterial({ ...existing, supervisor_name: req.user.member_code })]);
           return res.status(200).json(again);
         }
@@ -3740,7 +3743,7 @@ router.post("/materials", (req, res) => {
         // resolveMaterialTarget's comment.
         const target = await resolveMaterialTarget(pool, req.user.id, targetSupervisorId, shareWithGroup, teamSection);
         if (target.error) {
-          discard();
+          await discard();
           return res.status(target.status).json({ error: target.error });
         }
 
@@ -3749,7 +3752,7 @@ router.post("/materials", (req, res) => {
         for (const f of uploaded) {
           const check = checkFileContent(f.path, ["pdf", "office", "image", "media"]);
           if (!check.safe) {
-            discard();
+            await discard();
             return res.status(400).json({ error: uploaded.length > 1 ? `${f.originalname}: ${check.reason}` : check.reason });
           }
         }
@@ -3792,7 +3795,7 @@ router.post("/materials", (req, res) => {
           // SAME idempotency key -- the unique constraint closes that race;
           // return the winner's material instead of a duplicate-key error.
           if (dbErr.code === "ER_DUP_ENTRY" && idempotencyKey) {
-            discard();
+            await discard();
             const winner = await findByIdempotencyKey(pool, idempotencyKey);
             if (winner) {
               const [w] = await attachMaterialFiles(pool, [toMaterial({ ...winner, supervisor_name: req.user.member_code })]);
@@ -3810,7 +3813,7 @@ router.post("/materials", (req, res) => {
         });
       } catch (e) {
         console.error("POST /materials failed:", e);
-        if (!committed) discard();
+        if (!committed) await discard();
         if (!res.headersSent) res.status(500).json({ error: "Internal server error" });
       } finally {
         materialsUploadGuard.markFinished(req.user.id);
