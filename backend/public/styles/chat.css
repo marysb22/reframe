@@ -84,9 +84,11 @@
 .rc-avatar.group > i { font-size: .8em; transform: none; }
 .rc-avatar.group { background: #cfd8dc; }
 .rc-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; background: #dfe5e7; }
-.rc-avatar.online { box-shadow: 0 0 0 2px #fff, 0 0 0 4.5px var(--rc-online); }
+/* Online: a small green dot on the bottom-right of the photo (not a ring). */
+.rc-avatar.online::after { content: ""; position: absolute; right: 1px; bottom: 1px; width: 13px; height: 13px; border-radius: 50%; background: var(--rc-online); border: 2.5px solid #fff; z-index: 1; }
 .rc-avatar.sm { width: 30px; height: 30px; font-size: 14px; }
-.rc-avatar.sm.online { box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px var(--rc-online); }
+.rc-avatar.sm.online::after { width: 10px; height: 10px; right: -1px; bottom: -1px; border-width: 2px; }
+.rc-head .rc-avatar.online::after { width: 12px; height: 12px; right: 0; bottom: 0; }
 .rc-head .rc-avatar { width: 42px; height: 42px; font-size: 19px; }
 
 /* ---------- Thread ---------- */
