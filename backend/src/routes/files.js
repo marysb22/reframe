@@ -549,7 +549,39 @@ router.get("/:subfolder/:filename", authenticateForFile, async (req, res) => {
   const ext = path.extname(filename).toLowerCase();
   const requestedInline = req.query.mode !== "download";
   const disposition = (requestedInline || readOnly) && INLINE_SAFE_EXTENSIONS.has(ext) ? "inline" : "attachment";
-  res.set("Content-Disposition", readOnly ? "inline" : `${disposition}; filename="${filename}"`);
+  // A downloaded Library book is saved under the name it was uploaded with
+  // ("Clinical Supervision.pdf"), not the random stored name -- a
+  // Content-Disposition filename overrides the link's own `download`
+  // attribute, so it has to be right here. Header-safe: quotes, backslashes
+  // and control characters removed; non-ASCII names (Arabic, French) via
+  // RFC 5987 filename*. The stored extension always wins, so the saved file
+  // type matches the Content-Type sent.
+  let downloadName = filename;
+  let downloadNameUtf8 = null;
+  if (!readOnly && disposition === "attachment" && subfolder === "materials") {
+    try {
+      const { rows } = await pool.query(
+        "SELECT original_name FROM learning_materials WHERE filename = ? AND material_type = 'book' LIMIT 1",
+        [filename]
+      );
+      const original = rows.length && rows[0].original_name ? String(rows[0].original_name) : "";
+      // eslint-disable-next-line no-control-regex
+      let clean = original.replace(/[\u0000-\u001f\u007f"\\/]/g, "").trim();
+      if (clean) {
+        if (path.extname(clean).toLowerCase() !== ext) clean += ext;
+        downloadNameUtf8 = clean;
+        downloadName = clean.replace(/[^\x20-\x7e]/g, "_");
+      }
+    } catch (err) {
+      console.error("[files] original filename lookup failed:", err);
+    }
+  }
+  res.set(
+    "Content-Disposition",
+    readOnly
+      ? "inline"
+      : `${disposition}; filename="${downloadName}"${downloadNameUtf8 ? `; filename*=UTF-8''${encodeURIComponent(downloadNameUtf8)}` : ""}`
+  );
 
   const filePath = path.join(config.uploadsDir, subfolder, filename);
   res.sendFile(filePath, (err) => {

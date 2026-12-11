@@ -190,7 +190,9 @@
   }
 
   function readButtonHtml(book, primary) {
-    return `<button type="button" class="btn${primary ? "" : " btn-secondary"}" style="flex:none;" onclick="closeModal('bookDetailsModal'); openBookReader(${Number(book.id)});"><i class="fa fa-book-open"></i> Open &amp; Read</button>`;
+    // Sizing comes from the shared details dialog (scripts/book-details.js);
+    // BookDetails.close() works on every dashboard, Admin included.
+    return `<button type="button" class="btn${primary ? "" : " btn-secondary"}" onclick="(window.BookDetails ? BookDetails.close() : closeModal('bookDetailsModal')); openBookReader(${Number(book.id)});"><i class="fa fa-book-open"></i> Open &amp; Read</button>`;
   }
 
   function grantedActionsHtml(book) {
@@ -198,7 +200,7 @@
     return `
       <div class="modal-actions" style="justify-content:flex-start;">
         ${readButtonHtml(book, true)}
-        <a class="btn btn-secondary" style="flex:none;text-decoration:none;" href="${fileUrl}" download="${esc(book.originalName || "")}"><i class="fa fa-download"></i> Download</a>
+        <a class="btn btn-secondary" style="text-decoration:none;" href="${fileUrl}" download="${esc(book.originalName || "")}"><i class="fa fa-download"></i> Download</a>
       </div>`;
   }
 
