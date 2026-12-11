@@ -161,7 +161,7 @@ app.use((err, req, res, next) => {
 // frontend falls back to polling if a socket never connects, so this is
 // safe either way (see the Group Chats plan).
 const server = http.createServer(app);
-const io = require("./realtime/chatSocket").attach(server);
+const io = require("./realtime/chatSocket").attach(server, { origins: allowedOrigins });
 app.set("io", io);
 
 server.listen(config.port, () => {

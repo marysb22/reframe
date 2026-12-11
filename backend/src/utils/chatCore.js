@@ -222,13 +222,14 @@ async function viewerIds(db, conv, messageId) {
 
 function toApiMessage(row, conv, userId) {
   const unsent = !!row.deleted_at;
+  const mine = Number(row.sender_id) === Number(userId);
   return {
     id: Number(row.id),
     conversation: conv.key,
     senderId: Number(row.sender_id),
     senderName: row.sender_name || null,
     senderPhoto: row.sender_photo || null,
-    mine: Number(row.sender_id) === Number(userId),
+    mine,
     content: unsent ? null : row.content,
     attachment: !unsent && row.attachment_filename
       ? { filename: row.attachment_filename, originalName: row.attachment_original_name, mime: row.attachment_mime, size: row.attachment_size }
@@ -237,6 +238,9 @@ function toApiMessage(row, conv, userId) {
     createdAt: row.created_at,
     editedAt: unsent ? null : row.edited_at || null,
     unsent,
+    // Seconds left to edit / unsend (sender only), by the database clock.
+    editableFor: mine && !unsent && row.age_seconds != null ? Math.max(0, 900 - Number(row.age_seconds)) : 0,
+    unsendableFor: mine && !unsent && row.age_seconds != null ? Math.max(0, 86400 - Number(row.age_seconds)) : 0,
   };
 }
 
@@ -245,7 +249,7 @@ function messageSelect(conv) {
   const att = conv.source === "room"
     ? "m.attachment_filename, m.attachment_original_name, m.attachment_mime, m.attachment_size,"
     : "NULL AS attachment_filename,";
-  return `SELECT m.id, m.${t.conv} AS conv_id, m.sender_id, m.content, ${att} m.client_msg_id, m.created_at, m.edited_at, m.deleted_at,
+  return `SELECT m.id, m.${t.conv} AS conv_id, m.sender_id, m.content, ${att} m.client_msg_id, m.created_at, m.edited_at, m.deleted_at, TIMESTAMPDIFF(SECOND, m.created_at, NOW()) AS age_seconds,
                  COALESCE(sup.full_name, st.full_name) AS sender_name, COALESCE(sup.photo, st.photo) AS sender_photo
             FROM ${t.msgs} m
             LEFT JOIN supervisors sup ON sup.id = m.sender_id
@@ -310,6 +314,12 @@ async function sendMessage(db, conv, userId, { content, clientMsgId, file }) {
     const { rows } = await db.query(`${messageSelect(conv)} WHERE m.${t.conv} = ? AND m.sender_id = ? AND m.client_msg_id = ?`, [conv.id, userId, cid]);
     if (rows.length) return { message: toApiMessage(rows[0], conv, userId), duplicate: true };
   }
+  // DM: take the conversation row's exclusive lock BEFORE inserting. The
+  // insert's foreign-key check takes a shared lock on the same row; locking
+  // after it made two people sending at once deadlock (S -> X upgrade).
+  // Rooms are not touched at all (nothing reads chat_rooms.updated_at), so
+  // a busy group has no hot row to fight over.
+  if (conv.source === "dm") await db.query("UPDATE chats SET last_message_at = NOW() WHERE id = ?", [conv.id]);
   let insertId;
   try {
     const r = conv.source === "dm"
@@ -331,11 +341,6 @@ async function sendMessage(db, conv, userId, { content, clientMsgId, file }) {
     );
     if (!rows.length) throw new ChatError(409, "Message is still being sent; retry", "retry");
     return { message: toApiMessage(rows[0], conv, userId), duplicate: true };
-  }
-  if (conv.source === "dm") {
-    await db.query("UPDATE chats SET last_message_at = NOW() WHERE id = ?", [conv.id]);
-  } else {
-    await db.query("UPDATE chat_rooms SET updated_at = NOW() WHERE id = ?", [conv.id]);
   }
   await advancePointers(db, conv, userId, insertId, { read: true });
   const { rows } = await db.query(`${messageSelect(conv)} WHERE m.id = ?`, [insertId]);
@@ -588,7 +593,80 @@ async function removeRoomMember(db, roomId, userId, actorId) {
   return true;
 }
 
+// ---- Edit (15 min) and unsend for everyone (24 h), sender only ----------
+// Windows are measured by the database's own clock against created_at
+// (TIMESTAMPDIFF with NOW()), so the app server's timezone never matters.
+const EDIT_WINDOW_SECONDS = 15 * 60;
+const UNSEND_WINDOW_SECONDS = 24 * 60 * 60;
+const UNSENT_TEXT = "Message unsent";
+
+/** The caller's own message in this conversation, locked, with its age; or throws. */
+async function loadOwnMessage(db, conv, userId, messageId) {
+  const t = T(conv);
+  const { rows } = await db.query(
+    `SELECT m.*, TIMESTAMPDIFF(SECOND, m.created_at, NOW()) AS age_seconds FROM ${t.msgs} m
+      WHERE m.id = ? AND m.${t.conv} = ? AND m.id > ? FOR UPDATE`,
+    [Number(messageId) || 0, conv.id, conv.historyFrom]
+  );
+  const m = rows[0];
+  if (!m) throw new ChatError(404, "Message not found");
+  if (Number(m.sender_id) !== Number(userId)) throw new ChatError(403, "You can only change your own messages", "not_sender");
+  return m;
+}
+
+/**
+ * Pre-2027 routes stored a 140-character preview of a message in the
+ * recipient's 'message' notification. Those rows are not linked to a
+ * message id, so the matching one is found by sender, recipient, exact
+ * preview text and time (sent within 2 minutes of the message). Only the
+ * body is changed; nothing is deleted.
+ */
+async function rewriteLegacyNotification(db, conv, msg, newBody) {
+  if (!msg.content) return;
+  const recipients = (await participantIds(db, conv)).filter((id) => id !== Number(msg.sender_id));
+  if (!recipients.length) return;
+  await db.query(
+    `UPDATE notifications SET body = ?
+      WHERE notification_type = 'message' AND related_entity_id = ? AND recipient_id IN (?)
+        AND body = ? AND created_at BETWEEN DATE_SUB(?, INTERVAL 5 SECOND) AND DATE_ADD(?, INTERVAL 120 SECOND)`,
+    [newBody, msg.sender_id, recipients, String(msg.content).trim().slice(0, 140), msg.created_at, msg.created_at]
+  );
+}
+
+async function editMessage(db, conv, userId, messageId, content) {
+  const t = T(conv);
+  const m = await loadOwnMessage(db, conv, userId, messageId);
+  if (m.deleted_at) throw new ChatError(409, "This message was unsent", "unsent");
+  if (Number(m.age_seconds) > EDIT_WINDOW_SECONDS) throw new ChatError(403, "Messages can only be edited within 15 minutes", "edit_window");
+  const text = readContent(content);
+  if (!text) throw new ChatError(400, "Write the new message");
+  if (text !== m.content) {
+    await db.query("INSERT INTO chat_message_edits (source, message_id, editor_id, previous_content) VALUES (?, ?, ?, ?)", [conv.source, m.id, userId, m.content]);
+    await db.query(`UPDATE ${t.msgs} SET content = ?, edited_at = NOW() WHERE id = ?`, [text, m.id]);
+    await rewriteLegacyNotification(db, conv, m, text.slice(0, 140));
+  }
+  const { rows } = await db.query(`${messageSelect(conv)} WHERE m.id = ?`, [m.id]);
+  return { message: toApiMessage(rows[0], conv, userId), changed: text !== m.content };
+}
+
+async function unsendMessage(db, conv, userId, messageId) {
+  const t = T(conv);
+  const m = await loadOwnMessage(db, conv, userId, messageId);
+  let changed = false;
+  if (!m.deleted_at) {
+    if (Number(m.age_seconds) > UNSEND_WINDOW_SECONDS) throw new ChatError(403, "Messages can only be unsent within 24 hours", "unsend_window");
+    // Content and file stay in the database / on disk (history is kept);
+    // every read path masks them from now on.
+    await db.query(`UPDATE ${t.msgs} SET deleted_at = NOW(), deleted_by = ? WHERE id = ?`, [userId, m.id]);
+    await rewriteLegacyNotification(db, conv, m, UNSENT_TEXT);
+    changed = true;
+  }
+  const { rows } = await db.query(`${messageSelect(conv)} WHERE m.id = ?`, [m.id]);
+  return { message: toApiMessage(rows[0], conv, userId), changed };
+}
+
 module.exports = {
+  editMessage, unsendMessage, EDIT_WINDOW_SECONDS, UNSEND_WINDOW_SECONDS, UNSENT_TEXT,
   syncLegacyRead, addRoomMember, removeRoomMember,
   ChatError, chatFeatures, resetChatFeatures, loadPerson, roleLabel, canMessage, findOrCreateDmChat, findOrCreateDirectRoom, directKey,
   resolvePeerConversation, parseKey, openConversation, participantIds, viewerIds, listMessages, receipts, sendMessage, advancePointers,
