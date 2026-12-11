@@ -435,8 +435,8 @@
       }
       const first = !prev || prev.senderId !== m.senderId || toDate(m.createdAt) - toDate(prev.createdAt) > 5 * 60000;
       const showName = c.type === "group" && !m.mine && first;
-      const actions = m.mine && !m.unsent && !m.pending && !m.failed && (m.editableFor > 0 || m.unsendableFor > 0)
-        ? `<div class="rc-actions">${m.editableFor > 0 && m.content != null ? `<button type="button" data-act="edit" data-id="${m.id}" title="Edit"><i class="fa-solid fa-pen"></i></button>` : ""}${m.unsendableFor > 0 ? `<button type="button" data-act="unsend" data-id="${m.id}" title="Unsend for everyone"><i class="fa-solid fa-rotate-left"></i></button>` : ""}</div>`
+      const actions = m.id && !m.pending && !m.failed
+        ? `<div class="rc-actions">${m.mine && !m.unsent && m.editableFor > 0 && m.content != null ? `<button type="button" data-act="edit" data-id="${m.id}" title="Edit" aria-label="Edit"><i class="fa-solid fa-pen"></i></button>` : ""}<button type="button" data-act="delete" data-id="${m.id}" title="Delete" aria-label="Delete"><i class="fa-regular fa-trash-can"></i></button></div>`
         : "";
       html += `<div class="rc-row${m.mine ? " mine" : ""}${first ? " first" : ""}" data-mid="${esc(m.id || m.clientMsgId)}">
         ${!m.mine && c.type === "group" ? `<span class="rc-avatar-slot">${first ? avatar(m.senderName, m.senderPhoto, { sm: true }) : ""}</span>` : ""}
@@ -499,7 +499,7 @@
     }
     const act = btn.dataset.act;
     if (act === "edit") startEdit(Number(btn.dataset.id));
-    else if (act === "unsend") unsend(Number(btn.dataset.id));
+    else if (act === "delete") askDelete(Number(btn.dataset.id));
     else if (act === "retry") retry(btn.dataset.cid);
   }
 
@@ -628,9 +628,40 @@
     upsert(key, r.body.message);
     renderMessages();
   }
-  async function unsend(id) {
+  function askDelete(id) {
     const key = S.active;
-    if (!window.confirm("Unsend this message for everyone? People will see “Message unsent”.")) return;
+    const m = thread(key).messages.find((x) => x.id === id);
+    if (!m) return;
+    const canUnsend = m.mine && !m.unsent && m.unsendableFor > 0;
+    const d = modal("Delete message?",
+      `<p class="rc-confirm-text">${canUnsend ? "You can remove this message for everyone, or only from your chat." : "This removes the message from your chat only. Others will still see it."}</p>`,
+      `<button type="button" class="rc-btn" data-close>Cancel</button>
+       <button type="button" class="rc-btn" data-do="hide">Delete for me</button>
+       ${canUnsend ? '<button type="button" class="rc-btn danger-fill" data-do="unsend">Unsend for everyone</button>' : ""}`);
+    d.wrap.classList.add("rc-confirm");
+    d.wrap.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-do]");
+      if (!b) return;
+      d.close();
+      if (b.dataset.do === "unsend") unsend(id, key);
+      else hideForMe(id, key);
+    });
+  }
+  async function hideForMe(id, key) {
+    const r = await api(`/chat/conversations/${encodeURIComponent(key)}/messages/${id}/hide`, { method: "POST" });
+    if (!r.ok) return hint(r.body.error || "Couldn't delete the message.", true);
+    dropMessage(key, id, r.body.unread);
+  }
+  function dropMessage(key, id, unread) {
+    const t = thread(key);
+    t.messages = t.messages.filter((x) => x.id !== id);
+    const c = convOf(key);
+    if (c && typeof unread === "number") c.unread = unread;
+    if (c && c.last && c.last.id === id) loadConversations();
+    else { renderList(); renderBadge(); }
+    if (S.active === key) renderMessages();
+  }
+  async function unsend(id, key = S.active) {
     const r = await api(`/chat/conversations/${encodeURIComponent(key)}/messages/${id}`, { method: "DELETE" });
     if (!r.ok) return hint(r.body.error || "Couldn't unsend the message.", true);
     upsert(key, r.body.message);
@@ -704,6 +735,7 @@
       if (message.unsent) loadConversations(); // unread may have dropped
       if (S.active === conversation) renderMessages();
     });
+    socket.on("chat:hidden", ({ conversation, id, unread }) => dropMessage(conversation, Number(id), unread));
     socket.on("chat:read", ({ conversation, userId, upTo, unread }) => {
       const c = convOf(conversation);
       if (Number(userId) === S.me.id) {

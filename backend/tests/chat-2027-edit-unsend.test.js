@@ -314,6 +314,31 @@ async function run() {
 
     // ------------------------------------------------------------------
     console.log("\n[3] Typing and online status");
+    await test("delete for me: hides the message for me only (any age, mine or theirs); others and the row are untouched", async () => {
+      const theirs = (await send(fx.t.tot, fx.dm, "hide me (from ToT)")).body.message.id;
+      const mine = (await send(fx.t.s1, fx.dm, "hide me (mine)")).body.message.id;
+      await age("messages", mine, "3 DAY"); // older than the unsend window: hiding still works
+      const tab = await connect(fx.t.s1);
+      sockets.push(tab);
+      const rec = recorder(tab, ["chat:hidden"]);
+      const a = await api("POST", `/chat/conversations/${fx.dm}/messages/${theirs}/hide`, fx.t.s1);
+      const b = await api("POST", `/chat/conversations/${fx.dm}/messages/${mine}/hide`, fx.t.s1);
+      eq([a.status, b.status, a.body.hidden], [200, 200, true], "hidden");
+      ok(await until(() => rec.of("chat:hidden").length === 2), "my other tab told");
+      const myIds = (await get(fx.t.s1, fx.dm)).body.messages.map((m) => m.id);
+      ok(!myIds.includes(theirs) && !myIds.includes(mine), "gone for me");
+      const totIds = (await get(fx.t.tot, fx.dm)).body.messages.map((m) => m.id);
+      ok(totIds.includes(theirs) && totIds.includes(mine), "still there for the ToT");
+      const again = await api("POST", `/chat/conversations/${fx.dm}/messages/${theirs}/hide`, fx.t.s1);
+      eq(again.status, 200, "idempotent");
+      eq(Number((await pool.query("SELECT COUNT(*) AS n FROM chat_message_hidden WHERE user_id = ? AND source = 'dm' AND message_id IN (?)", [fx.s1, [theirs, mine]])).rows[0].n), 2, "one row per message");
+      eq(Number((await pool.query("SELECT COUNT(*) AS n FROM messages WHERE id IN (?)", [[theirs, mine]])).rows[0].n), 2, "messages kept");
+    });
+    await test("delete for me refused: outsider (404), message from another conversation (404)", async () => {
+      const id = (await send(fx.t.tot, fx.dm, "not yours to hide")).body.message.id;
+      eq((await api("POST", `/chat/conversations/${fx.dm}/messages/${id}/hide`, fx.t.out)).status, 404, "outsider");
+      eq((await api("POST", `/chat/conversations/${fx.group}/messages/${id}/hide`, fx.t.s1)).status, 404, "wrong conversation");
+    });
     await test("typing reaches the other person only; an outsider can't type into a conversation", async () => {
       rTot.clear(); rOut.clear();
       s1a.emit("chat:typing", { conversation: fx.dm, typing: true });
