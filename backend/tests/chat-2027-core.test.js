@@ -201,6 +201,27 @@ async function run() {
       const c = await api("POST", "/chat-rooms/direct", fx.t.s2, { userId: fx.s1 });
       eq(`room:${c.body.id}`, fx.peerRoom, "trainee<->trainee still works and reuses the keyed room");
     });
+    await test("pre-2027 supervisor<->trainee direct room stays readable as an 'earlier thread'; sending goes to the DM only", async () => {
+      // Production has two such rooms (pre-check P3); recreate one the way old code did.
+      const roomId = (await pool.query("INSERT INTO chat_rooms (name, created_by, group_id, is_direct) VALUES ('Direct message', ?, ?, TRUE)", [fx.tot1, fx.g1])).insertId;
+      await pool.query("INSERT INTO chat_room_members (room_id, user_id) VALUES (?, ?), (?, ?)", [roomId, fx.tot1, roomId, fx.s1]);
+      await pool.query("INSERT INTO chat_room_messages (room_id, sender_id, content) VALUES (?, ?, 'old thread message')", [roomId, fx.tot1]);
+      const key = `room:${roomId}`;
+      const { conv } = await convFor(fx.t.s1, key);
+      ok(conv && conv.earlier === true && conv.type === "direct", `listed as earlier thread, got ${JSON.stringify(conv)}`);
+      const page = await msgs(fx.t.s1, key);
+      eq([page.status, page.body.messages.map((m) => m.content)], [200, ["old thread message"]], "still readable");
+      const a = await send(fx.t.s1, key, "new message", newCid());
+      eq([a.status, a.body.code], [409, "use_dm"], "new API refuses");
+      const b = await api("POST", `/chat-rooms/${roomId}/messages`, fx.t.tot1, { content: "new message" });
+      eq([b.status, b.body.code], [409, "use_dm"], "old route refuses");
+      eq(Number((await pool.query("SELECT COUNT(*) AS n FROM chat_room_messages WHERE room_id = ?", [roomId])).rows[0].n), 1, "nothing stored");
+      const open = await api("POST", "/chat/open", fx.t.s1, { userId: fx.tot1 });
+      ok(/^dm:\d+$/.test(open.body.key), `open goes to the DM, got ${open.body.key}`);
+      const { conv: peerRoom } = await convFor(fx.t.s1, fx.peerRoom);
+      ok(peerRoom && !peerRoom.earlier, "trainee<->trainee room is not an earlier thread");
+      await pool.query("DELETE FROM chat_rooms WHERE id = ?", [roomId]); // keep later unread counts exact
+    });
     await test("outsiders get 404 on someone else's conversation (read and send)", async () => {
       eq((await msgs(fx.t.s2, fx.dm)).status, 404, "S2 reading S1<->ToT1 DM");
       eq((await send(fx.t.tot2, fx.dm, "intrude")).status, 404, "ToT2 sending into it");

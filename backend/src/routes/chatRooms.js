@@ -4,6 +4,7 @@
 // permissions are enforced per-request (room membership / room ownership),
 // not by which role hit the route -- mirrors how Notifications ended up
 // centralized in profile.js rather than duplicated per role.
+const fs = require("fs");
 const express = require("express");
 const { requireAuth, requireGroupSupervisor, requireGroupMember, asyncRoute } = require("../middleware/auth");
 const { pool } = require("../db");
@@ -439,6 +440,11 @@ router.post(
     const roomId = Number(req.params.id);
     const room = await loadMemberRoom(db, roomId, req.user.id);
     if (!room) return res.status(404).json({ error: "Room not found" });
+    // Supervisor <-> trainee rooms from before 2027 are read-only "earlier threads".
+    if (room.is_direct && await chatCore.isEarlierThread(db, roomId)) {
+      if (req.file) await fs.promises.unlink(req.file.path).catch(() => {});
+      return res.status(409).json({ error: "This is an earlier thread. Continue in your direct chat.", code: "use_dm" });
+    }
 
     const content = (req.body && req.body.content && String(req.body.content).trim()) || null;
     const file = req.file;

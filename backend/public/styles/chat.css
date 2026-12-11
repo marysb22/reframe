@@ -126,6 +126,10 @@
 .rc-editing span, .rc-chip span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rc-editing button, .rc-chip button { border: 0; background: transparent; color: var(--rc-muted); }
 .rc-compose-row { display: flex; align-items: flex-end; gap: 6px; }
+.rc-readonly { background: #fff; border-top: 1px solid var(--rc-line); padding: 10px 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; color: var(--rc-muted); font-size: 13px; }
+.rc-readonly[hidden] { display: none; }
+.rc-readonly button { border: 1px solid var(--rc-accent); color: var(--rc-accent); background: #fff; border-radius: 16px; padding: 5px 12px; font-size: 13px; cursor: pointer; }
+.rc-readonly button:hover { background: var(--rc-accent); color: #fff; }
 .rc-input { flex: 1; min-width: 0; resize: none; overflow-y: hidden; border: 1px solid var(--rc-line); border-radius: 18px; padding: 8px 14px; font: inherit; line-height: 1.4; max-height: 140px; outline: none; background: #fff; }
 .rc-input:focus { border-color: var(--rc-accent); }
 .rc-send { border: 0; background: var(--rc-accent); color: var(--rc-accent-ink); width: 38px; height: 38px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; flex: none; }

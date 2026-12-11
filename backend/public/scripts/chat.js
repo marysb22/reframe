@@ -150,6 +150,7 @@
           </div>
           <div class="rc-hint" data-rc="hint" hidden></div>
         </form>
+        <div class="rc-readonly" data-rc="readonly" hidden><span>This is an earlier thread. New messages go to your direct chat.</span><button type="button" data-rc="goto-dm">Open direct chat</button></div>
       </main>`;
     bindUi();
     window.addEventListener("resize", fitHeight);
@@ -179,6 +180,7 @@
       if (item) openConversation(item.dataset.key);
     });
     $("older").addEventListener("click", loadOlder);
+    $("goto-dm").addEventListener("click", () => { const c = convOf(S.active); if (c && c.peerId) openWith(c.peerId); });
     $("scroll").addEventListener("scroll", () => {
       const sc = $("scroll");
       if (sc.scrollTop < 60 && !$("older").hidden) loadOlder();
@@ -286,7 +288,7 @@
       return `<li><button type="button" class="rc-item${c.key === S.active ? " active" : ""}${c.unread ? " unread" : ""}" data-key="${esc(c.key)}">
           ${avatar(c.title, c.photo, { group: c.type === "group", online: c.type === "direct" && S.online.has(c.peerId) })}
           <span class="rc-item-body">
-            <span class="rc-item-top"><span class="rc-item-name">${esc(c.title)}${c.peerRole ? ` <span class="rc-item-role">· ${esc(c.peerRole)}</span>` : ""}</span><span class="rc-item-time">${esc(shortTime(last ? last.createdAt : null))}</span></span>
+            <span class="rc-item-top"><span class="rc-item-name">${esc(c.title)}${c.peerRole ? ` <span class="rc-item-role">· ${esc(c.peerRole)}</span>` : ""}${c.earlier ? ' <span class="rc-item-role">· Earlier thread</span>' : ""}</span><span class="rc-item-time">${esc(shortTime(last ? last.createdAt : null))}</span></span>
             <span class="rc-item-bottom"><span class="rc-item-last">${preview || '<span style="opacity:.7">No messages yet</span>'}</span>${c.unread ? `<span class="rc-badge">${c.unread > 99 ? "99+" : c.unread}</span>` : ""}</span>
           </span></button></li>`;
     }).join("");
@@ -316,6 +318,9 @@
     S.el.classList.add("has-active");
     $("empty").hidden = true;
     ["head", "scroll", "compose"].forEach((n) => ($(n).hidden = false));
+    const earlier = !!(convOf(key) || {}).earlier;
+    $("compose").hidden = earlier;
+    $("readonly").hidden = !earlier;
     fitHeight();
     $("attach").hidden = !key.startsWith("room:");
     hint("");
@@ -339,11 +344,11 @@
     }
     renderMessages({ toBottom: true });
     markRead(key);
-    $("input").focus({ preventScroll: true });
+    if (!earlier) $("input").focus({ preventScroll: true });
   }
 
   async function openWith(userId) {
-    const existing = S.conversations.find((c) => c.type === "direct" && Number(c.peerId) === Number(userId));
+    const existing = S.conversations.find((c) => c.type === "direct" && !c.earlier && Number(c.peerId) === Number(userId));
     if (typeof S.opts.showSection === "function") S.opts.showSection();
     if (existing) return openConversation(existing.key);
     const r = await api("/chat/open", { method: "POST", body: { userId } });
@@ -365,6 +370,7 @@
     let sub;
     if (typing) sub = `<span class="rc-dots"><span></span><span></span><span></span></span> ${esc(typing)}`;
     else if (c.type === "group") sub = `${c.memberCount} members`;
+    else if (c.earlier) sub = `${esc(c.peerRole || "")} · Earlier thread (read only)`;
     else sub = `${esc(c.peerRole || "")}${S.online.has(c.peerId) ? `${c.peerRole ? " · " : ""}Online` : ""}`;
     $("head").innerHTML = `
       <button type="button" class="rc-icon-btn rc-back" data-rc="back" aria-label="Back"><i class="fa-solid fa-arrow-left"></i></button>
@@ -374,7 +380,7 @@
     $("back").addEventListener("click", () => {
       S.active = null;
       S.el.classList.remove("has-active");
-      ["head", "scroll", "compose", "typing"].forEach((n) => ($(n).hidden = true));
+      ["head", "scroll", "compose", "typing", "readonly"].forEach((n) => ($(n).hidden = true));
       $("empty").hidden = false;
       renderList();
     });

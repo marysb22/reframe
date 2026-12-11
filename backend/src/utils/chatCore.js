@@ -193,12 +193,32 @@ async function openConversation(db, userId, key, { forUpdate = false } = {}) {
   if (!r) throw new ChatError(404, "Conversation not found");
   return {
     key: `room:${id}`, source, id, isDirect: !!r.is_direct, isGroup: !r.is_direct,
+    earlier: !!r.is_direct && await isEarlierThread(db, id),
     me: Number(userId),
     historyFrom: Number(r.history_from_message_id) || 0,
     myRead: Number(r.last_read_message_id) || 0,
     row: r,
   };
 }
+
+/**
+ * A direct room between a supervisor and a trainee: made before every such
+ * pair moved to System A (`chats`). It stays readable as an "earlier thread",
+ * but new messages go to the pair's dm conversation only. Nothing is merged,
+ * moved or deleted.
+ */
+async function isEarlierThread(db, roomId) {
+  const { rows } = await db.query(
+    `SELECT SUM(s.id IS NOT NULL) AS sups, SUM(st.id IS NOT NULL) AS stus
+       FROM chat_room_members m
+       LEFT JOIN supervisors s ON s.id = m.user_id
+       LEFT JOIN students st ON st.id = m.user_id
+      WHERE m.room_id = ?`,
+    [roomId]
+  );
+  return Number(rows[0] && rows[0].sups) > 0 && Number(rows[0] && rows[0].stus) > 0;
+}
+const EARLIER_THREAD_ERROR = () => new ChatError(409, "This is an earlier thread. Continue in your direct chat.", "use_dm");
 
 const T = (conv) => (conv.source === "dm"
   ? { msgs: "messages", conv: "chat_id" }
@@ -308,6 +328,7 @@ async function sendMessage(db, conv, userId, { content, clientMsgId, file }) {
   const t = T(conv);
   const text = readContent(content);
   const cid = readClientId(clientMsgId);
+  if (conv.earlier) throw EARLIER_THREAD_ERROR();
   if (!text && !file) throw new ChatError(400, "Write a message or attach a file");
   if (file && conv.source !== "room") throw new ChatError(400, "Attachments are not available in this conversation");
   if (cid) {
@@ -432,6 +453,8 @@ async function listConversations(db, userId) {
     `SELECT r.id, r.name, r.is_direct, r.created_by, r.group_id, r.created_at, me.history_from_message_id AS hist, me.last_read_message_id AS my_read,
             (SELECT COUNT(*) FROM chat_room_members x WHERE x.room_id = r.id) AS member_count,
             (SELECT x.user_id FROM chat_room_members x WHERE x.room_id = r.id AND x.user_id <> ? ORDER BY x.user_id LIMIT 1) AS other_id,
+            (r.is_direct AND EXISTS (SELECT 1 FROM chat_room_members x JOIN supervisors s ON s.id = x.user_id WHERE x.room_id = r.id)
+                         AND EXISTS (SELECT 1 FROM chat_room_members x JOIN students st ON st.id = x.user_id WHERE x.room_id = r.id)) AS earlier,
             lm.id AS last_id, lm.sender_id AS last_sender, lm.content AS last_content, lm.attachment_original_name AS last_file,
             lm.created_at AS last_at, lm.deleted_at AS last_deleted,
             (SELECT COUNT(*) FROM chat_room_messages u
@@ -473,7 +496,8 @@ async function listConversations(db, userId) {
     const p = direct ? people.get(Number(r.other_id)) || {} : {};
     list.push({ key: `room:${r.id}`, type: direct ? "direct" : "group", title: direct ? p.name || r.name : r.name, photo: direct ? p.photo || null : null,
       peerId: direct ? Number(r.other_id) || null : null, peerRole: direct ? p.role || null : null, memberCount: Number(r.member_count),
-      canManage: !direct && Number(r.created_by) === Number(userId), unread: Number(r.unread), last: preview(r), activityAt: r.last_at || r.created_at });
+      canManage: !direct && Number(r.created_by) === Number(userId), unread: Number(r.unread), last: preview(r), activityAt: r.last_at || r.created_at,
+      ...(direct && Number(r.earlier) ? { earlier: true } : {}) });
   });
   list.sort((a, b) => String(b.activityAt || "").localeCompare(String(a.activityAt || "")));
   return list;
@@ -667,7 +691,7 @@ async function unsendMessage(db, conv, userId, messageId) {
 
 module.exports = {
   editMessage, unsendMessage, EDIT_WINDOW_SECONDS, UNSEND_WINDOW_SECONDS, UNSENT_TEXT,
-  syncLegacyRead, addRoomMember, removeRoomMember,
+  syncLegacyRead, addRoomMember, removeRoomMember, isEarlierThread,
   ChatError, chatFeatures, resetChatFeatures, loadPerson, roleLabel, canMessage, findOrCreateDmChat, findOrCreateDirectRoom, directKey,
   resolvePeerConversation, parseKey, openConversation, participantIds, viewerIds, listMessages, receipts, sendMessage, advancePointers,
   unreadIn, listConversations, listContacts, toApiMessage, MAX_CONTENT,
