@@ -568,7 +568,7 @@ router.get(
         // The other Master Trainers leading this Group with her (as equals --
         // they share everything in it; utils/groupTeam.js).
         const { rows: coMasterTrainers } = await db.query(
-            `SELECT uc.id, uc.member_code, uc.status, sup.full_name, sup.phone, sup.photo
+            `SELECT uc.id, ${memberCodeSql("uc")} AS member_code, uc.status, sup.full_name, sup.phone, sup.photo
        FROM supervisors sup
        JOIN user_credentials uc ON uc.id = sup.id
        WHERE sup.group_id = ? AND sup.supervisor_type = 'primary' AND sup.id <> ?

@@ -12,6 +12,8 @@
 // are deliberately separate concepts -- see the migration's header comment.
 // Neither one grants the guest any access to anything.
 
+const { memberCodeSql } = require("./masterAccounts");
+
 const MAX_NAME_LENGTH = 255;
 const MAX_FIELD_LENGTH = 255;
 const MAX_PHONE_LENGTH = 50;
@@ -168,7 +170,7 @@ async function listGroupGuests(db, groupId, { includeContact = true } = {}) {
   const { rows } = await db.query(
     `SELECT ggt.id AS association_id, ggt.created_at AS associated_at,
             gt.id AS guest_trainer_id, gt.full_name AS guest_name, gt.email, gt.phone, gt.organization, gt.specialization,
-            sup.id AS supervisor_id, sup.full_name AS supervisor_name, sup.supervisor_type, uc.member_code, uc.status AS account_status,
+            sup.id AS supervisor_id, sup.full_name AS supervisor_name, sup.supervisor_type, ${memberCodeSql("uc")} AS member_code, uc.status AS account_status,
             home.name AS home_group_name
        FROM group_guest_trainers ggt
        LEFT JOIN guest_trainers gt ON gt.id = ggt.guest_trainer_id

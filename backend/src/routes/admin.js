@@ -5,7 +5,7 @@ const config = require("../config");
 const { requireAuth, requireAdmin, asyncRoute } = require("../middleware/auth");
 const { generateNextId } = require("../utils/idGenerator");
 const { hashPassword, generateTempPassword } = require("../utils/authUtils");
-const { ownerOf, isLinkedAccount, groupAccountFor, syncLinkedProfiles, syncLinkedStatus, supervisorEmailSql, memberCodeSql, sharedFileStillUsed } = require("../utils/masterAccounts");
+const { ownerOf, accountsOf, isLinkedAccount, groupAccountFor, syncLinkedProfiles, syncLinkedStatus, supervisorEmailSql, memberCodeSql, sharedFileStillUsed } = require("../utils/masterAccounts");
 const { hoursByGroupForPerson, parseRange } = require("../utils/personHours");
 const {
   toArray,
@@ -1039,7 +1039,7 @@ function memberListSql(fromTable, extraFields) {
   return `
     COALESCE((
       SELECT JSON_ARRAYAGG(JSON_OBJECT(
-        'id', member.id, 'full_name', member.full_name, 'member_code', cred.member_code,
+        'id', member.id, 'full_name', member.full_name, 'member_code', ${memberCodeSql("cred")},
         'status', cred.status, 'must_change_password', cred.must_change_password
         ${extraFields ? `, ${extraFields}` : ""}
       ))
@@ -1078,7 +1078,7 @@ router.get(
         g.id, g.name, g.created_at,
         (
           SELECT JSON_OBJECT(
-            'id', member.id, 'full_name', member.full_name, 'member_code', cred.member_code,
+            'id', member.id, 'full_name', member.full_name, 'member_code', ${memberCodeSql("cred")},
             'status', cred.status, 'must_change_password', cred.must_change_password,
             'email', member.email, 'phone', member.phone,
             'specialization', member.specialization, 'bio', member.bio
@@ -1090,7 +1090,7 @@ router.get(
         ) AS master_trainer,
         (
           SELECT JSON_ARRAYAGG(JSON_OBJECT(
-            'id', member.id, 'full_name', member.full_name, 'member_code', cred.member_code,
+            'id', member.id, 'full_name', member.full_name, 'member_code', ${memberCodeSql("cred")},
             'status', cred.status, 'must_change_password', cred.must_change_password,
             'email', member.email, 'phone', member.phone,
             'specialization', member.specialization, 'bio', member.bio
@@ -1494,6 +1494,10 @@ router.get(
 
 // GET /api/admin/groups/:id/guest-trainer-candidates -- existing Reframe
 // trainer accounts (active, not in this Group, not already its guest).
+// One row per person: a Master Trainer's linked Group accounts (migration
+// 044) are the same person as their main account, so only the main account
+// is listed, and they are left out entirely when any of their accounts
+// already leads this Group or is already its guest.
 router.get(
   "/groups/:id/guest-trainer-candidates",
   asyncRoute(async (req, res, db) => {
@@ -1505,9 +1509,17 @@ router.get(
          JOIN user_credentials uc ON uc.id = sup.id AND uc.status = 'active'
          LEFT JOIN trainer_groups tg ON tg.id = sup.group_id
         WHERE (sup.group_id IS NULL OR sup.group_id != ?)
-          AND NOT EXISTS (SELECT 1 FROM group_guest_trainers ggt WHERE ggt.group_id = ? AND ggt.supervisor_id = sup.id)
+          AND NOT EXISTS (SELECT 1 FROM master_trainer_group_accounts lk WHERE lk.account_id = sup.id)
+          AND NOT EXISTS (
+            SELECT 1 FROM master_trainer_group_accounts lk JOIN supervisors ls ON ls.id = lk.account_id
+             WHERE lk.owner_id = sup.id AND ls.group_id = ?)
+          AND NOT EXISTS (
+            SELECT 1 FROM group_guest_trainers ggt
+             WHERE ggt.group_id = ?
+               AND (ggt.supervisor_id = sup.id
+                    OR ggt.supervisor_id IN (SELECT lk.account_id FROM master_trainer_group_accounts lk WHERE lk.owner_id = sup.id)))
         ORDER BY sup.full_name`,
-      [group.id, group.id]
+      [group.id, group.id, group.id]
     );
     res.json({
       candidates: rows.map((r) => ({
@@ -1544,9 +1556,19 @@ router.post(
         : { rows: [] };
       if (!rows.length) return res.status(404).json({ error: "Trainer account not found" });
       if (rows[0].status !== "active") return res.status(400).json({ error: "That trainer account is suspended" });
-      if (Number(rows[0].group_id) === group.id) {
+      // A Master Trainer with linked Group accounts (migration 044) is one
+      // person: they are a member here if any of their accounts leads this
+      // Group, and a guest here if any of their accounts already is one.
+      const accounts = await accountsOf(db, supervisorId);
+      const personIds = accounts.length ? accounts.map((a) => a.accountId) : [supervisorId];
+      if (Number(rows[0].group_id) === group.id || accounts.some((a) => a.groupId === group.id)) {
         return res.status(409).json({ error: "This trainer is already a member of this Group" });
       }
+      const { rows: already } = await db.query(
+        `SELECT 1 FROM group_guest_trainers WHERE group_id = ? AND supervisor_id IN (${personIds.map(() => "?").join(",")}) LIMIT 1`,
+        [group.id, ...personIds]
+      );
+      if (already.length) return res.status(409).json({ error: "This person is already a Guest Trainer for this Group" });
       added = await addGroupAssociation(db, { groupId: group.id, supervisorId, addedBy: req.user.id });
       detail = { supervisorId, fullName: rows[0].full_name };
     } else {
@@ -2351,7 +2373,7 @@ router.patch(
 async function getTrainersAndHours(db, studentId, studentFullName) {
   const { rows: supervisorRows } = await db.query(
     `SELECT sup.id, sup.full_name, sup.email, sup.phone, sup.specialization, sup.bio,
-            sup.supervisor_type, uc.member_code, uc.status
+            sup.supervisor_type, ${memberCodeSql("uc")} AS member_code, uc.status
      FROM supervisor_students ss
      JOIN supervisors sup ON sup.id = ss.supervisor_id
      JOIN user_credentials uc ON uc.id = sup.id

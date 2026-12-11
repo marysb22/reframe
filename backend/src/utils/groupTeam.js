@@ -14,6 +14,7 @@
 //
 // Deliberately NOT shared: direct chats (a conversation belongs to the two
 // people in it) and personal hours (each person is paid for their own).
+const { memberCodeSql } = require("./masterAccounts");
 
 async function teamIds(db, supervisorId) {
   const id = Number(supervisorId);
@@ -43,7 +44,7 @@ async function isTeammate(db, supervisorId, otherId) {
 async function groupMasterTrainers(db, groupId, { activeOnly = false } = {}) {
   if (groupId == null) return [];
   const { rows } = await db.query(
-    `SELECT s.id, s.full_name, s.email, s.phone, s.photo, uc.member_code, uc.status
+    `SELECT s.id, s.full_name, s.email, s.phone, s.photo, ${memberCodeSql("uc")} AS member_code, uc.status
        FROM supervisors s
        JOIN user_credentials uc ON uc.id = s.id
       WHERE s.group_id = ? AND s.supervisor_type = 'primary'
