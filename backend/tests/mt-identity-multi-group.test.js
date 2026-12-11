@@ -72,6 +72,14 @@ const fx = {};
 const CODES = `SELECT id FROM user_credentials WHERE member_code LIKE '${P}%'`;
 const GROUPS = `SELECT id FROM trainer_groups WHERE name LIKE '${P}%'`;
 async function cleanup() {
+  // Group accounts get internal MTG... codes (not the owner's prefix):
+  // give this test's ones the prefix first so the deletes below find them.
+  await pool.query(`UPDATE user_credentials uc JOIN master_trainer_group_accounts l ON l.account_id = uc.id JOIN user_credentials o ON o.id = l.owner_id
+                       SET uc.member_code = CONCAT('${P}', 'L', uc.id) WHERE o.member_code LIKE '${P}%' AND uc.member_code NOT LIKE '${P}%'`);
+  const ROOMS = `SELECT room_id FROM (SELECT room_id FROM chat_room_members WHERE user_id IN (${CODES})) x`;
+  await pool.query(`DELETE FROM chat_room_messages WHERE room_id IN (${ROOMS})`);
+  await pool.query(`DELETE FROM chat_rooms WHERE id IN (SELECT room_id FROM (SELECT room_id FROM chat_room_members WHERE user_id IN (${CODES})) y) AND created_by IN (${CODES})`);
+  await pool.query(`DELETE FROM chat_room_members WHERE user_id IN (${CODES})`);
   await pool.query(`DELETE FROM group_guest_trainers WHERE group_id IN (${GROUPS}) OR supervisor_id IN (${CODES})`);
   await pool.query(`DELETE FROM master_trainer_group_accounts WHERE owner_id IN (${CODES}) OR account_id IN (${CODES})`);
   await pool.query(`DELETE FROM notifications WHERE recipient_id IN (${CODES})`);
@@ -118,6 +126,8 @@ async function setup() {
   fx.otherMt = await primary(`${P}MTC`, `${P} Other MT`, fx.groupC);
   // Same display name as our MT, different person -- must never be merged.
   fx.twin = await primary(`${P}TWIN`, `${P} Bernard Test`, null);
+  fx.totB = await cred(`${P}TOTB`, "supervisor");
+  await pool.query("INSERT INTO supervisors (id, full_name, supervisor_type, primary_supervisor_id, group_id) VALUES (?, ?, 'in_training', ?, ?)", [fx.totB, `${P} ToT B`, fx.coMtB, fx.groupB]);
   fx.trA = await trainee(`${P}SA`, `${P} Trainee A`, fx.groupA, [fx.mt]);
   fx.trB = await trainee(`${P}SB`, `${P} Trainee B`, fx.groupB, []);
   fx.trC = await trainee(`${P}SC`, `${P} Trainee C`, fx.groupC, [fx.otherMt]);
@@ -262,6 +272,13 @@ async function main() {
     } finally {
       await pool.query("UPDATE user_credentials SET member_code = ? WHERE id = ?", [internal, fx.mtB]);
     }
+  });
+
+  await test("7c. Acting inside the Group B session: a sent message is signed with the person's ID, not an internal code", async () => {
+    const r = await request("POST", `/master-trainer/tots/${fx.totB}/messages`, fx.tokenB, { content: "ZZMI identity check" });
+    assertEqual(r.status, 201, r.raw);
+    assertEqual(r.body.senderName, OWNER_CODE, "sender");
+    assert(!r.raw.includes(await codeOf(fx.mtB)), "no internal code in the response");
   });
 
   console.log("\nSign-in, isolation and IDOR");

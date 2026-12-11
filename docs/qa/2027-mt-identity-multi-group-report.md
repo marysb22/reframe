@@ -50,6 +50,18 @@ A linked account's id stays as it is, because it is the account that owns that G
 
 **Concurrency:** the old `-G` code had been an accidental uniqueness guard. It is replaced by an explicit row lock on the person, so simultaneous assignments of the same person to the same Group produce exactly one account and the others get 409 (test 14, 5 concurrent requests, 5 consecutive runs).
 
+## 4c. Final pre-merge review (approved rule: Bernard = `SUP015`)
+
+- **Session identity:** `req.user.member_code` (auth middleware) is now the person's ID. Before this, a message sent from a Group account session was signed with the internal code (test 7c: `MTGF21CA2094B` → `ZZMIMT`). It is display-only everywhere it is used: sender, uploader and announcement author names.
+- **No new write statements, no migration, no schema change.** The only additions are `FOR UPDATE` row locks inside the request transaction. Migration 044 is already on production; nothing new needs to run there.
+- **Backward compatibility:**
+  - existing `-G` Group accounts keep working and stay hidden (7b);
+  - existing sessions and tokens are unaffected;
+  - single-Group MTs are unchanged (0, 20).
+- **Sign-in:** `MTG…` / `-G` codes cannot sign in, even with a known password (test 8). Sign-in itself is unchanged.
+- **Assignments, sessions, hours and permissions:** no data is written, so nothing existing can change. Isolation and IDOR are re-verified (9, 10, 21), and hours stay per Group (16).
+- **Test-only consequence:** the cleanup in the 6 multi-Group tests found Group accounts by the old code prefix. Each cleanup now first relabels its own Group accounts through `master_trainer_group_accounts`. 183 orphaned fixture accounts left by the earlier runs were removed from the **local** DB.
+
 ## 5. Every place that leaked the internal code (all fixed)
 
 | Where | Endpoint / helper | Seen on |
@@ -127,16 +139,17 @@ If Q3 returns rows, they are left as they are. Removing one is an Admin decision
 - `src/routes/admin.js` (assignment): 409 when a concurrent request already placed the person in the Group.
 - `src/routes/Mastertrainer.js`: `coMasterTrainers` uses `memberCodeSql`.
 - `src/utils/groupTeam.js` and `src/utils/guestTrainers.js`: use `memberCodeSql`.
-- `tests/mt-identity-multi-group.test.js`: new, 23 tests; registered in `package.json`.
+- `src/middleware/auth.js`: `req.user.member_code` = the person's ID.
+- `tests/mt-identity-multi-group.test.js`: new, 25 tests; registered in `package.json`. The 5 other multi-Group tests: cleanup only.
 
 What is not touched: no migration, no schema change, the hours rules, milestone rules, role permissions, sign-in, or any stored data.
 
 ## 10. Tests
 
-- **New test:** `node tests/mt-identity-multi-group.test.js` → **23/23 passed**, 5 consecutive runs.
+- **New test:** `node tests/mt-identity-multi-group.test.js` → **25/25 passed**, 5 consecutive runs.
 - **What it covers:** 1/2/5/10 Groups, Create Group with an existing MT, Group rename, switching, removal and re-assignment, 5-way concurrency, two different MTs, a single-Group MT, isolation and IDOR, legacy `-G` codes, and per-Group hours.
 - **Against the old code:** the first version of this test gave 7/16 on the old code. It reproduced the reported `-G` display and the guest duplicates.
-- **Full suite:** 39 files, **689/689 passed**, 0 failures.
+- **Full suite:** 39 files, **690/690 passed**, 0 failures. No `MTG` accounts are left behind afterwards.
 
 ## 11. Browser check (headless Chrome, Admin)
 
@@ -156,5 +169,5 @@ The change is code-only. To roll back, revert the commit and redeploy. No data o
 ## 13. Open items
 
 - Run Q1–Q3 on production (read-only) to confirm H1 and H2. This needs your approval; I have not touched production.
-- **Decision for you:** if Bernard's single ID must be `SUP015-G10` rather than `SUP015`, his sign-in code has to be renamed on production: owner → `SUP015-G10`, and the Group account → an internal code. That is a one-person data change. It needs a backup, a reviewed script and your explicit approval, and Bernard must be told his new sign-in code.
+- **Decided:** Bernard's ID stays `SUP015`, his existing sign-in. No credential or identity change.
 - Merging and deploying need your explicit approval.

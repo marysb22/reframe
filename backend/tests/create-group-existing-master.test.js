@@ -63,6 +63,10 @@ const tokenFor = (id, role) => jwt.sign({ id, role }, cfg.jwtSecret, { expiresIn
 const P = "ZZCG";
 const CODES = `SELECT id FROM user_credentials WHERE member_code LIKE '${P}%'`;
 async function cleanup() {
+  // Group accounts get internal MTG... codes (not the owner's prefix):
+  // give this test's ones the prefix first so the deletes below find them.
+  await pool.query(`UPDATE user_credentials uc JOIN master_trainer_group_accounts l ON l.account_id = uc.id JOIN user_credentials o ON o.id = l.owner_id
+                       SET uc.member_code = CONCAT('${P}', 'L', uc.id) WHERE o.member_code LIKE '${P}%' AND uc.member_code NOT LIKE '${P}%'`);
   await pool.query(`DELETE FROM master_trainer_group_accounts WHERE owner_id IN (${CODES}) OR account_id IN (${CODES})`);
   await pool.query(`DELETE FROM audit_logs WHERE actor_id IN (${CODES}) OR (entity_type = 'user_credentials' AND entity_id IN (${CODES}))`);
   await pool.query(`DELETE FROM audit_logs WHERE entity_type = 'trainer_groups' AND entity_id IN (SELECT id FROM trainer_groups WHERE name LIKE '${P}%')`);

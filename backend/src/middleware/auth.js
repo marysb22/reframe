@@ -2,6 +2,7 @@
 const config = require("../config");
 const { pool, getRequestClient, commitAndRelease, rollbackAndRelease } = require("../db");
 const { teamIds: teamIdsOf } = require("../utils/groupTeam");
+const { memberCodeSql } = require("../utils/masterAccounts");
 
 /**
  * Verifies the bearer token, then re-checks the account's live status in
@@ -23,7 +24,10 @@ async function requireAuth(req, res, next) {
 
   try {
     const { rows } = await pool.query(
-      "SELECT id, role, status, must_change_password, member_code FROM user_credentials WHERE id = ?",
+      // member_code is the PERSON's ID: inside a Master Trainer's Group
+      // account session (migration 044) it is their main account's code,
+      // never the Group account's internal one (it is only ever displayed).
+      `SELECT uc.id, uc.role, uc.status, uc.must_change_password, ${memberCodeSql("uc")} AS member_code FROM user_credentials uc WHERE uc.id = ?`,
       [payload.id]
     );
     const user = rows[0];
