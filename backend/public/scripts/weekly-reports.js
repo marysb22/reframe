@@ -31,12 +31,12 @@
   const plural = (n, w) => `${num(n)} ${w}${Number(n) === 1 ? "" : "s"}`;
 
   const FIELDS = [
-    { key: "summary", label: "Summary of the week", hint: "What happened this week, in a few sentences. Required to submit (at least 10 characters).", rows: 4 },
-    { key: "activitiesText", label: "Activities and how they went", hint: "Sessions, workshops, follow-ups -- what worked and what didn't.", rows: 4 },
+    { key: "summary", label: "Summary of the week", hint: "What happened this week, in a few sentences. Required to submit (at least 10 characters).", rows: 4, wide: true },
+    { key: "activitiesText", label: "Activities and how they went", hint: "Sessions, workshops, follow-ups: what worked and what didn't.", rows: 3 },
     { key: "outcomes", label: "Outcomes and achievements", hint: "Progress you saw in the trainees, milestones reached.", rows: 3 },
     { key: "challenges", label: "Challenges", hint: "Obstacles, absences, logistics, anything that got in the way.", rows: 3 },
     { key: "nextWeekPlan", label: "Plan for next week", hint: "What you will focus on next.", rows: 3 },
-    { key: "followUp", label: "Follow-up or support needed", hint: "Anything you need from your Master Trainer.", rows: 3 },
+    { key: "followUp", label: "Follow-up or support needed", hint: "Anything you need from your Master Trainer.", rows: 3, wide: true },
   ];
   const MAX_TEXT = 10000;
   const STATUS = {
@@ -89,14 +89,48 @@
       .wr-btn.danger { color: var(--danger, #b42318); }
       .wr-btn.sm { padding: 6px 10px; font-size: 12px; border-radius: 9px; }
       .wr-btn[disabled] { opacity: .5; cursor: not-allowed; pointer-events: none; }
-      .wr-layout { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 18px; align-items: start; }
-      .wr-layout > * { min-width: 0; }
-      .wr-weeks { display: flex; flex-direction: column; gap: 8px; }
-      .wr-week { all: unset; box-sizing: border-box; cursor: pointer; display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--border-soft, var(--border)); background: var(--surface); }
-      .wr-week:hover { border-color: var(--primary); }
-      .wr-week:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-      .wr-week[aria-current="true"] { border-color: var(--primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 22%, transparent); }
-      .wr-week-label { font-weight: 700; font-size: 13.5px; }
+      /* Week switcher: one control instead of a column of week cards (scales to any number of weeks). */
+      .wr-switch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border-soft, var(--border)); }
+      .wr-nav { all: unset; box-sizing: border-box; cursor: pointer; width: 38px; height: 38px; border-radius: 11px; border: 1px solid var(--border); display: inline-flex; align-items: center; justify-content: center; color: var(--text); background: var(--surface); }
+      .wr-nav:hover { border-color: var(--primary); }
+      .wr-nav:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+      .wr-nav[disabled] { opacity: .4; pointer-events: none; }
+      .wr-weekpick { position: relative; }
+      .wr-weekpick-btn { all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; gap: 10px; height: 38px; padding: 0 14px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface); font-weight: 700; font-size: 14px; min-width: 270px; }
+      .wr-weekpick-btn:hover, .wr-weekpick-btn[aria-expanded="true"] { border-color: var(--primary); }
+      .wr-weekpick-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+      .wr-weekpick-btn > i:first-child { color: var(--primary); }
+      .wr-weekpick-btn .wr-caret { margin-inline-start: auto; color: var(--muted); font-size: 11px; }
+      .wr-now { font-size: 11px; font-weight: 700; color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, transparent); padding: 2px 8px; border-radius: 99px; }
+      .wr-pop { position: absolute; top: calc(100% + 6px); inset-inline-start: 0; z-index: 60; width: min(430px, 90vw); background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 18px 44px rgba(15, 23, 42, .18); padding: 6px; }
+      .wr-pop-head { display: flex; gap: 4px; padding: 4px 4px 8px; border-bottom: 1px solid var(--border-soft, var(--border)); margin-bottom: 4px; }
+      .wr-pop-tab { all: unset; cursor: pointer; font-size: 12.5px; font-weight: 700; color: var(--muted); padding: 5px 10px; border-radius: 99px; }
+      .wr-pop-tab[aria-pressed="true"] { background: color-mix(in srgb, var(--primary) 12%, transparent); color: var(--primary); }
+      .wr-pop-list { list-style: none; margin: 0; padding: 0; max-height: 340px; overflow-y: auto; overscroll-behavior: contain; }
+      .wr-pop-item { all: unset; box-sizing: border-box; cursor: pointer; display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border-radius: 9px; font-size: 13.5px; }
+      .wr-pop-item:hover, .wr-pop-item:focus-visible { background: var(--surface-2); }
+      .wr-pop-item[aria-selected="true"] { background: color-mix(in srgb, var(--primary) 9%, transparent); font-weight: 700; }
+      .wr-pop-item .wr-chip { margin-inline-start: auto; }
+      .wr-pop-more { all: unset; box-sizing: border-box; cursor: pointer; display: block; width: 100%; text-align: center; padding: 9px; margin-top: 4px; border-top: 1px solid var(--border-soft, var(--border)); font-size: 12.5px; font-weight: 700; color: var(--primary); }
+      .wr-pop-empty { padding: 18px; text-align: center; color: var(--muted); font-size: 13px; }
+
+      /* Content + side column (like a pull request: content left, status/review/history right). */
+      .wr-split { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: start; }
+      .wr-split > * { min-width: 0; display: flex; flex-direction: column; gap: 18px; }
+      .wr-split > aside { position: sticky; top: 16px; }
+      .wr-side .wr-card { padding: 18px; }
+      .wr-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; }
+      .wr-form-grid .wr-wide { grid-column: 1 / -1; }
+      /* Side-by-side fields line up: hints take the same height. */
+      .wr-form-grid .wr-field:not(.wr-wide) > .wr-muted { min-height: 3em; }
+      .wr-attach-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
+      .wr-attach-grid h4 { margin: 0 0 4px; font-size: 13.5px; display: flex; align-items: center; gap: 8px; }
+      .wr-mini-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .wr-mini-metrics .wr-kpi { box-shadow: none; padding: 12px; }
+      .wr-mini-metrics .wr-kpi-n { font-size: 20px; }
+      .wr-mini-list { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+      .wr-mini-list li { display: flex; gap: 8px; align-items: baseline; }
+      .wr-mini-list .wr-muted { white-space: nowrap; font-size: 12px; }
       .wr-kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
       .wr-kpi { all: unset; box-sizing: border-box; background: var(--surface); border: 1px solid var(--border-soft, var(--border)); border-radius: var(--radius-md, 14px); box-shadow: var(--shadow-card); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
       button.wr-kpi { cursor: pointer; }
@@ -179,10 +213,23 @@
       .wr-doc-text.empty { color: var(--muted); font-style: italic; }
       .wr-doc-prov { font-size: 11.5px; color: var(--muted); line-height: 1.5; }
       .wr-live-tag { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 99px; background: var(--info-bg, #e8f1fb); color: var(--info, #2563a8); }
+      /* The written report: one card, sections separated by lines (not one card per section). */
+      .wr-doc-body { padding: 0; overflow: hidden; }
+      .wr-doc-block { padding: 18px 22px; border-top: 1px solid var(--border-soft, var(--border)); min-width: 0; }
+      .wr-doc-block:first-child { border-top: 0; }
+      .wr-doc-block h4 { margin: 0 0 8px; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+      .wr-doc-block h4 i { color: var(--primary); font-size: 13px; }
+      .wr-doc-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--border-soft, var(--border)); }
+      .wr-doc-cols > .wr-doc-block { border-top: 0; }
+      .wr-doc-cols > .wr-doc-block:nth-child(n+3) { border-top: 1px solid var(--border-soft, var(--border)); }
+      .wr-doc-cols > .wr-doc-block:nth-child(odd) { border-inline-end: 1px solid var(--border-soft, var(--border)); }
+      .wr-files-inline { display: flex; flex-wrap: wrap; gap: 8px; }
+      .wr-files-inline .wr-file { flex: 1 1 240px; }
 
+      @media (max-width: 1180px) { .wr-split { grid-template-columns: 1fr; } .wr-split > aside { position: static; } }
       @media (max-width: 1100px) { .wr-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } .wr-filters { grid-template-columns: 1fr 1fr; } }
-      @media (max-width: 900px) { .wr-layout { grid-template-columns: 1fr; } .wr-weeks { flex-direction: row; overflow-x: auto; padding-bottom: 4px; } .wr-week { min-width: 200px; } .wr-doc-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-      @media (max-width: 560px) { .wr-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wr-filters { grid-template-columns: 1fr; } .wr-card { padding: 16px; } .wr-sticky { margin: 6px -16px -16px; padding: 12px 16px; } .wr-gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wr-table .wr-hide-sm { display: none; } }
+      @media (max-width: 900px) { .wr-doc-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wr-form-grid, .wr-attach-grid, .wr-doc-cols { grid-template-columns: 1fr; } .wr-doc-cols > .wr-doc-block { border-inline-end: 0 !important; } .wr-doc-cols > .wr-doc-block:nth-child(n+2) { border-top: 1px solid var(--border-soft, var(--border)); } }
+      @media (max-width: 560px) { .wr-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wr-filters { grid-template-columns: 1fr; } .wr-card { padding: 16px; } .wr-doc-block { padding: 14px 16px; } .wr-sticky { margin: 6px -16px -16px; padding: 12px 16px; } .wr-gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wr-table .wr-hide-sm { display: none; } .wr-weekpick { flex: 1 1 0; min-width: 0; } .wr-weekpick-btn { width: 100%; min-width: 0; padding: 0 10px; } .wr-weekpick-btn > span:not(.wr-now) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .wr-weekpick-btn .wr-now { display: none; } [data-r="weekstate"] { flex-basis: 100%; } }
     `;
     document.head.appendChild(st);
   }
@@ -311,11 +358,27 @@
     return `<div class="wr-kpi ${tone}"><span class="wr-kpi-n">${n}</span><span class="wr-kpi-l">${esc(label)}</span>${sub ? `<span class="wr-muted" style="font-size:12px;">${sub}</span>` : ""}</div>`;
   }
 
-  function automaticHtml(a, { live } = {}) {
+  function automaticHtml(a, { live, compact } = {}) {
     if (!a) return "";
     const act = a.activities || {};
     const att = a.attendance || {};
     const asg = a.assignments || {};
+    if (compact) {
+      // Side column: four figures + a short list of the week's activities.
+      const items = act.items || [];
+      return `<section class="wr-card wr-doc-section">
+        <h3><i class="fa fa-chart-simple" aria-hidden="true"></i>From the records</h3>
+        ${live ? `<p class="wr-muted" style="margin:-6px 0 10px;font-size:12px;">Live now &middot; frozen when you submit.</p>` : ""}
+        <div class="wr-mini-metrics">
+          ${metric(num(act.total), "Activities", act.total ? `${num(act.completed)} completed` : "")}
+          ${metric(att.ratePct == null ? "&ndash;" : `${att.ratePct}%`, "Attendance", att.recorded ? `${num(att.attended)} of ${num(att.recorded)}` : "")}
+          ${metric(num(att.absent), "Absences", att.excused ? `${num(att.excused)} excused` : "")}
+          ${metric(num(asg.assignments), "Assignments", asg.assignments ? `${num(asg.completed)} of ${num(asg.recipients)} done` : "")}
+        </div>
+        ${items.length ? `<ul class="wr-mini-list">${items.slice(0, 8).map((i) => `<li><span class="wr-muted">${esc(day(i.date))}</span><span class="wr-grow" dir="auto">${esc(i.title || i.type || "Session")}</span><span class="wr-muted">${esc(ACT_STATUS[i.status] || i.status)}</span></li>`).join("")}${items.length > 8 ? `<li class="wr-muted">+ ${num(items.length - 8)} more</li>` : ""}</ul>`
+                       : `<p class="wr-muted" style="margin:12px 0 0;">No training activities this week.</p>`}
+      </section>`;
+    }
     const rows = (act.items || []).map((i) => `<tr>
         <td style="white-space:nowrap;">${esc(day(i.date))}${i.time ? ` <span class="wr-muted">${esc(i.time)}</span>` : ""}</td>
         <td dir="auto">${esc(i.title || i.type || "Session")}${i.kind === "o" ? ` <span class="wr-muted">&middot; Group session</span>` : ""}</td>
@@ -338,11 +401,12 @@
       </section>`;
   }
 
-  function renderDocument(d, c, { forPrint = false } = {}) {
+  function renderDocument(d, c, { forPrint = false, withAutomatic = true } = {}) {
     const text = (k) => {
       const v = (d.content && d.content[k]) || "";
       return v.trim() ? `<div class="wr-doc-text" dir="auto">${esc(v)}</div>` : `<div class="wr-doc-text empty">Not filled in</div>`;
     };
+    const block = (k, icon, label) => `<div class="wr-doc-block"><h4><i class="fa ${icon}" aria-hidden="true"></i>${esc(label)}</h4>${text(k)}</div>`;
     const photos = d.photos || [];
     const docs = d.documents || [];
     const latest = d.live || !d.latestVersion || d.version === d.latestVersion;
@@ -361,20 +425,21 @@
         </div>
       </header>
       ${d.reviewComment && latest && ["reviewed", "changes_requested"].includes(d.status) ? `<div class="wr-banner ${d.status === "changes_requested" ? "warn" : "ok"}"><i class="fa fa-comment-dots" aria-hidden="true"></i><div><strong>Master Trainer's comment</strong><div class="wr-quote" dir="auto">${esc(d.reviewComment)}</div></div></div>` : ""}
-      <section class="wr-card wr-doc-section"><h3><i class="fa fa-align-left" aria-hidden="true"></i>Summary of the week</h3>${text("summary")}</section>
-      ${automaticHtml(d.automatic, { live: d.live })}
-      <section class="wr-card wr-doc-section"><h3><i class="fa fa-person-chalkboard" aria-hidden="true"></i>Activities and how they went</h3>${text("activitiesText")}</section>
-      <section class="wr-card wr-doc-section"><h3><i class="fa fa-trophy" aria-hidden="true"></i>Outcomes and achievements</h3>${text("outcomes")}</section>
-      <section class="wr-card wr-doc-section"><h3><i class="fa fa-triangle-exclamation" aria-hidden="true"></i>Challenges</h3>${text("challenges")}</section>
-      <section class="wr-card wr-doc-section"><h3><i class="fa fa-route" aria-hidden="true"></i>Plan for next week</h3>${text("nextWeekPlan")}</section>
-      <section class="wr-card wr-doc-section"><h3><i class="fa fa-hand-holding-heart" aria-hidden="true"></i>Follow-up or support needed</h3>${text("followUp")}</section>
-      <section class="wr-card"><h3><i class="fa fa-images" aria-hidden="true"></i>Photos <span class="wr-muted" style="font-weight:600;">(${num(photos.length)})</span></h3>
-        ${photos.length ? `<div class="wr-gallery">${photos.map((p, i) => `<figure class="wr-photo" style="margin:0;break-inside:avoid;"><img loading="${forPrint ? "eager" : "lazy"}" src="${esc(c.fileUrl(p))}" alt="${esc(p.caption || `Photo ${i + 1}`)}" data-cap="${esc(p.caption || "")}">${p.caption ? `<figcaption class="wr-photo-body"><span class="wr-photo-cap" dir="auto">${esc(p.caption)}</span></figcaption>` : ""}</figure>`).join("")}</div>`
-                        : `<p class="wr-muted" style="margin:0;">No photos attached.</p>`}
+      <section class="wr-card wr-doc-body wr-doc-section">
+        ${block("summary", "fa-align-left", "Summary of the week")}
+        <div class="wr-doc-cols">
+          ${block("activitiesText", "fa-person-chalkboard", "Activities and how they went")}
+          ${block("outcomes", "fa-trophy", "Outcomes and achievements")}
+          ${block("challenges", "fa-triangle-exclamation", "Challenges")}
+          ${block("nextWeekPlan", "fa-route", "Plan for next week")}
+        </div>
+        ${block("followUp", "fa-hand-holding-heart", "Follow-up or support needed")}
       </section>
-      <section class="wr-card wr-doc-section"><h3><i class="fa fa-paperclip" aria-hidden="true"></i>Attachments <span class="wr-muted" style="font-weight:600;">(${num(docs.length)})</span></h3>
-        ${docs.length ? `<ul class="wr-files">${docs.map((f) => `<li class="wr-file"><i class="fa ${docIcon(f.filename)}" aria-hidden="true"></i><span class="wr-grow"><a href="${esc(c.fileUrl(f))}" target="_blank" rel="noopener" dir="auto">${esc(f.originalName)}</a><br><span class="wr-muted">${esc(size(f.sizeBytes))}</span></span></li>`).join("")}</ul>`
-                      : `<p class="wr-muted" style="margin:0;">No documents attached.</p>`}
+      ${withAutomatic ? automaticHtml(d.automatic, { live: d.live }) : ""}
+      <section class="wr-card"><h3><i class="fa fa-paperclip" aria-hidden="true"></i>Photos and files <span class="wr-muted" style="font-weight:600;">(${num(photos.length + docs.length)})</span></h3>
+        ${photos.length ? `<div class="wr-gallery">${photos.map((p, i) => `<figure class="wr-photo" style="margin:0;break-inside:avoid;"><img loading="${forPrint ? "eager" : "lazy"}" src="${esc(c.fileUrl(p))}" alt="${esc(p.caption || `Photo ${i + 1}`)}" data-cap="${esc(p.caption || "")}">${p.caption ? `<figcaption class="wr-photo-body"><span class="wr-photo-cap" dir="auto">${esc(p.caption)}</span></figcaption>` : ""}</figure>`).join("")}</div>` : ""}
+        ${docs.length ? `<ul class="wr-files wr-files-inline"${photos.length ? ' style="margin-top:12px;"' : ""}>${docs.map((f) => `<li class="wr-file"><i class="fa ${docIcon(f.filename)}" aria-hidden="true"></i><span class="wr-grow"><a href="${esc(c.fileUrl(f))}" target="_blank" rel="noopener" dir="auto">${esc(f.originalName)}</a><br><span class="wr-muted">${esc(size(f.sizeBytes))}</span></span></li>`).join("")}</ul>` : ""}
+        ${!photos.length && !docs.length ? `<p class="wr-muted" style="margin:0;">No photos or files attached.</p>` : ""}
       </section>
       ${!d.live && d.computedAt ? `<p class="wr-doc-prov">Figures under "From the records" were calculated from the training records at submission (${esc(stamp(d.computedAt))}) and are kept as they were then, even if records change later. Everything else was written by the trainer.</p>` : ""}
     </div>`;
@@ -396,51 +461,124 @@
   function mountTot(el, opts = {}) {
     injectCss();
     const c = client(opts);
-    const st = { page: 1, list: null, week: null, data: null, dirty: false, saving: false };
+    // items: every loaded week, newest first. Weeks load a year at a time.
+    const PAGE = 52;
+    const st = { items: [], pages: 1, loaded: 0, ctx: null, counts: null, week: null, data: null, dirty: false, saving: false, popFilter: "all" };
     el.innerHTML = `<div class="wr">
-      <div class="wr-card"><div class="wr-row"><div class="wr-grow"><h3 style="margin:0 0 4px;"><i class="fa fa-file-signature" aria-hidden="true"></i>My weekly reports</h3>
-        <div class="wr-muted" data-r="intro">One report per training week (Friday to Thursday), sent to your Master Trainer.</div></div><div class="wr-row" data-r="counts"></div></div></div>
-      <div class="wr-layout"><aside><div class="wr-weeks" data-r="weeks"><div class="wr-skel"></div><div class="wr-skel"></div></div><div data-r="pager"></div></aside><main data-r="main"><div class="wr-card"><div class="wr-skel"></div><div class="wr-skel"></div></div></main></div>
+      <div class="wr-card">
+        <div class="wr-row"><div class="wr-grow"><h3 style="margin:0 0 4px;"><i class="fa fa-file-signature" aria-hidden="true"></i>My weekly reports</h3>
+          <div class="wr-muted" data-r="intro">One report per training week (Friday to Thursday), sent to your Master Trainer.</div></div><div class="wr-row" data-r="counts"></div></div>
+        <div class="wr-switch" data-r="switch"><div class="wr-skel" style="width:320px;"></div></div>
+      </div>
+      <div data-r="main"><div class="wr-card"><div class="wr-skel"></div><div class="wr-skel"></div></div></div>
     </div>`;
     const $ = (r) => el.querySelector(`[data-r="${r}"]`);
 
     window.addEventListener("beforeunload", (e) => { if (st.dirty) { e.preventDefault(); e.returnValue = ""; } });
 
+    const statusOf = (w) => (w.report ? w.report.status : w.weekStart < st.ctx.currentWeek ? "missing" : "none");
+    const indexOf = (week) => st.items.findIndex((w) => w.weekStart === week);
+    const hasMore = () => st.loaded < st.pages;
+
+    async function fetchPage(page) {
+      const L = await c.call(`/weekly-reports/mine?page=${page}&pageSize=${PAGE}`);
+      st.ctx = L.context;
+      st.counts = L.counts;
+      st.pages = L.pages;
+      return L.items;
+    }
+    async function loadMore() {
+      const items = await fetchPage(st.loaded + 1);
+      st.loaded += 1;
+      const seen = new Set(st.items.map((w) => w.weekStart));
+      st.items.push(...items.filter((w) => !seen.has(w.weekStart)));
+    }
+
     async function loadList(selectWeek) {
       try {
-        st.list = await c.call(`/weekly-reports/mine?page=${st.page}&pageSize=12`);
+        st.items = [];
+        st.loaded = 0;
+        await loadMore();
+        // An older week (e.g. opened from a notification) may be on a later page.
+        while (selectWeek && indexOf(selectWeek) < 0 && hasMore()) await loadMore();
       } catch (e) {
-        $("weeks").innerHTML = `<div class="wr-banner danger"><i class="fa fa-circle-exclamation"></i><div>${esc(e.message)}</div></div>`;
+        $("switch").innerHTML = `<div class="wr-banner danger wr-grow"><i class="fa fa-circle-exclamation"></i><div>${esc(e.message)}</div></div>`;
         return;
       }
-      const L = st.list;
-      if (!L.context.hasGroup) $("intro").textContent = "You aren't in a Group yet, so there is no Master Trainer to send a report to. Ask your administrator.";
-      $("counts").innerHTML = `${chip("submitted").replace("Submitted", `${num(L.counts.submitted)} submitted`)} ${chip("reviewed").replace("Reviewed", `${num(L.counts.reviewed)} reviewed`)}${L.counts.changesRequested ? ` ${chip("changes_requested").replace("Changes requested", `${num(L.counts.changesRequested)} to correct`)}` : ""}`;
-      renderWeeks();
-      const pick = selectWeek || st.week || (L.items[0] && L.items[0].weekStart);
+      if (!st.ctx.hasGroup) $("intro").textContent = "You aren't in a Group yet, so there is no Master Trainer to send a report to. Ask your administrator.";
+      renderCounts();
+      const pick = selectWeek || st.week || (st.items[0] && st.items[0].weekStart);
+      renderSwitcher(pick);
       if (pick) openWeek(pick, { quiet: !!st.week && pick === st.week && !selectWeek });
       else $("main").innerHTML = `<div class="wr-card wr-empty">No reporting weeks yet.</div>`;
     }
 
-    function renderWeeks() {
-      const L = st.list;
-      $("weeks").innerHTML = L.items.map((w) => {
-        const s = w.report ? w.report.status : w.weekStart < L.context.currentWeek ? "missing" : "none";
-        return `<button type="button" class="wr-week" data-week="${esc(w.weekStart)}" aria-current="${w.weekStart === st.week}">
-          <span class="wr-row"><span class="wr-week-label wr-grow">${esc(w.label)}</span>${w.isCurrent ? `<span class="wr-chip neutral">This week</span>` : ""}</span>
-          <span>${chip(s)}${w.report && w.report.version > 1 ? ` <span class="wr-muted" style="font-size:12px;">v${num(w.report.version)}</span>` : ""}</span></button>`;
-      }).join("") || `<div class="wr-empty">No weeks.</div>`;
-      $("pager").innerHTML = L.pages > 1 ? `<div class="wr-pager"><button type="button" class="wr-btn sm" data-p="-1" ${L.page <= 1 ? "disabled" : ""}>Newer</button><span class="wr-muted">${num(L.page)} / ${num(L.pages)}</span><button type="button" class="wr-btn sm" data-p="1" ${L.page >= L.pages ? "disabled" : ""}>Older</button></div>` : "";
-      $("weeks").querySelectorAll("[data-week]").forEach((b) => b.addEventListener("click", () => openWeek(b.dataset.week)));
-      $("pager").querySelectorAll("[data-p]").forEach((b) => b.addEventListener("click", () => { st.page += Number(b.dataset.p); loadList(); }));
+    function renderCounts() {
+      const k = st.counts;
+      $("counts").innerHTML = `${chip("submitted").replace("Submitted", `${num(k.submitted)} submitted`)} ${chip("reviewed").replace("Reviewed", `${num(k.reviewed)} reviewed`)}${k.changesRequested ? ` ${chip("changes_requested").replace("Changes requested", `${num(k.changesRequested)} to correct`)}` : ""}`;
     }
+
+    // One control for any number of weeks: older / week picker / newer.
+    function renderSwitcher(week) {
+      const i = Math.max(0, indexOf(week));
+      const w = st.items[i];
+      if (!w) { $("switch").innerHTML = `<span class="wr-muted">No weeks yet.</span>`; return; }
+      $("switch").innerHTML = `
+        <button type="button" class="wr-nav" data-nav="1" aria-label="Previous week" title="Previous week" ${i >= st.items.length - 1 && !hasMore() ? "disabled" : ""}><i class="fa fa-chevron-left" aria-hidden="true"></i></button>
+        <div class="wr-weekpick">
+          <button type="button" class="wr-weekpick-btn" data-r="pick" aria-haspopup="listbox" aria-expanded="false"><i class="fa fa-calendar-week" aria-hidden="true"></i><span>${esc(w.label)}</span>${w.isCurrent ? `<span class="wr-now">This week</span>` : ""}<i class="fa fa-chevron-down wr-caret" aria-hidden="true"></i></button>
+          <div class="wr-pop" data-r="pop" hidden></div>
+        </div>
+        <button type="button" class="wr-nav" data-nav="-1" aria-label="Next week" title="Next week" ${i <= 0 ? "disabled" : ""}><i class="fa fa-chevron-right" aria-hidden="true"></i></button>
+        <span class="wr-row" data-r="weekstate">${chip(statusOf(w))}</span>
+        <span class="wr-grow"></span>
+        <span class="wr-row" data-r="weektools"></span>`;
+      $("switch").querySelectorAll("[data-nav]").forEach((b) => b.addEventListener("click", async () => {
+        let j = indexOf(st.week) + Number(b.dataset.nav);
+        if (j >= st.items.length && hasMore()) { b.disabled = true; await loadMore(); }
+        j = Math.min(Math.max(j, 0), st.items.length - 1);
+        if (st.items[j]) openWeek(st.items[j].weekStart);
+      }));
+      $("pick").addEventListener("click", () => togglePop());
+    }
+
+    function popItems() {
+      const todo = (w) => ["missing", "changes_requested", "draft", "none"].includes(statusOf(w));
+      const list = st.popFilter === "todo" ? st.items.filter(todo) : st.items;
+      return list.length
+        ? `<ul class="wr-pop-list" role="listbox" aria-label="Weeks">${list.map((w) => `<li><button type="button" class="wr-pop-item" role="option" data-week="${esc(w.weekStart)}" aria-selected="${w.weekStart === st.week}">
+            <span>${esc(w.label)}</span>${w.isCurrent ? `<span class="wr-now">This week</span>` : ""}${chip(statusOf(w))}</button></li>`).join("")}</ul>`
+        : `<div class="wr-pop-empty">${st.popFilter === "todo" ? "Nothing to do. Every week is submitted." : "No weeks."}</div>`;
+    }
+    function togglePop(force) {
+      const pop = $("pop");
+      const btn = $("pick");
+      if (!pop) return;
+      const open = force != null ? force : pop.hidden;
+      pop.hidden = !open;
+      btn.setAttribute("aria-expanded", String(open));
+      if (!open) return;
+      const draw = () => {
+        pop.innerHTML = `<div class="wr-pop-head"><button type="button" class="wr-pop-tab" data-f="all" aria-pressed="${st.popFilter === "all"}">All weeks</button><button type="button" class="wr-pop-tab" data-f="todo" aria-pressed="${st.popFilter === "todo"}">Needs action</button></div>
+          ${popItems()}${hasMore() ? `<button type="button" class="wr-pop-more" data-more>Show older weeks</button>` : ""}`;
+        pop.querySelectorAll("[data-f]").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); st.popFilter = b.dataset.f; draw(); }));
+        pop.querySelectorAll("[data-week]").forEach((b) => b.addEventListener("click", () => { togglePop(false); openWeek(b.dataset.week); }));
+        const more = pop.querySelector("[data-more]");
+        if (more) more.addEventListener("click", async (e) => { e.stopPropagation(); more.disabled = true; await loadMore(); draw(); });
+        const sel = pop.querySelector('[aria-selected="true"]');
+        if (sel) sel.scrollIntoView({ block: "nearest" });
+      };
+      draw();
+    }
+    document.addEventListener("click", (e) => { const p = $("pop"); if (p && !p.hidden && !e.target.closest(".wr-weekpick")) togglePop(false); });
+    document.addEventListener("keydown", (e) => { const p = $("pop"); if (e.key === "Escape" && p && !p.hidden) { togglePop(false); $("pick").focus(); } });
 
     async function openWeek(week, { quiet = false, version = null } = {}) {
       if (st.dirty && week !== st.week && !(await confirmBox({ title: "Leave without saving?", html: "You have changes that aren't saved yet. They will be lost.", ok: "Leave", tone: "danger" }))) return;
       st.week = week;
       st.dirty = false;
       if (version == null) st.viewVersion = false;
-      el.querySelectorAll(".wr-week").forEach((b) => b.setAttribute("aria-current", String(b.dataset.week === week)));
+      renderSwitcher(week);
       if (!quiet) $("main").innerHTML = `<div class="wr-card"><div class="wr-skel"></div><div class="wr-skel"></div><div class="wr-skel"></div></div>`;
       try {
         st.data = version != null && st.data && st.data.report ? await c.call(`/weekly-reports/mine/${st.data.report.id}?version=${version}`) : await c.call(`/weekly-reports/mine/week/${week}`);
@@ -451,67 +589,79 @@
       renderMain();
     }
 
+    const historyCard = (h) => (h && h.events && h.events.length ? `<section class="wr-card"><h3><i class="fa fa-clock-rotate-left" aria-hidden="true"></i>History</h3>${historyHtml(h)}</section>` : "");
+
+    // Week status + tools live in the switcher bar (no separate header card).
+    function weekBar() {
+      const d = st.data;
+      const r = d.report;
+      const versions = (d.history && d.history.versions) || [];
+      const versionPicker = versions.length > 1 || (versions.length && d.editable)
+        ? `<label class="wr-muted">Version <select class="wr-select" data-r="ver" style="width:auto;display:inline-block;padding:6px 10px;">${d.editable ? `<option value="">Current draft</option>` : ""}${versions.slice().reverse().map((v) => `<option value="${v.version}" ${d.snapshot && d.snapshot.version === v.version ? "selected" : ""}>Version ${v.version} &middot; ${esc(stamp(v.submittedAt))}</option>`).join("")}</select></label>` : "";
+      if (!$("weekstate")) return;
+      $("weekstate").innerHTML = `${chip(r ? r.status : statusOf(st.items[indexOf(st.week)] || {}))}<span class="wr-muted">${r ? `Last saved ${esc(stamp(r.updatedAt))}` : "Not started yet"}</span>`;
+      $("weektools").innerHTML = `${versionPicker}${r && r.version > 0 ? `<button type="button" class="wr-btn sm" data-r="print"><i class="fa fa-print" aria-hidden="true"></i>Print / PDF</button>` : ""}`;
+      wireHead();
+    }
+
     function renderMain() {
       const d = st.data;
       const r = d.report;
       if (d.noGroup) { $("main").innerHTML = `<div class="wr-card wr-empty">You aren't in a Group, so there is no Master Trainer to send a report to.</div>`; return; }
-      const versions = (d.history && d.history.versions) || [];
-      const versionPicker = versions.length > 1 || (versions.length && d.editable)
-        ? `<label class="wr-muted">Version <select class="wr-select" data-r="ver" style="width:auto;display:inline-block;padding:6px 10px;">${d.editable ? `<option value="">Current draft</option>` : ""}${versions.slice().reverse().map((v) => `<option value="${v.version}" ${d.snapshot && d.snapshot.version === v.version ? "selected" : ""}>Version ${v.version} &middot; ${esc(stamp(v.submittedAt))}</option>`).join("")}</select></label>` : "";
-      const head = `<div class="wr-card"><div class="wr-row"><div class="wr-grow"><h3 style="margin:0;">${esc(d.label)}</h3>
-          <div class="wr-muted">${r ? `Last saved ${esc(stamp(r.updatedAt))}` : "Not started yet"}</div></div>${chip(r ? r.status : "none")}${versionPicker}
-          ${r && r.version > 0 ? `<button type="button" class="wr-btn sm" data-r="print"><i class="fa fa-print" aria-hidden="true"></i>Print / PDF</button>` : ""}</div></div>`;
+      weekBar();
 
       // Viewing a submitted version (read-only).
       if (d.snapshot && (!d.editable || st.viewVersion)) {
-        $("main").innerHTML = `<div class="wr">${head}
+        $("main").innerHTML = `<div class="wr-split"><div>
           ${r.status === "submitted" ? `<div class="wr-banner info"><i class="fa fa-paper-plane"></i><div>Sent to your Master Trainer. You'll be notified when it's reviewed.</div></div>` : ""}
           ${r.status === "under_review" ? `<div class="wr-banner info"><i class="fa fa-magnifying-glass"></i><div>Your Master Trainer is reviewing this report.</div></div>` : ""}
-          ${renderDocument(fromSnapshot(d.snapshot, r), c)}
-          <section class="wr-card"><h3><i class="fa fa-clock-rotate-left" aria-hidden="true"></i>History</h3>${historyHtml(d.history)}</section></div>`;
-        wireHead();
+          ${renderDocument(fromSnapshot(d.snapshot, r), c, { withAutomatic: false })}
+          </div><aside class="wr-side">${automaticHtml(d.snapshot.automatic, { compact: true })}${historyCard(d.history)}</aside></div>`;
         bindPhotos($("main"));
         return;
       }
-      if (!d.editable) { $("main").innerHTML = `<div class="wr">${head}<div class="wr-card wr-empty">This report can't be edited.</div></div>`; wireHead(); return; }
+      if (!d.editable) { $("main").innerHTML = `<div class="wr-card wr-empty">This report can't be edited.</div>`; return; }
 
       // Editable: draft or changes requested.
       const content = (r && r.content) || {};
       const photos = (r && r.photos) || [];
       const docs = (r && r.documents) || [];
-      $("main").innerHTML = `<div class="wr">${head}
+      $("main").innerHTML = `<div class="wr-split"><div>
         ${r && r.status === "changes_requested" ? `<div class="wr-banner warn"><i class="fa fa-rotate-left"></i><div><strong>Your Master Trainer asked for changes${r.reviewedByName ? ` (${esc(r.reviewedByName)})` : ""}</strong><div class="wr-quote" dir="auto">${esc(r.reviewComment || "")}</div><div style="margin-top:6px;">Correct the report and submit it again. Version ${num(r.version)} stays in the history.</div></div></div>` : ""}
         <form class="wr-card" data-r="form" novalidate>
           <h3><i class="fa fa-pen-to-square" aria-hidden="true"></i>Your report</h3>
-          ${FIELDS.map((f) => `<div class="wr-field"><label for="wr-${f.key}">${esc(f.label)}${f.key === "summary" ? ` <span style="color:var(--danger,#b42318);">*</span>` : ""}</label>
+          <div class="wr-form-grid">
+          ${FIELDS.map((f) => `<div class="wr-field${f.wide ? " wr-wide" : ""}"><label for="wr-${f.key}">${esc(f.label)}${f.key === "summary" ? ` <span style="color:var(--danger,#b42318);">*</span>` : ""}</label>
             <span class="wr-muted" id="wr-${f.key}-h">${esc(f.hint)}</span>
             <textarea id="wr-${f.key}" name="${f.key}" rows="${f.rows}" dir="auto" maxlength="${MAX_TEXT}" aria-describedby="wr-${f.key}-h">${esc(content[f.key] || "")}</textarea>
             <span class="wr-count" data-count="${f.key}"></span></div>`).join("")}
+          </div>
           <div class="wr-sticky wr-row">
             <span class="wr-grow" data-r="state"><span class="wr-saved">${r ? `Saved ${esc(stamp(r.updatedAt))}` : "Not saved yet"}</span></span>
             <button type="button" class="wr-btn" data-r="save"><i class="fa fa-floppy-disk" aria-hidden="true"></i>Save draft</button>
             <button type="button" class="wr-btn primary" data-r="submit"><i class="fa fa-paper-plane" aria-hidden="true"></i>${r && r.version > 0 ? "Submit again" : "Submit to Master Trainer"}</button>
           </div>
         </form>
-        <section class="wr-card"><h3><i class="fa fa-images" aria-hidden="true"></i>Photos <span class="wr-muted" style="font-weight:600;">(${num(photos.length)} of 20)</span></h3>
-          <p class="wr-muted" style="margin:-6px 0 12px;">JPG, PNG, GIF or WebP, up to 10 MB each. Add a caption to say what the photo shows.</p>
+        <section class="wr-card"><h3><i class="fa fa-paperclip" aria-hidden="true"></i>Photos and files</h3>
+          <div class="wr-attach-grid">
+          <div><h4><i class="fa fa-images" aria-hidden="true"></i>Photos <span class="wr-muted" style="font-weight:600;">(${num(photos.length)} of 20)</span></h4>
+          <p class="wr-muted" style="margin:0 0 10px;font-size:12.5px;">JPG, PNG, GIF or WebP, up to 10 MB each. Add a caption to say what the photo shows.</p>
           <div class="wr-gallery" data-r="photos">${photos.map((p, i) => `<div class="wr-photo" data-id="${p.id}">
             <img src="${esc(c.fileUrl(p))}" alt="${esc(p.caption || p.originalName)}" data-cap="${esc(p.caption || "")}" loading="lazy">
             <div class="wr-photo-body"><input class="wr-input" dir="auto" maxlength="500" placeholder="Caption" aria-label="Caption for ${esc(p.originalName)}" value="${esc(p.caption || "")}" data-cap-id="${p.id}">
               <div class="wr-row" style="gap:6px;"><button type="button" class="wr-btn sm" data-move="-1" data-id="${p.id}" ${i === 0 ? "disabled" : ""} aria-label="Move earlier"><i class="fa fa-arrow-left"></i></button>
               <button type="button" class="wr-btn sm" data-move="1" data-id="${p.id}" ${i === photos.length - 1 ? "disabled" : ""} aria-label="Move later"><i class="fa fa-arrow-right"></i></button>
               <span class="wr-grow"></span><button type="button" class="wr-btn sm danger" data-del="${p.id}" aria-label="Remove ${esc(p.originalName)}"><i class="fa fa-trash"></i></button></div></div></div>`).join("")}</div>
-          ${photos.length < 20 ? `<div class="wr-drop" data-drop="photo" style="margin-top:12px;"><i class="fa fa-cloud-arrow-up" aria-hidden="true"></i> Drag photos here or <button type="button" class="wr-btn sm" data-pick="photo">Choose photos</button><input type="file" accept="image/jpeg,image/png,image/gif,image/webp" multiple hidden data-input="photo"><div class="wr-progress" hidden><span></span></div></div>` : ""}
-        </section>
-        <section class="wr-card"><h3><i class="fa fa-paperclip" aria-hidden="true"></i>Documents <span class="wr-muted" style="font-weight:600;">(${num(docs.length)} of 10)</span></h3>
-          <p class="wr-muted" style="margin:-6px 0 12px;">Attendance sheets, plans, handouts: PDF, Word, Excel or PowerPoint, up to 20 MB each.</p>
+          ${photos.length < 20 ? `<div class="wr-drop" data-drop="photo"${photos.length ? ' style="margin-top:12px;"' : ""}><i class="fa fa-cloud-arrow-up" aria-hidden="true"></i> Drag photos here or <button type="button" class="wr-btn sm" data-pick="photo">Choose photos</button><input type="file" accept="image/jpeg,image/png,image/gif,image/webp" multiple hidden data-input="photo"><div class="wr-progress" hidden><span></span></div></div>` : ""}
+          </div>
+          <div><h4><i class="fa fa-file-lines" aria-hidden="true"></i>Documents <span class="wr-muted" style="font-weight:600;">(${num(docs.length)} of 10)</span></h4>
+          <p class="wr-muted" style="margin:0 0 10px;font-size:12.5px;">Attendance sheets, plans, handouts: PDF, Word, Excel or PowerPoint, up to 20 MB each.</p>
           <ul class="wr-files">${docs.map((f) => `<li class="wr-file"><i class="fa ${docIcon(f.filename)}" aria-hidden="true"></i><span class="wr-grow"><a href="${esc(c.fileUrl(f))}" target="_blank" rel="noopener" dir="auto">${esc(f.originalName)}</a><br><span class="wr-muted">${esc(size(f.sizeBytes))}</span></span><button type="button" class="wr-btn sm danger" data-del="${f.id}" aria-label="Remove ${esc(f.originalName)}"><i class="fa fa-trash"></i></button></li>`).join("")}</ul>
-          ${docs.length < 10 ? `<div class="wr-drop" data-drop="document" style="margin-top:12px;"><i class="fa fa-cloud-arrow-up" aria-hidden="true"></i> Drag documents here or <button type="button" class="wr-btn sm" data-pick="document">Choose files</button><input type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx" multiple hidden data-input="document"><div class="wr-progress" hidden><span></span></div></div>` : ""}
+          ${docs.length < 10 ? `<div class="wr-drop" data-drop="document"${docs.length ? ' style="margin-top:12px;"' : ""}><i class="fa fa-cloud-arrow-up" aria-hidden="true"></i> Drag documents here or <button type="button" class="wr-btn sm" data-pick="document">Choose files</button><input type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx" multiple hidden data-input="document"><div class="wr-progress" hidden><span></span></div></div>` : ""}
+          </div>
+          </div>
         </section>
-        ${automaticHtml(d.automatic, { live: true })}
-        ${d.history && d.history.events.length ? `<section class="wr-card"><h3><i class="fa fa-clock-rotate-left" aria-hidden="true"></i>History</h3>${historyHtml(d.history)}</section>` : ""}
-      </div>`;
-      wireHead();
+        </div><aside class="wr-side">${automaticHtml(d.automatic, { live: true, compact: true })}${historyCard(d.history)}</aside></div>`;
       wireEditor();
       bindPhotos($("main"));
     }
@@ -656,10 +806,19 @@
       }
     }
 
-    function refreshWeekChip() { c.call(`/weekly-reports/mine?page=${st.page}&pageSize=12`).then((L) => { st.list = L; renderWeeks(); }).catch(() => {}); }
+    // After a save or upload: refresh week statuses and counts without moving away.
+    function refreshWeekChip() {
+      fetchPage(1).then((items) => {
+        const byWeek = new Map(items.map((w) => [w.weekStart, w]));
+        st.items = st.items.map((w) => byWeek.get(w.weekStart) || w);
+        renderCounts();
+        renderSwitcher(st.week);
+        if (st.data) weekBar();
+      }).catch(() => {});
+    }
 
     async function openReport(id) {
-      try { const d = await c.call(`/weekly-reports/mine/${Number(id)}`); st.page = 1; await loadList(d.report.weekStart); }
+      try { const d = await c.call(`/weekly-reports/mine/${Number(id)}`); await loadList(d.report.weekStart); }
       catch (e) { toast(e.message, "error"); loadList(); }
     }
     if (opts.openReportId) openReport(opts.openReportId);
@@ -785,16 +944,20 @@
         <div class="wr-card"><div class="wr-row"><button type="button" class="wr-btn sm" data-back><i class="fa fa-arrow-left" aria-hidden="true"></i>All reports</button><span class="wr-grow"></span>
           ${versions.length > 1 ? `<label class="wr-muted">Version <select class="wr-select" data-ver style="width:auto;display:inline-block;padding:6px 10px;">${versions.slice().reverse().map((v) => `<option value="${v.version}" ${v.version === s.version ? "selected" : ""}>Version ${v.version} &middot; ${esc(stamp(v.submittedAt))}</option>`).join("")}</select></label>` : ""}
           <button type="button" class="wr-btn sm" data-print><i class="fa fa-print" aria-hidden="true"></i>Print / PDF</button></div></div>
+        <div class="wr-split"><div>
         ${s.version < r.version ? `<div class="wr-banner info"><i class="fa fa-clock-rotate-left"></i><div>You're looking at version ${num(s.version)}. The latest is version ${num(r.version)}.</div></div>` : ""}
+        ${renderDocument(fromSnapshot(s, r), c, { withAutomatic: false })}
+        </div><aside class="wr-side">
         ${canReview ? `<section class="wr-card" data-r="decide"><h3><i class="fa fa-clipboard-check" aria-hidden="true"></i>Your review</h3>
-          ${r.status === "submitted" ? `<p class="wr-muted" style="margin:-4px 0 12px;">Starting the review tells the trainer you're on it.</p><button type="button" class="wr-btn" data-start><i class="fa fa-magnifying-glass" aria-hidden="true"></i>Start review</button>` : ""}
+          ${r.status === "submitted" ? `<p class="wr-muted" style="margin:-4px 0 12px;">Starting the review tells the trainer you're on it.</p><button type="button" class="wr-btn primary" data-start style="width:100%;"><i class="fa fa-magnifying-glass" aria-hidden="true"></i>Start review</button>` : ""}
           <div ${r.status === "submitted" ? "hidden" : ""} data-form>
             <div class="wr-field"><label for="wr-comment">Comment for the trainer</label><span class="wr-muted" id="wr-comment-h">Required if you ask for changes: say exactly what to correct.</span>
             <textarea id="wr-comment" rows="3" dir="auto" maxlength="${MAX_TEXT}" aria-describedby="wr-comment-h"></textarea></div>
-            <div class="wr-row"><button type="button" class="wr-btn" data-decide="changes_requested"><i class="fa fa-rotate-left" aria-hidden="true"></i>Ask for changes</button>
-            <button type="button" class="wr-btn primary" data-decide="reviewed"><i class="fa fa-circle-check" aria-hidden="true"></i>Mark as reviewed</button></div></div></section>` : ""}
-        ${renderDocument(fromSnapshot(s, r), c)}
+            <div class="wr-row"><button type="button" class="wr-btn wr-grow" data-decide="changes_requested"><i class="fa fa-rotate-left" aria-hidden="true"></i>Ask for changes</button>
+            <button type="button" class="wr-btn primary wr-grow" data-decide="reviewed"><i class="fa fa-circle-check" aria-hidden="true"></i>Mark as reviewed</button></div></div></section>` : ""}
+        ${automaticHtml(s.automatic, { compact: true })}
         <section class="wr-card"><h3><i class="fa fa-clock-rotate-left" aria-hidden="true"></i>History</h3>${historyHtml(h)}</section>
+        </aside></div>
       </div>`;
       box.querySelector("[data-back]").addEventListener("click", back);
       const ver = box.querySelector("[data-ver]");
