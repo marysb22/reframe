@@ -6,7 +6,8 @@
 // identity is their main account's member code; a linked Group account's
 // own code is internal (never signed in with, never shown).
 //
-// Covers: the identity shown on every Admin/MT view, one row per person,
+// Covers: the same ID with 1, 2, 5 and 10 Groups, on every Admin/MT view;
+// no new ID-like code for an extra Group; one row per person,
 // sign-in, Group isolation, IDOR refusals, Guest Trainer candidates and
 // association (no duplicate person, no guest in a Group they lead),
 // removal, reassignment, a concurrent double-assign, and that nothing here
@@ -74,7 +75,7 @@ async function cleanup() {
   await pool.query(`DELETE FROM group_guest_trainers WHERE group_id IN (${GROUPS}) OR supervisor_id IN (${CODES})`);
   await pool.query(`DELETE FROM master_trainer_group_accounts WHERE owner_id IN (${CODES}) OR account_id IN (${CODES})`);
   await pool.query(`DELETE FROM notifications WHERE recipient_id IN (${CODES})`);
-  await pool.query(`DELETE FROM audit_logs WHERE actor_id IN (${CODES}) OR (entity_type = 'user_credentials' AND entity_id IN (${CODES}))`);
+  await pool.query(`DELETE FROM audit_logs WHERE actor_id IN (${CODES}) OR (entity_type = 'user_credentials' AND entity_id IN (${CODES})) OR (entity_type = 'trainer_groups' AND entity_id IN (${GROUPS}))`);
   await pool.query(`DELETE FROM training_materials_notice_acceptances WHERE user_id IN (${CODES})`);
   await pool.query(`DELETE FROM supervisor_students WHERE supervisor_id IN (${CODES}) OR student_id IN (${CODES})`);
   await pool.query(`DELETE FROM supervisors WHERE supervisor_type = 'in_training' AND id IN (${CODES})`);
@@ -134,13 +135,55 @@ async function main() {
   const owner = tokenFor(fx.mt, "supervisor");
   const OWNER_CODE = `${P}MT`;
 
-  console.log("Root cause: where the -G<groupId> code comes from");
-  await test("1. Assigning the MT of Group A to Group B creates a linked Group account coded <owner>-G<groupB>", async () => {
+  // The person's one ID, checked on every view that shows it.
+  async function assertOneIdentity(expectedGroups, label) {
+    const accounts = await personAccounts();
+    const inGroups = accounts.filter((a) => a.group_id != null);
+    assertEqual(inGroups.length, expectedGroups, `${label}: Groups led`);
+    const { rows: people } = await pool.query(`SELECT COUNT(*) AS n FROM user_credentials WHERE member_code = ?`, [OWNER_CODE]);
+    assertEqual(Number(people[0].n), 1, `${label}: one account carries the ID`);
+    const groups = (await request("GET", "/admin/groups", admin)).body.groups;
+    for (const a of inGroups) {
+      const g = groups.find((x) => x.id === Number(a.group_id));
+      const m = g.masterTrainers.find((x) => x.id === Number(a.id));
+      assertEqual(m && m.member_code, OWNER_CODE, `${label}: Group page of ${g.name}`);
+    }
+    const users = (await request("GET", `/admin/users?search=${encodeURIComponent(OWNER_CODE)}&pageSize=50`, admin)).body.users.filter((u) => accounts.some((a) => Number(a.id) === u.id));
+    assertEqual(users.length, 1, `${label}: one row in All Trainers`);
+    assertEqual(users[0].memberCode, OWNER_CODE, `${label}: All Trainers`);
+    const mine = (await request("GET", "/auth/my-groups", owner)).body.groups;
+    assertEqual(mine.length, expectedGroups, `${label}: Group switcher entries`);
+    for (const g of mine) {
+      const s = await request("POST", "/auth/switch-group", owner, { accountId: g.accountId });
+      assertEqual(s.status, 200, s.raw);
+      assertEqual(s.body.user.memberCode, OWNER_CODE, `${label}: after switching to ${g.groupName}`);
+      const me = await request("GET", "/profile/me", s.body.token);
+      assertEqual(me.body.memberCode, OWNER_CODE, `${label}: profile in ${g.groupName}`);
+    }
+  }
+  async function personAccounts() {
+    const { rows } = await pool.query(
+      `SELECT s.id, s.group_id FROM supervisors s WHERE s.id = ? OR s.id IN (SELECT account_id FROM master_trainer_group_accounts WHERE owner_id = ?)`,
+      [fx.mt, fx.mt]
+    );
+    return rows;
+  }
+
+  console.log("One Group");
+  await test("0. A single-Group Master Trainer: one ID everywhere", async () => {
+    await assertOneIdentity(1, "1 Group");
+  });
+
+  console.log("\nTwo Groups: no new ID is generated");
+  await test("1. Assigning the MT of Group A to Group B links an internal Group account; no new ID-like code", async () => {
     const r = await request("POST", `/admin/groups/${fx.groupB}/master-trainer`, admin, { masterTrainerId: fx.mt });
     assertEqual(r.status, 201, r.raw);
     fx.mtB = r.body.accountId;
-    assert(fx.mtB && fx.mtB !== fx.mt, "a separate account");
-    assertEqual(await codeOf(fx.mtB), `${OWNER_CODE}-G${fx.groupB}`, "stored internal code");
+    assert(fx.mtB && fx.mtB !== fx.mt, "a separate internal account (keeps Group B's data apart)");
+    const code = await codeOf(fx.mtB);
+    assert(/^MTG[0-9A-F]{10}$/.test(code), `internal code, got ${code}`);
+    assert(!code.includes(OWNER_CODE) && !/-G\d+$/.test(code), "nothing that looks like a second ID");
+    await assertOneIdentity(2, "2 Groups");
     // the Group B trainee is now on the Group B account's caseload (set by the assignment itself)
     const { rows } = await pool.query("SELECT 1 FROM supervisor_students WHERE supervisor_id = ? AND student_id = ?", [fx.mtB, fx.trB]);
     assertEqual(rows.length, 1, "Group B trainee linked to the Group B account");
@@ -200,11 +243,38 @@ async function main() {
     assertEqual(me.body.memberCode, OWNER_CODE, "profile/me");
   });
 
+  await test("7b. Existing data: a Group account still carrying an old-style <ID>-G<group> code is never shown", async () => {
+    const internal = await codeOf(fx.mtB);
+    const legacy = `${OWNER_CODE}-G${fx.groupB}`; // what production has, e.g. SUP015-G10
+    await pool.query("UPDATE user_credentials SET member_code = ? WHERE id = ?", [legacy, fx.mtB]);
+    try {
+      const texts = [
+        (await request("GET", "/admin/groups", admin)).raw,
+        (await request("GET", `/admin/students/${fx.trB}/profile`, admin)).raw,
+        (await request("GET", "/master-trainer/group", tokenFor(fx.coMtB, "supervisor"))).raw,
+        (await request("GET", `/admin/users?search=${encodeURIComponent(`${P} Bernard`)}&pageSize=50`, admin)).raw,
+        (await request("GET", "/profile/me", fx.tokenB)).raw,
+        JSON.stringify(await groupMasterTrainers(pool, fx.groupB)),
+      ];
+      texts.forEach((t, i) => assert(!t.includes(legacy), `view ${i} shows ${legacy}`));
+      assert(texts[0].includes(`"member_code":"${OWNER_CODE}"`), "Group page shows the person's ID");
+      await assertOneIdentity(2, "legacy code");
+    } finally {
+      await pool.query("UPDATE user_credentials SET member_code = ? WHERE id = ?", [internal, fx.mtB]);
+    }
+  });
+
   console.log("\nSign-in, isolation and IDOR");
-  await test("8. Sign-in: the owner's code works; the internal -G code never signs in", async () => {
+  await test("8. Sign-in: the person's ID works; the internal Group account code never signs in (even with a known password)", async () => {
     assertEqual((await request("POST", "/auth/login", null, { memberCode: OWNER_CODE, password: fx.password })).status, 200, "owner code");
-    const r = await request("POST", "/auth/login", null, { memberCode: `${OWNER_CODE}-G${fx.groupB}`, password: fx.password });
+    const internal = await codeOf(fx.mtB);
+    const saved = (await pool.query("SELECT password_hash FROM user_credentials WHERE id = ?", [fx.mtB])).rows[0].password_hash;
+    await pool.query("UPDATE user_credentials SET password_hash = ? WHERE id = ?", [await hashPassword("Known-Pass-1"), fx.mtB]);
+    const r = await request("POST", "/auth/login", null, { memberCode: internal, password: "Known-Pass-1" });
+    await pool.query("UPDATE user_credentials SET password_hash = ? WHERE id = ?", [saved, fx.mtB]);
     assertEqual(r.status, 401, r.raw);
+    const legacy = await request("POST", "/auth/login", null, { memberCode: `${OWNER_CODE}-G${fx.groupB}`, password: fx.password });
+    assertEqual(legacy.status, 401, "an old-style -G code is not a login either");
   });
   await test("9. Group isolation: each session sees only its own Group's trainees", async () => {
     const a = await request("GET", "/master-trainer/trainees", owner);
@@ -251,12 +321,14 @@ async function main() {
   });
 
   console.log("\nRemoval, reassignment, concurrency, no data changes");
-  await test("14. Concurrent double-assign to Group D -> exactly one linked account, owner's code shown", async () => {
-    const [r1, r2] = await Promise.all([
-      request("POST", `/admin/groups/${fx.groupD}/master-trainer`, admin, { masterTrainerId: fx.mt }),
-      request("POST", `/admin/groups/${fx.groupD}/master-trainer`, admin, { masterTrainerId: fx.mtB }),
-    ]);
-    assert([r1.status, r2.status].includes(201), `${r1.status}/${r2.status}`);
+  await test("14. Five concurrent assigns to Group D (either account id) -> exactly one Group account, owner's code shown", async () => {
+    const all = await Promise.all(
+      [fx.mt, fx.mtB, fx.mt, fx.mtB, fx.mt].map((id) => request("POST", `/admin/groups/${fx.groupD}/master-trainer`, admin, { masterTrainerId: id }))
+    );
+    const statuses = all.map((r) => r.status).join("/");
+    assert(all.some((r) => r.status === 201), statuses);
+    assert(all.every((r) => r.status === 201 || r.status === 409), `only 201 or 409: ${statuses} ${all.filter((r) => r.status !== 201).map((r) => r.raw).join(" | ")}`);
+    const [r1, r2] = all;
     const { rows } = await pool.query(
       "SELECT s.id FROM supervisors s WHERE s.group_id = ? AND (s.id = ? OR s.id IN (SELECT account_id FROM master_trainer_group_accounts WHERE owner_id = ?))",
       [fx.groupD, fx.mt, fx.mt]
@@ -290,6 +362,62 @@ async function main() {
     assertEqual(r.status, 200, r.raw);
     const ids = JSON.stringify(r.body);
     assert(ids.includes(`${P} Group A`) && ids.includes(`${P} Group B`), "both Groups listed");
+  });
+
+  console.log("\nFive and ten Groups through Create Group (existing Master Trainer)");
+  fx.extraGroups = [];
+  async function createGroupWithExisting(n) {
+    const r = await request("POST", "/admin/groups", admin, { name: `${P} Created ${String(n).padStart(2, "0")}`, masterTrainer: { existingId: fx.mt }, trainers: [], trainees: [] });
+    assertEqual(r.status, 201, r.raw);
+    assertEqual(r.body.masterTrainer.memberCode, OWNER_CODE, "Create Group result shows the same ID");
+    assertEqual(r.body.masterTrainer.existing, true, "the existing person");
+    fx.extraGroups.push(r.body.group.id);
+  }
+  await test("17. Create Group with the existing MT until 5 Groups -> the same ID everywhere", async () => {
+    // A, B and D so far
+    await createGroupWithExisting(4);
+    await createGroupWithExisting(5);
+    await assertOneIdentity(5, "5 Groups");
+  });
+  await test("18. ...and until 10 Groups -> still the same single ID, one login, one person", async () => {
+    for (let n = 6; n <= 10; n++) await createGroupWithExisting(n);
+    await assertOneIdentity(10, "10 Groups");
+    const { rows } = await pool.query("SELECT COUNT(*) AS n FROM master_trainer_group_accounts WHERE owner_id = ?", [fx.mt]);
+    assertEqual(Number(rows[0].n), 9, "nine internal Group accounts, one per extra Group");
+    const r = await request("POST", "/auth/login", null, { memberCode: OWNER_CODE, password: fx.password });
+    assertEqual(r.status, 200, r.raw);
+    assertEqual(r.body.user.memberCode, OWNER_CODE, "the one login");
+  });
+  await test("19. Renaming a Group does not change the ID", async () => {
+    const gid = fx.extraGroups[0];
+    const r = await request("PATCH", `/admin/groups/${gid}`, admin, { name: `${P} Created 04 renamed` });
+    assertEqual(r.status, 200, r.raw);
+    const g = (await request("GET", "/admin/groups", admin)).body.groups.find((x) => x.id === gid);
+    assertEqual(g.masterTrainer.member_code, OWNER_CODE, "after rename");
+  });
+  await test("20. Different Master Trainers keep different IDs; a single-Group MT is unaffected", async () => {
+    const groups = (await request("GET", "/admin/groups", admin)).body.groups;
+    assertEqual(groups.find((x) => x.id === fx.groupC).masterTrainer.member_code, `${P}MTC`, "other MT");
+    assertEqual(groups.find((x) => x.id === fx.groupB).masterTrainers.find((m) => m.id === fx.coMtB).member_code, `${P}COB`, "co-MT");
+    const other = tokenFor(fx.otherMt, "supervisor");
+    assertEqual((await request("GET", "/profile/me", other)).body.memberCode, `${P}MTC`, "other MT profile");
+    assertEqual((await request("GET", "/auth/my-groups", other)).body.groups.length, 1, "one Group");
+    const grp = await request("GET", "/master-trainer/group", other);
+    assertEqual(grp.status, 200, grp.raw);
+    assertEqual(grp.body.groupLabel, `${P} Group C`, "their Group");
+  });
+  await test("21. From the 10th Group's session: other Groups' trainees and other people's Groups stay closed", async () => {
+    const mine = (await request("GET", "/auth/my-groups", owner)).body.groups;
+    const tenth = mine.find((g) => g.groupId === fx.extraGroups[fx.extraGroups.length - 1]);
+    const s = await request("POST", "/auth/switch-group", owner, { accountId: tenth.accountId });
+    for (const sid of [fx.trA, fx.trB, fx.trC]) {
+      const r = await request("GET", `/master-trainer/trainees/${sid}`, s.body.token);
+      assert(r.status === 403 || r.status === 404, `trainee ${sid}: ${r.status}`);
+    }
+    assertEqual((await request("POST", "/auth/switch-group", s.body.token, { accountId: fx.otherMt })).status, 403, "other MT's Group");
+    const t = await request("GET", "/master-trainer/trainees", s.body.token);
+    assertEqual(t.status, 200, t.raw);
+    assert(!/"id":(\d+)/.test(JSON.stringify(t.body)) || ![fx.trA, fx.trB, fx.trC].some((id) => JSON.stringify(t.body).includes(`"id":${id}`)), "no other Group's trainees");
   });
 }
 

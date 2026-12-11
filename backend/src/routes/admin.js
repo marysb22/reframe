@@ -2099,7 +2099,9 @@ router.post(
     let accountId = ownerId;
     let created = false;
     if (mt.group_id != null) {
-      ({ accountId, created } = await groupAccountFor(db, { ownerId, groupId, adminId: req.user.id }));
+      let alreadyInGroup;
+      ({ accountId, created, alreadyInGroup } = await groupAccountFor(db, { ownerId, groupId, adminId: req.user.id }));
+      if (alreadyInGroup) return res.status(409).json({ error: `${mt.full_name} is already the Master Trainer of ${groupRows[0].name}.` });
     }
     const failure = await setTrainerGroup(db, accountId, groupId, req.user.id);
     if (failure) return res.status(failure.status).json({ error: failure.error });

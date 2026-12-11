@@ -53,13 +53,17 @@ async function accountsOf(db, accountId) {
   }));
 }
 
-/** A member code no one has: the owner's code + "-G" + the Group id, kept
- *  within user_credentials.member_code's 20 characters. */
+/** An internal member code no one has, for a linked Group account. The
+ *  person's Master Trainer ID is always their main account's code (shown
+ *  everywhere through memberCodeSql); a linked account's own code is a
+ *  technical key that is never shown and never signed in with. It used to
+ *  be "<owner code>-G<group id>", which looked like a second ID for the same
+ *  person once it leaked onto a page -- so it is now plainly internal and
+ *  says nothing about the person or the Group. Existing codes are kept. */
+// eslint-disable-next-line no-unused-vars
 async function newMemberCode(db, ownerCode, groupId) {
-  const suffix = `-G${groupId}`;
-  const base = String(ownerCode).slice(0, 20 - suffix.length) + suffix;
-  const candidates = [base];
-  for (let i = 0; i < 5; i++) candidates.push(`MTG${crypto.randomBytes(5).toString("hex").toUpperCase()}`);
+  const candidates = [];
+  for (let i = 0; i < 6; i++) candidates.push(`MTG${crypto.randomBytes(5).toString("hex").toUpperCase()}`);
   for (const code of candidates) {
     const { rows } = await db.query("SELECT 1 FROM user_credentials WHERE member_code = ?", [code]);
     if (!rows.length) return code;
@@ -75,6 +79,11 @@ async function newMemberCode(db, ownerCode, groupId) {
  * Returns { accountId, created }.
  */
 async function groupAccountFor(db, { ownerId, groupId, adminId }) {
+  // One assignment of this person at a time: two Admins (or a double
+  // click) adding the same person to the same Group must end with ONE
+  // Group account. The row lock queues the second request until the first
+  // commits, and the locking read below then sees the first one's account.
+  await db.query("SELECT id FROM supervisors WHERE id = ? FOR UPDATE", [ownerId]);
   const { rows: owner } = await db.query(
     `SELECT s.id, s.full_name, s.phone, s.photo, s.cv_file, s.bio, s.specialization, s.training_start_date, s.training_duration_years,
             s.supervisor_type, uc.member_code, uc.status
@@ -90,10 +99,15 @@ async function groupAccountFor(db, { ownerId, groupId, adminId }) {
     `SELECT s.id, s.group_id FROM supervisors s
        JOIN master_trainer_group_accounts l ON l.account_id = s.id
       WHERE l.owner_id = ? AND (s.group_id = ? OR s.group_id IS NULL)
-      ORDER BY (s.group_id = ?) DESC, s.id LIMIT 1`,
+      ORDER BY (s.group_id = ?) DESC, s.id LIMIT 1
+      FOR UPDATE`,
     [ownerId, groupId, groupId]
   );
-  if (existing.length) return { accountId: Number(existing[0].id), created: false };
+  // alreadyInGroup: a concurrent request placed them in this Group first --
+  // the caller answers "already their Master Trainer" instead of adding again.
+  if (existing.length) {
+    return { accountId: Number(existing[0].id), created: false, alreadyInGroup: Number(existing[0].group_id) === Number(groupId) };
+  }
 
   const memberCode = await newMemberCode(db, o.member_code, groupId);
   // Nobody can ever sign in with this password: 48 random bytes, never shown.

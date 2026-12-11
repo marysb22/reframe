@@ -28,13 +28,27 @@ The same Master Trainer (Bernard Filleul, `SUP015`, who leads Group A and Group 
 4. **Frontend:** `AdminDashboard.html` `renderGroupDetail()` prints `m.member_code` unchanged. There is no transformation on the frontend.
 5. **Display:** the Group page card shows "SUP015-G10". The All Trainers list (`GET /api/admin/users`, `memberCodeSql`) shows "SUP015".
 
-## 4. Canonical identity
+## 4. Canonical identity (global rule, every Master Trainer)
+
+**One real Master Trainer = one permanent ID = one login.** The ID is the code the person signs in with: their main account's `member_code`. It does not depend on how many Groups they lead (tested with 1, 2, 5 and 10), and it does not change on Create Group, assignment, Group switching, renaming a Group, removal or re-assignment.
+
+For Bernard this is `SUP015`, his current sign-in. Making `SUP015-G10` his ID instead would change his sign-in code on production (a data change, see section 13). Nothing has been done in that direction.
+
 
 One person is identified by their **main (owner) account**:
 - `ownerOf(accountId)` returns the person's id.
 - `memberCodeSql(alias)` returns the person's member code for display.
 
 A linked account's id stays as it is, because it is the account that owns that Group's caseload, sessions and hours. Its own code is internal and must never be displayed.
+
+## 4b. No new ID per Group
+
+- Before: each extra Group created an internal account coded `<ID>-G<groupId>`, which looked like a second ID.
+- Now: new internal accounts get a plainly technical code (`MTG` + 10 hex). It is never shown and cannot be signed in with.
+- Existing `-G` codes are left untouched (no data rewrite) and are never shown either. Test 7b reproduces production's `SUP015-G10` situation.
+- The internal account itself is kept. It holds that Group's caseload, sessions and hours, which is what keeps Groups isolated.
+
+**Concurrency:** the old `-G` code had been an accidental uniqueness guard. It is replaced by an explicit row lock on the person, so simultaneous assignments of the same person to the same Group produce exactly one account and the others get 409 (test 14, 5 concurrent requests, 5 consecutive runs).
 
 ## 5. Every place that leaked the internal code (all fixed)
 
@@ -109,17 +123,20 @@ If Q3 returns rows, they are left as they are. Removing one is an Admin decision
   - `memberCodeSql` in `memberListSql`, `master_trainer` and `master_trainers` (`GET /groups`) and in `getTrainersAndHours`;
   - person-level guest candidates;
   - person-level 409s on guest association.
+- `src/utils/masterAccounts.js`: internal code format for new Group accounts; per-person row lock plus `alreadyInGroup` in `groupAccountFor`.
+- `src/routes/admin.js` (assignment): 409 when a concurrent request already placed the person in the Group.
 - `src/routes/Mastertrainer.js`: `coMasterTrainers` uses `memberCodeSql`.
 - `src/utils/groupTeam.js` and `src/utils/guestTrainers.js`: use `memberCodeSql`.
-- `tests/mt-identity-multi-group.test.js`: new, 16 tests; registered in `package.json`.
+- `tests/mt-identity-multi-group.test.js`: new, 23 tests; registered in `package.json`.
 
 What is not touched: no migration, no schema change, the hours rules, milestone rules, role permissions, sign-in, or any stored data.
 
 ## 10. Tests
 
-- **New test:** `node tests/mt-identity-multi-group.test.js` → **16/16 passed.**
-- **Against the old code:** the same test gives **7/16**. It reproduces the reported `-G` display (tests 2, 4, 5, 6, 14, 15) and the guest duplicates (tests 11, 12, 13).
-- **Full suite:** 39 files, **682/682 passed**, 0 failures. This is the 666 tests on main plus the 16 new ones.
+- **New test:** `node tests/mt-identity-multi-group.test.js` → **23/23 passed**, 5 consecutive runs.
+- **What it covers:** 1/2/5/10 Groups, Create Group with an existing MT, Group rename, switching, removal and re-assignment, 5-way concurrency, two different MTs, a single-Group MT, isolation and IDOR, legacy `-G` codes, and per-Group hours.
+- **Against the old code:** the first version of this test gave 7/16 on the old code. It reproduced the reported `-G` display and the guest duplicates.
+- **Full suite:** 39 files, **689/689 passed**, 0 failures.
 
 ## 11. Browser check (headless Chrome, Admin)
 
@@ -139,4 +156,5 @@ The change is code-only. To roll back, revert the commit and redeploy. No data o
 ## 13. Open items
 
 - Run Q1–Q3 on production (read-only) to confirm H1 and H2. This needs your approval; I have not touched production.
+- **Decision for you:** if Bernard's single ID must be `SUP015-G10` rather than `SUP015`, his sign-in code has to be renamed on production: owner → `SUP015-G10`, and the Group account → an internal code. That is a one-person data change. It needs a backup, a reviewed script and your explicit approval, and Bernard must be told his new sign-in code.
 - Merging and deploying need your explicit approval.
