@@ -33,6 +33,7 @@ const {
 const { createNotification, getUserContactInfo } = require("../utils/notifications");
 const { supervisorEmailSql } = require("../utils/masterAccounts");
 const { broadcastDirectMessage, broadcastMessage } = require("../realtime/chatSocket");
+const chatCore = require("../utils/chatCore");
 const { ASSIGNMENT_WITH_SUBMISSION_SELECT, assignmentRowToApi, attachSubmissionHistories } = require("../utils/assignmentsQuery");
 const { MAX_MATERIAL_FILES, attachMaterialFiles, materialFilenames } = require("../utils/materialFiles");
 const { MAX_ATTACHMENTS, whoAmI, allowedRecipients, resolveRecipients, readText, attachBatchInfo } = require("../utils/assignmentBatches");
@@ -2845,6 +2846,7 @@ router.post("/students/:studentId/documents", (req, res) => {
         "SELECT 1 FROM supervisor_students WHERE supervisor_id = ? AND student_id = ?",
         [req.user.id, studentId]
       );
+      await chatCore.syncLegacyRead(db, "dm", chatId, req.user.id);
       if (!assigned.rows.length) {
         fs.unlink(req.file.path, () => {});
         return res.status(403).json({ error: "You are not assigned to this trainee" });
@@ -3269,7 +3271,7 @@ router.get(
   "/messages/previews",
   asyncRoute(async (req, res, db) => {
     const { rows } = await db.query(
-      `SELECT c.student_id, lm.content, lm.created_at
+      `SELECT c.student_id, lm.*
        FROM chats c
        LEFT JOIN messages lm ON lm.id = (
          SELECT id FROM messages m2 WHERE m2.chat_id = c.id ORDER BY m2.created_at DESC, m2.id DESC LIMIT 1
@@ -3280,7 +3282,7 @@ router.get(
     const previews = {};
     rows.forEach((r) => {
       if (r.student_id == null) return;
-      previews[r.student_id] = r.created_at ? { content: r.content, createdAt: r.created_at } : null;
+      previews[r.student_id] = r.created_at ? { content: r.deleted_at ? "Message unsent" : r.content, createdAt: r.created_at } : null;
     });
 
     // The Master Trainer conversation is a separate table entirely
@@ -3290,7 +3292,7 @@ router.get(
     // One conversation per Master Trainer of the Group (there may be several).
     for (const mt of await loadMyMasterTrainers(db, req.user.id)) {
       const { rows: mtRows } = await db.query(
-        `SELECT crm.content, crm.created_at
+        `SELECT crm.*
          FROM chat_room_members me
          JOIN chat_rooms r ON r.id = me.room_id AND r.is_direct = TRUE
          JOIN chat_room_members other ON other.room_id = r.id AND other.user_id = ?
@@ -3301,7 +3303,7 @@ router.get(
         [mt.id, req.user.id]
       );
       if (mtRows.length) {
-        previews[mt.id] = mtRows[0].created_at ? { content: mtRows[0].content, createdAt: mtRows[0].created_at } : null;
+        previews[mt.id] = mtRows[0].created_at ? { content: mtRows[0].deleted_at ? "Message unsent" : mtRows[0].content, createdAt: mtRows[0].created_at } : null;
       }
     }
 
@@ -3327,6 +3329,7 @@ router.post(
       [chatId, req.user.id, content.trim()]
     );
     await db.query("UPDATE chats SET last_message_at = NOW() WHERE id = ?", [chatId]);
+    await chatCore.syncLegacyRead(db, "dm", chatId, req.user.id);
 
     const { rows } = await db.query("SELECT * FROM messages WHERE id = ?", [insert.insertId]);
     const message = toMessage({ ...rows[0], sender_name: req.user.member_code }, req.user.id);
@@ -3346,7 +3349,9 @@ router.post(
         relatedEntityType: "message",
         relatedEntityId: req.user.id,
       });
-      broadcastDirectMessage(req.app.get("io"), studentId, { ...message, isMine: false, senderId: req.user.id }).catch(() => {});
+      const io = req.app.get("io");
+      // After commit, so the recipient can refetch it immediately.
+      res.on("finish", () => { if (res.statusCode < 400) broadcastDirectMessage(io, studentId, { ...message, isMine: false, senderId: req.user.id }).catch(() => {}); });
     } catch (notifyErr) {
       console.error("[supervisor] failed to notify trainee of new message:", notifyErr);
     }
@@ -3394,27 +3399,9 @@ async function loadMyMasterTrainer(db, totId, requestedId) {
 
 /** Find-or-create the Direct Chat room between this ToT and their Master Trainer -- same shape as POST /api/chat-rooms/direct. */
 async function getOrCreateMasterTrainerRoom(db, totId, masterTrainerId, groupId) {
-  const { rows: existing } = await db.query(
-    `SELECT cr.id FROM chat_rooms cr
-       JOIN chat_room_members m1 ON m1.room_id = cr.id AND m1.user_id = ?
-       JOIN chat_room_members m2 ON m2.room_id = cr.id AND m2.user_id = ?
-      WHERE cr.is_direct = TRUE
-      LIMIT 1`,
-    [totId, masterTrainerId]
-  );
-  if (existing.length) return existing[0].id;
-
-  const { rows: nameRows } = await db.query("SELECT full_name FROM supervisors WHERE id = ?", [masterTrainerId]);
-  const name = (nameRows[0] && nameRows[0].full_name) || "Direct message";
-  const room = await db.query("INSERT INTO chat_rooms (name, created_by, group_id, is_direct) VALUES (?, ?, ?, TRUE)", [
-    name,
-    totId,
-    groupId,
-  ]);
-  const roomId = room.insertId;
-  await db.query("INSERT INTO chat_room_members (room_id, user_id, added_by) VALUES (?, ?, ?)", [roomId, totId, totId]);
-  await db.query("INSERT INTO chat_room_members (room_id, user_id, added_by) VALUES (?, ?, ?)", [roomId, masterTrainerId, totId]);
-  return roomId;
+  // Chat 2027: one room per pair (direct_key) -- shared with every other entry point.
+  const { rows: mn } = await db.query("SELECT full_name FROM supervisors WHERE id = ?", [masterTrainerId]);
+  return chatCore.findOrCreateDirectRoom(db, totId, masterTrainerId, groupId, totId, (mn[0] && mn[0].full_name) || "Direct message");
 }
 
 // GET /api/supervisor/master-trainer -- this ToT's own Master Trainer's
@@ -3467,6 +3454,7 @@ router.get(
          WHERE recipient_id = ? AND notification_type = 'message' AND related_entity_id = ? AND is_read = FALSE`,
         [req.user.id, mt.id]
       );
+      await chatCore.syncLegacyRead(db, "room", roomId, req.user.id);
     }
 
     res.json({ roomId, messages: rows.map((r) => toMessage(r, req.user.id)) });
@@ -3495,6 +3483,7 @@ router.post(
       roomId,
       req.user.id,
     ]);
+    await chatCore.syncLegacyRead(db, "room", roomId, req.user.id);
 
     const { rows } = await db.query("SELECT * FROM chat_room_messages WHERE id = ?", [insert.insertId]);
     const message = toMessage({ ...rows[0], sender_name: req.user.member_code }, req.user.id);
@@ -3510,7 +3499,8 @@ router.post(
         relatedEntityType: "message",
         relatedEntityId: req.user.id,
       });
-      broadcastMessage(req.app.get("io"), roomId, { ...message, senderId: req.user.id }).catch(() => {});
+      const io = req.app.get("io");
+      res.on("finish", () => { if (res.statusCode < 400) broadcastMessage(io, roomId, { ...message, senderId: req.user.id }).catch(() => {}); });
     } catch (notifyErr) {
       console.error("[supervisor] failed to notify Master Trainer of new message:", notifyErr);
     }
@@ -3701,9 +3691,12 @@ router.post("/materials", (req, res) => {
       { name: "files", maxCount: MAX_MATERIAL_FILES },
     ])(req, res, async (err) => {
       const uploaded = [...((req.files && req.files.file) || []), ...((req.files && req.files.files) || [])];
-      const discard = () => uploaded.forEach((f) => fs.unlink(f.path, () => {}));
+      // Awaited: the response is sent only after the rejected files are gone
+      // from disk (a fire-and-forget unlink let a client -- and the
+      // material-files test -- briefly see files that were being deleted).
+      const discard = () => Promise.all(uploaded.map((f) => fs.promises.unlink(f.path).catch(() => {})));
       if (err) {
-        discard();
+        await discard();
         materialsUploadGuard.markFinished(req.user.id);
         if (err.code === "LIMIT_FILE_SIZE") {
           return res.status(400).json({ error: `File is too large. The maximum allowed size is ${config.materialUploadMaxMb}MB per file.` });
@@ -3723,24 +3716,24 @@ router.post("/materials", (req, res) => {
         const { title, description, materialType, studentId, idempotencyKey, targetSupervisorId, shareWithGroup, teamSection } = req.body || {};
         if (!uploaded.length) return res.status(400).json({ error: "Choose at least one file" });
         if (uploaded.length > MAX_MATERIAL_FILES) {
-          discard();
+          await discard();
           return res.status(400).json({ error: `At most ${MAX_MATERIAL_FILES} files per material` });
         }
         if (!title || !String(title).trim() || !materialType) {
-          discard();
+          await discard();
           return res.status(400).json({ error: "title and materialType are required" });
         }
         // The schema's own CHECK constraint on learning_materials.material_type
         // is silently unenforced on MySQL below 8.0.16 (its own header
         // comment says so) -- validated here independently.
         if (!MATERIAL_TYPES.includes(materialType)) {
-          discard();
+          await discard();
           return res.status(400).json({ error: `materialType must be one of: ${MATERIAL_TYPES.join(", ")}` });
         }
 
         const existing = await findByIdempotencyKey(pool, idempotencyKey);
         if (existing) {
-          discard();
+          await discard();
           const [again] = await attachMaterialFiles(pool, [toMaterial({ ...existing, supervisor_name: req.user.member_code })]);
           return res.status(200).json(again);
         }
@@ -3750,7 +3743,7 @@ router.post("/materials", (req, res) => {
         // resolveMaterialTarget's comment.
         const target = await resolveMaterialTarget(pool, req.user.id, targetSupervisorId, shareWithGroup, teamSection);
         if (target.error) {
-          discard();
+          await discard();
           return res.status(target.status).json({ error: target.error });
         }
 
@@ -3759,7 +3752,7 @@ router.post("/materials", (req, res) => {
         for (const f of uploaded) {
           const check = checkFileContent(f.path, ["pdf", "office", "image", "media"]);
           if (!check.safe) {
-            discard();
+            await discard();
             return res.status(400).json({ error: uploaded.length > 1 ? `${f.originalname}: ${check.reason}` : check.reason });
           }
         }
@@ -3802,7 +3795,7 @@ router.post("/materials", (req, res) => {
           // SAME idempotency key -- the unique constraint closes that race;
           // return the winner's material instead of a duplicate-key error.
           if (dbErr.code === "ER_DUP_ENTRY" && idempotencyKey) {
-            discard();
+            await discard();
             const winner = await findByIdempotencyKey(pool, idempotencyKey);
             if (winner) {
               const [w] = await attachMaterialFiles(pool, [toMaterial({ ...winner, supervisor_name: req.user.member_code })]);
@@ -3820,7 +3813,7 @@ router.post("/materials", (req, res) => {
         });
       } catch (e) {
         console.error("POST /materials failed:", e);
-        if (!committed) discard();
+        if (!committed) await discard();
         if (!res.headersSent) res.status(500).json({ error: "Internal server error" });
       } finally {
         materialsUploadGuard.markFinished(req.user.id);

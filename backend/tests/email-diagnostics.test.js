@@ -57,7 +57,15 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
   console.log("\nEmail diagnostics (admin)\n");
-  const { rows: [admin] } = await pool.query("SELECT id FROM user_credentials WHERE role='admin' AND status='active' LIMIT 1");
+  // Its own temporary admin (ZZED, removed at the end): the test-send limit
+  // (3 per hour) is kept in server memory per admin, so reusing a real admin
+  // made a second run within the hour fail with 429. A fresh id per run
+  // keeps this suite independent of earlier runs and of every other suite.
+  const adminId = (await pool.query(
+    "INSERT INTO user_credentials (member_code, password_hash, role, status, must_change_password) VALUES (?, 'x', 'admin', 'active', 0)",
+    [`ZZED${Date.now()}`]
+  )).insertId;
+  const admin = { id: adminId };
   const { rows: [other] } = await pool.query("SELECT id, role FROM user_credentials WHERE role IN ('supervisor','trainee') AND status='active' LIMIT 1");
   assert(admin && other, "need an active admin and a non-admin account in the dev DB");
   const A = tok(admin.id, "admin");
@@ -151,6 +159,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     await pool.query("DELETE FROM email_outbox WHERE template = 'smtpTest' AND recipient_id = ? AND created_at >= ?", [admin.id, started]);
   } catch (_) { /* table may not exist before 047 */ }
   await pool.query("DELETE FROM audit_logs WHERE actor_id = ? AND action = 'smtp_test_requested' AND created_at >= ?", [admin.id, started]);
+  await pool.query("DELETE FROM user_credentials WHERE id = ? AND member_code LIKE 'ZZED%'", [admin.id]);
 
   const failed = results.filter((r) => !r.ok).length;
   console.log(`\n${results.length - failed}/${results.length} passed\n`);

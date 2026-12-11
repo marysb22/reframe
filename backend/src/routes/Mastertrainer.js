@@ -14,6 +14,7 @@ const { hoursByGroupForPerson, individualHours, parseRange } = require("../utils
 const { toRecord, toDocument, toMaterial, toMessage, computeTrainingProgress, computeHoursByType } = require("../utils/serializers");
 const { attachMaterialFiles } = require("../utils/materialFiles");
 const { broadcastMessage } = require("../realtime/chatSocket");
+const chatCore = require("../utils/chatCore");
 const { resolveWeekRange, getCurrentWeekRange, listRecentWeeks, shiftDate } = require("../utils/weekPeriod");
 const { buildTotHoursBreakdownQuery, TRAINEE_ACTIVITY_ENTITY_TYPES } = require("../utils/recordsQuery");
 const { getSessionsInRange, getMaterialsInRange, getDocumentsInRange, getAssignmentsInRange, notifyCalendarNoteRecipients } = require("../utils/calendarQuery");
@@ -207,27 +208,9 @@ async function loadGroupTot(db, groupId, totId, res) {
 
 /** Find-or-create the Direct Chat room between this Master Trainer and one specific ToT in her Group. */
 async function getOrCreateTotRoom(db, masterTrainerId, totId, groupId) {
-    const { rows: existing } = await db.query(
-        `SELECT cr.id FROM chat_rooms cr
-       JOIN chat_room_members m1 ON m1.room_id = cr.id AND m1.user_id = ?
-       JOIN chat_room_members m2 ON m2.room_id = cr.id AND m2.user_id = ?
-      WHERE cr.is_direct = TRUE
-      LIMIT 1`,
-        [masterTrainerId, totId]
-    );
-    if (existing.length) return existing[0].id;
-
-    const { rows: nameRows } = await db.query("SELECT full_name FROM supervisors WHERE id = ?", [totId]);
-    const name = (nameRows[0] && nameRows[0].full_name) || "Direct message";
-    const room = await db.query("INSERT INTO chat_rooms (name, created_by, group_id, is_direct) VALUES (?, ?, ?, TRUE)", [
-        name,
-        masterTrainerId,
-        groupId,
-    ]);
-    const roomId = room.insertId;
-    await db.query("INSERT INTO chat_room_members (room_id, user_id, added_by) VALUES (?, ?, ?)", [roomId, masterTrainerId, masterTrainerId]);
-    await db.query("INSERT INTO chat_room_members (room_id, user_id, added_by) VALUES (?, ?, ?)", [roomId, totId, masterTrainerId]);
-    return roomId;
+    // Chat 2027: one room per pair (direct_key) -- shared with every other entry point.
+    const { rows: tn } = await db.query("SELECT full_name FROM supervisors WHERE id = ?", [totId]);
+    return chatCore.findOrCreateDirectRoom(db, masterTrainerId, totId, groupId, masterTrainerId, (tn[0] && tn[0].full_name) || "Direct message");
 }
 
 // GET /api/master-trainer/tots/:totId/messages?peek=1 -- marks this
@@ -269,6 +252,7 @@ router.get(
          WHERE recipient_id = ? AND notification_type = 'message' AND related_entity_id = ? AND is_read = FALSE`,
                 [masterTrainerId, totId]
             );
+            await chatCore.syncLegacyRead(db, "room", roomId, masterTrainerId);
         }
 
         res.json({ roomId, messages: rows.map((r) => toMessage(r, masterTrainerId)) });
@@ -298,6 +282,7 @@ router.post(
             roomId,
             masterTrainerId,
         ]);
+        await chatCore.syncLegacyRead(db, "room", roomId, masterTrainerId);
 
         const { rows } = await db.query("SELECT * FROM chat_room_messages WHERE id = ?", [insert.insertId]);
         const message = toMessage({ ...rows[0], sender_name: req.user.member_code }, masterTrainerId);
@@ -313,7 +298,8 @@ router.post(
                 relatedEntityType: "message",
                 relatedEntityId: masterTrainerId,
             });
-            broadcastMessage(req.app.get("io"), roomId, { ...message, senderId: masterTrainerId }).catch(() => {});
+            const io = req.app.get("io");
+            res.on("finish", () => { if (res.statusCode < 400) broadcastMessage(io, roomId, { ...message, senderId: masterTrainerId }).catch(() => {}); });
         } catch (notifyErr) {
             console.error("[Mastertrainer] failed to notify ToT of new message:", notifyErr);
         }
@@ -364,7 +350,7 @@ router.get(
     "/messages/previews",
     asyncRoute(async (req, res, db) => {
         const { rows } = await db.query(
-            `SELECT other.user_id AS tot_id, lm.content, lm.created_at
+            `SELECT other.user_id AS tot_id, lm.*
        FROM chat_room_members me
        JOIN chat_rooms r ON r.id = me.room_id AND r.is_direct = TRUE
        JOIN chat_room_members other ON other.room_id = r.id AND other.user_id != me.user_id
@@ -376,7 +362,7 @@ router.get(
         );
         const previews = {};
         rows.forEach((r) => {
-            previews[r.tot_id] = r.created_at ? { content: r.content, createdAt: r.created_at } : null;
+            previews[r.tot_id] = r.created_at ? { content: r.deleted_at ? "Message unsent" : r.content, createdAt: r.created_at } : null;
         });
         res.json({ previews });
     })

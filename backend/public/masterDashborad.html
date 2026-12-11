@@ -3681,6 +3681,7 @@
             margin-bottom: 14px;
         }
     </style>
+    <link rel="stylesheet" href="styles/chat.css?v=20261215">
 </head>
 
 <body>
@@ -4614,93 +4615,8 @@
             <!-- CHAT                                                           -->
             <!-- ============================================================= -->
             <section class="dash-section" id="section-chat" data-title="Chat" data-eyebrow="Communication">
-                <section class="system-card">
-                    <div class="card-title">
-                        <div class="card-title-left"><i class="fa fa-comments"></i>
-                            <h2>Chat</h2>
-                        </div>
-                    </div>
-                    <div class="chat-mode-tabs">
-                        <button type="button" class="chat-mode-tab active" id="chatModeDirectTab" onclick="switchChatMode('direct')">Direct Messages<span class="unread-dot" id="dmTabUnreadBadge" style="display:none;margin-left:6px;"></span></button>
-                        <button type="button" class="chat-mode-tab" id="chatModeGroupTab" onclick="switchChatMode('group')">Group Chats<span class="unread-dot" id="groupTabUnreadBadge" style="display:none;margin-left:6px;"></span></button>
-                    </div>
-
-                    <div id="directChatPanel">
-                        <p class="card-subtitle">One conversation per ToT in your Group.</p>
-                        <div class="gc-layout has-list">
-                            <div class="gc-room-list-wrap">
-                                <div class="chat-search-box">
-                                    <i class="fa fa-search"></i>
-                                    <input type="text" id="dmSearchInput" placeholder="Search" oninput="renderChatInboxList(this.value)">
-                                </div>
-                                <ul class="inbox-list gc-room-list" id="chatInboxList">
-                                    <li class="empty-state">Loading conversations...</li>
-                                </ul>
-                            </div>
-                            <div class="gc-thread-panel">
-                                <div class="gc-thread-header" id="dmThreadHeader" style="display:none;">
-                                    <div class="gc-thread-header-info">
-                                        <button type="button" class="mobile-back-btn" onclick="mobileShowList(this)" aria-label="Back to conversations"><i class="fa fa-arrow-left"></i></button>
-                                        <div class="gc-avatar" id="dmThreadAvatar"></div>
-                                        <h4 id="dmThreadName">&mdash;</h4>
-                                    </div>
-                                    <button type="button" class="icon-btn" title="Open full profile" onclick="if (dmActiveTotId) openTot(dmActiveTotId)"><i class="fa fa-user"></i></button>
-                                </div>
-                                <div class="chat-thread gc-thread-body" id="dmThread">
-                                    <div class="empty-state">Select a conversation to start chatting.</div>
-                                </div>
-                                <div class="gc-composer" id="dmComposer" style="display:none;">
-                                    <textarea id="dmInput" dir="auto" placeholder="Write a message..." onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendDirectMessage();}"></textarea>
-                                    <button type="button" class="icon-btn" style="background:var(--primary);color:#fff;border-color:var(--primary);" onclick="sendDirectMessage()"><i class="fa fa-paper-plane"></i></button>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div id="groupChatPanel" style="display:none;">
-                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
-                            <p class="card-subtitle">Create a room and add your ToTs and Trainees -- everyone in the room can send and receive messages and files.</p>
-                            <button type="button" class="btn" style="width:auto;flex-shrink:0;" onclick="openNewRoomModal()"><i class="fa fa-plus"></i> New Room</button>
-                        </div>
-                        <div class="gc-layout has-list">
-                            <div class="gc-room-list-wrap">
-                                <div class="chat-search-box">
-                                    <i class="fa fa-search"></i>
-                                    <input type="text" id="gcSearchInput" placeholder="Search" oninput="renderGcRoomList(this.value)">
-                                </div>
-                                <div class="gc-room-list" id="gcRoomList">
-                                    <div class="empty-state">Loading rooms...</div>
-                                </div>
-                            </div>
-                            <div class="gc-thread-panel">
-                                <div class="gc-thread-header" id="gcThreadHeader" style="display:none;">
-                                    <div class="gc-thread-header-info">
-                                        <button type="button" class="mobile-back-btn" onclick="mobileShowList(this)" aria-label="Back to rooms"><i class="fa fa-arrow-left"></i></button>
-                                        <div class="gc-avatar" id="gcThreadAvatar"></div>
-                                        <div>
-                                            <h4 id="gcThreadName">&mdash;</h4>
-                                            <div class="gc-member-count" id="gcThreadMemberCount"></div>
-                                        </div>
-                                    </div>
-                                    <div style="display:flex;gap:6px;">
-                                        <button class="icon-btn" title="Manage members" id="gcManageBtn" onclick="openManageMembersModal()" style="display:none;"><i class="fa fa-user-gear"></i></button>
-                                        <button class="icon-btn danger" title="Delete room" id="gcDeleteBtn" onclick="confirmDeleteRoom()" style="display:none;"><i class="fa fa-trash"></i></button>
-                                    </div>
-                                </div>
-                                <div class="chat-thread gc-thread-body" id="gcThread">
-                                    <div class="empty-state">Select a room to start chatting.</div>
-                                </div>
-                                <div id="gcAttachmentChip"></div>
-                                <div class="gc-composer">
-                                    <input type="file" id="gcAttachmentInput" style="display:none;" onchange="onGcAttachmentSelected(this)">
-                                    <button type="button" class="icon-btn" title="Attach a file" onclick="document.getElementById('gcAttachmentInput').click()"><i class="fa fa-paperclip"></i></button>
-                                    <textarea id="gcInput" dir="auto" placeholder="Write a message..." onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendGcMessage();}"></textarea>
-                                    <button type="button" class="icon-btn" style="background:var(--primary);color:#fff;border-color:var(--primary);" onclick="sendGcMessage()"><i class="fa fa-paper-plane"></i></button>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </section>
+                <!-- Chat 2027: one chat for every role (scripts/chat.js, styles/chat.css). -->
+                <div id="reframeChat"></div>
             </section>
 
             <!-- NEW ROOM MODAL -->
@@ -10734,6 +10650,25 @@ async function deleteLibraryBook(id) {
     showToast("Book removed", "success");
   }
 }
+    </script>
+    <script src="scripts/chat.js?v=20261215"></script>
+    <script>
+        // Chat 2027: the unified chat replaces this page's previous chat
+        // screens. Every place that used to open or count chats (the
+        // notification bell, the trainees list's Message button, the 60 s
+        // badge heartbeat, page start-up) is routed to it here.
+        (function () {
+            const openChat = () => { if (typeof showSection === "function") showSection("chat"); };
+            ReframeChat.mount(document.getElementById("reframeChat"), { showSection: openChat });
+            window.loadDmUnreadBadge = () => ReframeChat.refreshUnread();
+            window.connectGcSocket = () => {};
+            window.switchChatMode = () => {};
+            window.loadGroupChats = () => {};
+            window.loadChatInbox = () => {};
+            window.loadChat = (userId) => { if (userId) ReframeChat.openWith(userId); };
+            window.openDirectThread = (userId) => ReframeChat.openWith(userId);
+            window.openDirectMessageFor = (userId) => { openChat(); ReframeChat.openWith(userId); };
+        })();
     </script>
 </body>
 

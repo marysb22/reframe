@@ -135,6 +135,7 @@ app.use("/api/master-trainer", require("./routes/Mastertrainer"));
 app.use("/api/weekly-reports", require("./routes/weeklyReports"));
 app.use("/api/designer", require("./routes/designer"));
 app.use("/api/chat-rooms", require("./routes/chatRooms"));
+app.use("/api/chat", require("./routes/chat"));
 app.use("/api/ai", require("./routes/ai"));
 app.use("/api", require("./routes/public"));
 
@@ -160,7 +161,7 @@ app.use((err, req, res, next) => {
 // frontend falls back to polling if a socket never connects, so this is
 // safe either way (see the Group Chats plan).
 const server = http.createServer(app);
-const io = require("./realtime/chatSocket").attach(server);
+const io = require("./realtime/chatSocket").attach(server, { origins: allowedOrigins });
 app.set("io", io);
 
 server.listen(config.port, () => {

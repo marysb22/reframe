@@ -45,25 +45,146 @@ function roomChannel(roomId) {
   return `room:${roomId}`;
 }
 
-function attach(server) {
+// ---- Chat 2027: online status + typing ----------------------------------
+// Online = at least one open socket. No "last seen" is stored or sent
+// (approved decision). Kept in memory for this one server process.
+const onlineSockets = new Map(); // userId -> number of open sockets
+const isOnline = (id) => (onlineSockets.get(Number(id)) || 0) > 0;
+
+/** Everyone who shares a conversation with userId (DM partner still linked, room co-members). */
+async function conversationPeers(userId) {
+  const { rows } = await pool.query(
+    `SELECT IF(c.supervisor_id = ?, c.student_id, c.supervisor_id) AS id FROM chats c
+       JOIN supervisor_students ss ON ss.supervisor_id = c.supervisor_id AND ss.student_id = c.student_id
+      WHERE c.supervisor_id = ? OR c.student_id = ?
+     UNION
+     SELECT o.user_id FROM chat_room_members me JOIN chat_room_members o ON o.room_id = me.room_id AND o.user_id <> me.user_id
+      WHERE me.user_id = ?`,
+    [userId, userId, userId, userId]
+  );
+  return rows.map((r) => Number(r.id)).filter(Boolean);
+}
+
+async function announcePresence(io, userId, online) {
+  try {
+    const peers = await conversationPeers(userId);
+    peers.forEach((p) => io.to(userChannel(p)).emit("chat:presence", { userId: Number(userId), online }));
+  } catch (err) {
+    console.error("[chatSocket] presence failed:", err.message);
+  }
+}
+
+// Typing: max 1 relayed event per conversation per user every 2 s, and
+// a hard cap of 30 typing events per user per minute.
+const typingSeen = new Map(); // `${userId}|${key}` -> last relay ms
+function typingAllowed(socket, key) {
+  const now = Date.now();
+  socket.typingTimes = (socket.typingTimes || []).filter((t) => now - t < 60000);
+  if (socket.typingTimes.length >= 30) return false;
+  const k = `${socket.userId}|${key}`;
+  if (now - (typingSeen.get(k) || 0) < 2000) return false;
+  typingSeen.set(k, now);
+  socket.typingTimes.push(now);
+  return true;
+}
+
+/** "Stopped typing" is not throttled per 2 s, but has its own 30/min cap. */
+function stopAllowed(socket) {
+  const now = Date.now();
+  socket.stopTimes = (socket.stopTimes || []).filter((t) => now - t < 60000);
+  if (socket.stopTimes.length >= 30) return false;
+  socket.stopTimes.push(now);
+  return true;
+}
+
+/**
+ * @param {object} [opts]
+ * @param {string[]} [opts.origins] browser origins allowed to open a socket
+ *   (same allowlist as the HTTP API's CORS). Requests with no Origin header
+ *   (non-browser clients, tests) are allowed, as for HTTP.
+ */
+function attach(server, opts = {}) {
+  const origins = opts.origins || null;
   const io = new Server(server, {
-    cors: { origin: true, credentials: true },
+    cors: {
+      origin: origins ? (origin, cb) => cb(null, !origin || origins.includes(origin)) : true,
+      credentials: true,
+    },
+    maxHttpBufferSize: 64 * 1024, // client events are tiny (typing, presence)
+    // CORS headers alone never stop a WebSocket from another site (browsers
+    // don't apply CORS to WebSockets), so the handshake itself is refused
+    // for a browser Origin outside the allowlist.
+    allowRequest: (req, cb) => {
+      const origin = req.headers.origin;
+      cb(null, !origins || !origin || origins.includes(origin));
+    },
   });
 
-  io.use((socket, next) => {
+  io.use(async (socket, next) => {
     const token = socket.handshake.auth && socket.handshake.auth.token;
     if (!token) return next(new Error("Not authenticated"));
+    let payload;
     try {
-      const payload = jwt.verify(token, config.jwtSecret);
-      socket.userId = payload.id;
-      next();
+      payload = jwt.verify(token, config.jwtSecret);
     } catch (err) {
-      next(new Error("Invalid or expired session"));
+      return next(new Error("Invalid or expired session"));
     }
+    try {
+      // Same account check as requireAuth: a suspended/deleted account gets no live channel.
+      const { rows } = await pool.query("SELECT status FROM user_credentials WHERE id = ?", [payload.id]);
+      if (!rows.length || rows[0].status !== "active") return next(new Error("Account not active"));
+    } catch (err) {
+      return next(new Error("Server error"));
+    }
+    socket.userId = payload.id;
+    next();
   });
 
   io.on("connection", async (socket) => {
     socket.join(userChannel(socket.userId));
+
+    const uid = Number(socket.userId);
+    const count = (onlineSockets.get(uid) || 0) + 1;
+    onlineSockets.set(uid, count);
+    if (count === 1) announcePresence(io, uid, true);
+    socket.on("disconnect", () => {
+      const left = (onlineSockets.get(uid) || 1) - 1;
+      if (left > 0) onlineSockets.set(uid, left);
+      else {
+        onlineSockets.delete(uid);
+        announcePresence(io, uid, false);
+      }
+    });
+
+    // Who of these people is online -- answered only for people I share a
+    // conversation with (others are simply left out).
+    socket.on("chat:presence", async (ids, ack) => {
+      if (typeof ack !== "function") return;
+      try {
+        const peers = new Set(await conversationPeers(uid));
+        const list = (Array.isArray(ids) ? ids : []).slice(0, 500).map(Number).filter((id) => peers.has(id));
+        ack({ online: list.filter(isOnline) });
+      } catch (err) {
+        ack({ online: [] });
+      }
+    });
+
+    // { conversation: "dm:1" | "room:2", typing: true|false }
+    socket.on("chat:typing", async (payload) => {
+      try {
+        const key = payload && String(payload.conversation || "");
+        const typing = !!(payload && payload.typing);
+        if (typing ? !typingAllowed(socket, key) : !stopAllowed(socket)) return;
+        const { openConversation, viewerIds } = require("../utils/chatCore");
+        const conv = await openConversation(pool, uid, key); // throws if no access
+        const ids = await viewerIds(pool, conv, Number.MAX_SAFE_INTEGER);
+        ids.filter((id) => id !== uid).forEach((id) =>
+          io.to(userChannel(id)).emit("chat:typing", { conversation: conv.key, userId: uid, typing })
+        );
+      } catch (err) {
+        // No access / bad key: silently ignored (never reveals whether a conversation exists).
+      }
+    });
 
     try {
       const { rows } = await pool.query("SELECT room_id FROM chat_room_members WHERE user_id = ?", [socket.userId]);
@@ -106,7 +227,13 @@ function attach(server) {
  *  appends the message locally from the POST response, so their own
  *  channel is explicitly excluded. */
 async function broadcastMessage(io, roomId, message) {
-  const { rows } = await pool.query("SELECT user_id FROM chat_room_members WHERE room_id = ?", [roomId]);
+  // Chat 2027 (048): a member added after this message was sent never
+  // receives it (history_from_message_id = their membership's start).
+  const { chatFeatures } = require("../utils/chatCore");
+  const v048 = (await chatFeatures(pool)).v048;
+  const { rows } = v048
+    ? await pool.query("SELECT user_id FROM chat_room_members WHERE room_id = ? AND COALESCE(history_from_message_id, 0) < ?", [roomId, Number(message.id) || 0])
+    : await pool.query("SELECT user_id FROM chat_room_members WHERE room_id = ?", [roomId]);
   rows.forEach((r) => {
     if (Number(r.user_id) !== Number(message.senderId)) {
       io.to(userChannel(r.user_id)).emit("newMessage", { roomId, message });
@@ -136,4 +263,11 @@ async function evictMember(io, roomId, userId) {
   });
 }
 
-module.exports = { attach, broadcastMessage, broadcastDirectMessage, evictMember };
+/** Chat 2027: one event to each listed user's own channel (every open tab).
+ *  Callers pass ids already filtered by membership + history rule. */
+function emitToUsers(io, userIds, event, payload) {
+  if (!io) return;
+  [...new Set(userIds.map(Number))].forEach((id) => io.to(userChannel(id)).emit(event, payload));
+}
+
+module.exports = { attach, broadcastMessage, broadcastDirectMessage, evictMember, emitToUsers, isOnline };

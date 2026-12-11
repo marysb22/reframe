@@ -24,6 +24,7 @@ const { createUploadGuard } = require("../utils/uploadGuard");
 const { buildRecordsQuery } = require("../utils/recordsQuery");
 const { createNotification } = require("../utils/notifications");
 const { broadcastDirectMessage } = require("../realtime/chatSocket");
+const chatCore = require("../utils/chatCore");
 const { resolveWeekRange, listRecentWeeks } = require("../utils/weekPeriod");
 const { ASSIGNMENT_WITH_SUBMISSION_SELECT, assignmentRowToApi, attachSubmissionHistories } = require("../utils/assignmentsQuery");
 const { attachBatchInfo } = require("../utils/assignmentBatches");
@@ -1317,7 +1318,7 @@ router.get(
   requireStudent,
   asyncRoute(async (req, res, db) => {
     const { rows } = await db.query(
-      `SELECT c.supervisor_id, lm.content, lm.created_at
+      `SELECT c.supervisor_id, lm.*
        FROM chats c
        LEFT JOIN messages lm ON lm.id = (
          SELECT id FROM messages m2 WHERE m2.chat_id = c.id ORDER BY m2.created_at DESC, m2.id DESC LIMIT 1
@@ -1327,7 +1328,7 @@ router.get(
     );
     const previews = {};
     rows.forEach((r) => {
-      previews[r.supervisor_id] = r.created_at ? { content: r.content, createdAt: r.created_at } : null;
+      previews[r.supervisor_id] = r.created_at ? { content: r.deleted_at ? "Message unsent" : r.content, createdAt: r.created_at } : null;
     });
     res.json({ previews });
   })
@@ -1378,6 +1379,7 @@ router.get(
          WHERE recipient_id = ? AND notification_type = 'message' AND related_entity_id = ? AND is_read = FALSE`,
         [req.user.id, supervisorId]
       );
+      await chatCore.syncLegacyRead(db, "dm", chatId, req.user.id);
     }
 
     res.json({ messages: rows.map((r) => toMessage(r, req.user.id)) });
@@ -1405,6 +1407,7 @@ router.post(
       [chatId, req.user.id, content.trim()]
     );
     await db.query("UPDATE chats SET last_message_at = NOW() WHERE id = ?", [chatId]);
+    await chatCore.syncLegacyRead(db, "dm", chatId, req.user.id);
 
     const { rows } = await db.query("SELECT * FROM messages WHERE id = ?", [insert.insertId]);
     const message = toMessage({ ...rows[0], sender_name: req.user.member_code }, req.user.id);
@@ -1431,7 +1434,9 @@ router.post(
       // false from here -- toMessage() above computed it as true (relative
       // to the sender who just posted), which would be wrong to hand to
       // the recipient's UI as-is.
-      broadcastDirectMessage(req.app.get("io"), supervisorId, { ...message, isMine: false, senderId: req.user.id }).catch(() => {});
+      const io = req.app.get("io");
+      // After commit, so the recipient can refetch it immediately.
+      res.on("finish", () => { if (res.statusCode < 400) broadcastDirectMessage(io, supervisorId, { ...message, isMine: false, senderId: req.user.id }).catch(() => {}); });
     } catch (notifyErr) {
       console.error("[profile] failed to notify supervisor of new message:", notifyErr);
     }

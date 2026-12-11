@@ -367,10 +367,16 @@ function toDocument(row) {
   };
 }
 
+// Chat 2027: an unsent message (deleted_at, migration 048) is never served --
+// every pre-2027 DM / MT<->ToT route goes through this one function.
+const UNSENT_TEXT = "Message unsent";
 function toMessage(row, viewerId) {
+  const unsent = !!row.deleted_at;
   return {
     id: row.id,
-    content: row.content,
+    content: unsent ? UNSENT_TEXT : row.content,
+    unsent,
+    edited: !unsent && !!row.edited_at,
     senderName: row.sender_name,
     isMine: Number(row.sender_id) === Number(viewerId),
     isRead: row.is_read,

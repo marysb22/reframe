@@ -4,11 +4,13 @@
 // permissions are enforced per-request (room membership / room ownership),
 // not by which role hit the route -- mirrors how Notifications ended up
 // centralized in profile.js rather than duplicated per role.
+const fs = require("fs");
 const express = require("express");
 const { requireAuth, requireGroupSupervisor, requireGroupMember, asyncRoute } = require("../middleware/auth");
 const { pool } = require("../db");
 const { chatAttachmentUpload, checkChatAttachmentContent, optimizeChatAttachmentImage } = require("../utils/uploads");
 const { broadcastMessage, evictMember } = require("../realtime/chatSocket");
+const chatCore = require("../utils/chatCore");
 
 const router = express.Router();
 router.use(requireAuth);
@@ -20,8 +22,9 @@ function toMessage(row) {
     senderId: row.sender_id,
     senderName: row.sender_name,
     senderPhoto: row.sender_photo,
-    content: row.content,
-    attachment: row.attachment_filename
+    content: row.deleted_at ? "Message unsent" : row.content,
+    unsent: !!row.deleted_at,
+    attachment: row.attachment_filename && !row.deleted_at
       ? {
           filename: row.attachment_filename,
           originalName: row.attachment_original_name,
@@ -36,7 +39,7 @@ function toMessage(row) {
 /** Resolves a room only if the caller is currently a member of it. */
 async function loadMemberRoom(db, roomId, userId) {
   const { rows } = await db.query(
-    `SELECT r.*, m.last_read_at FROM chat_rooms r
+    `SELECT r.*, m.* FROM chat_rooms r
        JOIN chat_room_members m ON m.room_id = r.id
       WHERE r.id = ? AND m.user_id = ?`,
     [roomId, userId]
@@ -57,21 +60,28 @@ async function loadOwnedRoom(db, roomId, creatorId) {
 router.get(
   "/",
   asyncRoute(async (req, res, db) => {
+    const v048 = (await chatCore.chatFeatures(db)).v048;
+    // 048: unread = others' messages after max(read pointer, history start),
+    // not unsent; the preview never shows a message from before my membership.
+    const unreadSql = v048
+      ? `(SELECT COUNT(*) FROM chat_room_messages u WHERE u.room_id = r.id AND u.sender_id <> m.user_id AND u.deleted_at IS NULL
+           AND u.id > GREATEST(COALESCE(m.last_read_message_id, 0), COALESCE(m.history_from_message_id, 0)))`
+      : "(SELECT COUNT(*) FROM chat_room_messages WHERE room_id = r.id AND created_at > COALESCE(m.last_read_at, '1970-01-01'))";
+    const lastSql = v048
+      ? "SELECT MAX(id) FROM chat_room_messages WHERE room_id = r.id AND id > COALESCE(m.history_from_message_id, 0)"
+      : "SELECT id FROM chat_room_messages WHERE room_id = r.id ORDER BY created_at DESC LIMIT 1";
     const { rows } = await db.query(
-      `SELECT r.id, r.name, r.created_by, r.is_direct, m.last_read_at,
+      `SELECT r.id, r.name, r.created_by, r.is_direct, m.last_read_at, ${v048 ? "lm.deleted_at" : "NULL"} AS last_deleted,
               (SELECT COUNT(*) FROM chat_room_members WHERE room_id = r.id) AS member_count,
               lm.content AS last_content, lm.attachment_original_name AS last_attachment_name,
               lm.created_at AS last_message_at,
               COALESCE(sup.full_name, st.full_name) AS last_sender_name,
-              (SELECT COUNT(*) FROM chat_room_messages
-                WHERE room_id = r.id AND created_at > COALESCE(m.last_read_at, '1970-01-01')) AS unread_count,
+              ${unreadSql} AS unread_count,
               other_sup.id AS other_supervisor_id, other_sup.full_name AS other_supervisor_name, other_sup.supervisor_type AS other_supervisor_type,
               other_st.id AS other_trainee_id, other_st.full_name AS other_trainee_name
          FROM chat_rooms r
          JOIN chat_room_members m ON m.room_id = r.id
-         LEFT JOIN chat_room_messages lm ON lm.id = (
-           SELECT id FROM chat_room_messages WHERE room_id = r.id ORDER BY created_at DESC LIMIT 1
-         )
+         LEFT JOIN chat_room_messages lm ON lm.id = (${lastSql})
          LEFT JOIN supervisors sup ON sup.id = lm.sender_id
          LEFT JOIN students st ON st.id = lm.sender_id
          LEFT JOIN chat_room_members other_m ON other_m.room_id = r.id AND other_m.user_id != ? AND r.is_direct = TRUE
@@ -98,7 +108,7 @@ router.get(
         unreadCount: Number(r.unread_count),
         lastMessage: r.last_message_at
           ? {
-              preview: r.last_content || (r.last_attachment_name ? `📎 ${r.last_attachment_name}` : ""),
+              preview: r.last_deleted ? "Message unsent" : r.last_content || (r.last_attachment_name ? `📎 ${r.last_attachment_name}` : ""),
               senderName: r.last_sender_name,
               createdAt: r.last_message_at,
             }
@@ -136,6 +146,18 @@ router.post(
       [targetId, req.groupMember.groupId, targetId, req.groupMember.groupId]
     );
     if (!eligible.length) return res.status(400).json({ error: "That person is not in your Group" });
+
+    // Chat 2027: a supervisor <-> trainee pair always talks in its one DM
+    // thread (chats/messages), never in a second, parallel direct room.
+    const me = await chatCore.loadPerson(db, req.groupMember.id);
+    const peer = await chatCore.loadPerson(db, targetId);
+    if (me && peer && me.kind !== peer.kind) {
+      return res.status(409).json({ error: "Use direct messages for a trainer and trainee", code: "use_dm" });
+    }
+    if ((await chatCore.chatFeatures(db)).v048) {
+      const id = await chatCore.findOrCreateDirectRoom(db, req.groupMember.id, targetId, req.groupMember.groupId, req.groupMember.id, peer ? peer.name : "Direct message");
+      return res.json({ id });
+    }
 
     const { rows: existingRoom } = await db.query(
       `SELECT cr.id FROM chat_rooms cr
@@ -201,11 +223,7 @@ router.post(
 
     const allMemberIds = new Set([req.groupSupervisor.id, ...memberIds]);
     for (const userId of allMemberIds) {
-      await db.query("INSERT INTO chat_room_members (room_id, user_id, added_by) VALUES (?, ?, ?)", [
-        roomId,
-        userId,
-        req.groupSupervisor.id,
-      ]);
+      await chatCore.addRoomMember(db, roomId, userId, req.groupSupervisor.id, { atCreation: true });
     }
 
     res.status(201).json({ id: roomId, name, memberIds: [...allMemberIds] });
@@ -313,10 +331,8 @@ router.post(
     );
     if (!eligible.length) return res.status(400).json({ error: "That person is not in your Group" });
 
-    await db.query(
-      "INSERT INTO chat_room_members (room_id, user_id, added_by) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE joined_at = joined_at",
-      [roomId, userId, req.groupSupervisor.id]
-    );
+    // Chat 2027 (option b): a new or re-added member sees messages only from now on.
+    await chatCore.addRoomMember(db, roomId, userId, req.groupSupervisor.id);
     res.status(201).json({ success: true });
   })
 );
@@ -335,8 +351,9 @@ router.delete(
     if (userId === req.groupSupervisor.id) {
       return res.status(400).json({ error: "The room's creator can't be removed from their own room" });
     }
-    await db.query("DELETE FROM chat_room_members WHERE room_id = ? AND user_id = ?", [roomId, userId]);
-    evictMember(req.app.get("io"), roomId, userId).catch(() => {});
+    await chatCore.removeRoomMember(db, roomId, userId, req.groupSupervisor.id);
+    const io = req.app.get("io");
+    res.on("finish", () => { if (res.statusCode < 400) evictMember(io, roomId, userId).catch(() => {}); });
     res.json({ success: true });
   })
 );
@@ -385,6 +402,11 @@ router.get(
     const before = Number(req.query.before) || null;
     const clauses = ["m.room_id = ?"];
     const params = [roomId];
+    if (room.history_from_message_id) {
+      // Chat 2027: nothing from before this member's current membership.
+      clauses.push("m.id > ?");
+      params.push(Number(room.history_from_message_id));
+    }
     if (before) {
       clauses.push("m.id < ?");
       params.push(before);
@@ -418,6 +440,11 @@ router.post(
     const roomId = Number(req.params.id);
     const room = await loadMemberRoom(db, roomId, req.user.id);
     if (!room) return res.status(404).json({ error: "Room not found" });
+    // Supervisor <-> trainee rooms from before 2027 are read-only "earlier threads".
+    if (room.is_direct && await chatCore.isEarlierThread(db, roomId)) {
+      if (req.file) await fs.promises.unlink(req.file.path).catch(() => {});
+      return res.status(409).json({ error: "This is an earlier thread. Continue in your direct chat.", code: "use_dm" });
+    }
 
     const content = (req.body && req.body.content && String(req.body.content).trim()) || null;
     const file = req.file;
@@ -442,6 +469,7 @@ router.post(
       "UPDATE chat_room_members SET last_read_at = NOW() WHERE room_id = ? AND user_id = ?",
       [roomId, req.user.id]
     );
+    await chatCore.syncLegacyRead(db, "room", roomId, req.user.id);
 
     const { rows } = await db.query(
       `SELECT m.*, COALESCE(sup.full_name, st.full_name) AS sender_name, COALESCE(sup.photo, st.photo) AS sender_photo FROM chat_room_messages m
@@ -451,7 +479,9 @@ router.post(
       [insert.insertId]
     );
     const message = toMessage(rows[0]);
-    broadcastMessage(req.app.get("io"), roomId, message).catch(() => {});
+    const io = req.app.get("io");
+    // After commit, so a recipient who refetches immediately finds it.
+    res.on("finish", () => { if (res.statusCode < 400) broadcastMessage(io, roomId, message).catch(() => {}); });
     res.status(201).json(message);
   })
 );
@@ -467,6 +497,7 @@ router.post(
       roomId,
       req.user.id,
     ]);
+    await chatCore.syncLegacyRead(db, "room", roomId, req.user.id);
     res.json({ success: true });
   })
 );
