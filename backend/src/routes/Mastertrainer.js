@@ -3,6 +3,8 @@ const fs = require("fs");
 const path = require("path");
 const config = require("../config");
 const { requireAuth, requireMasterTrainer, asyncRoute } = require("../middleware/auth");
+const { recipientState, summarize, STATUSES } = require("../utils/assignmentLifecycle");
+const { buildOverview, loadRecipients, parseOverviewQuery, countAssignments } = require("../utils/assignmentOverview");
 const { supervisorEmailSql, memberCodeSql } = require("../utils/masterAccounts");
 const mtAnalytics = require("../utils/mtAnalytics");
 const mtMilestones = require("../utils/mtMilestones");
@@ -2423,12 +2425,15 @@ router.get(
         // a group active for a decade) from pulling in literally every
         // row ever created.
         const { rows } = await db.query(
-            `SELECT a.id, a.title, a.due_date, a.status, a.max_score,
+            `SELECT a.id, a.batch_id, a.supervisor_id, a.created_at, a.title, a.due_date, a.status, a.max_score,
               st.full_name AS student_name, sup.id AS tot_id, sup.full_name AS trainer_name,
+              sub.status AS latest_status, sub.submitted_at AS latest_submitted_at,
               CURDATE() AS today
        FROM assignments a
        JOIN students st ON st.id = a.student_id
        JOIN supervisors sup ON sup.id = a.supervisor_id
+       LEFT JOIN assignment_submissions sub ON sub.id = (
+         SELECT id FROM assignment_submissions WHERE assignment_id = a.id ORDER BY submitted_at DESC, id DESC LIMIT 1)
        WHERE ${clauses.join(" AND ")}
        ORDER BY a.due_date ASC
        LIMIT 2000`,
@@ -2439,44 +2444,88 @@ router.get(
         // "overdue" boundary silently drifted a day during the local/UTC gap
         // every day -- same bug class as /schedule above).
         const todayStr = rows.length ? String(rows[0].today) : (await db.query("SELECT CURDATE() AS today")).rows[0].today;
-        let completed = 0,
-            overdue = 0;
+        // One status rule for every screen (utils/assignmentLifecycle.js).
+        // `status` keeps its old values for this table (completed = graded
+        // or marked complete, submitted = awaiting review or returned);
+        // `state` is the full lifecycle state.
         const assignments = rows.map((r) => {
-            const isCompleted = r.status === "completed";
-            const isSubmitted = r.status === "submitted";
-            // Once a trainee has turned something in, it's no longer overdue
-            // from their side -- must match assignmentsQuery.js's definition
-            // exactly (the one the Trainee's and Trainer's own assignment
-            // views already use), or the same assignment shows as
-            // "Submitted" on one screen and "Overdue" here for no reason.
-            const isOverdue = !isCompleted && !isSubmitted && r.due_date && String(r.due_date).slice(0, 10) < todayStr;
-            if (isCompleted) completed++;
-            else if (isOverdue) overdue++;
+            const st = recipientState({ dueDate: r.due_date, assignmentStatus: r.status, latestStatus: r.latest_status, latestSubmittedAt: r.latest_submitted_at }, todayStr);
+            const legacyStatus = st.status === "graded" || st.status === "completed" ? "completed" : st.status === "returned" ? "submitted" : st.status;
             return {
                 id: r.id,
+                batchId: r.batch_id || null,
                 title: r.title,
                 dueDate: r.due_date,
                 maxScore: r.max_score,
-                status: isCompleted ? "completed" : isSubmitted ? "submitted" : isOverdue ? "overdue" : "pending",
+                status: legacyStatus,
+                state: st.status,
+                late: st.late,
+                hasAttempt: st.hasAttempt,
                 studentName: r.student_name,
                 totId: r.tot_id,
                 trainerName: r.trainer_name,
             };
         });
         const filtered = req.query.status
-            ? assignments.filter((a) => a.status === req.query.status)
+            ? assignments.filter((a) => a.status === req.query.status || a.state === req.query.status)
             : assignments;
+        const c = summarize(assignments.map((a) => ({ status: a.state, late: a.late, hasAttempt: a.hasAttempt })));
+        const completed = c.graded + c.completed;
+        const assignmentCount = countAssignments(rows);
 
         res.json({
             assignments: filtered,
             summary: {
+                // `total` was always the number of recipient rows (one per
+                // trainee); kept for compatibility, now named alongside the
+                // distinct-assignment count so the two are never confused.
                 total: assignments.length,
+                recipients: assignments.length,
+                assignments: assignmentCount,
                 completed,
-                overdue,
-                pending: assignments.length - completed - overdue,
+                overdue: c.overdue,
+                pending: assignments.length - completed - c.overdue,
+                submitted: c.submitted,
+                notSubmitted: c.notSubmitted,
                 completionRatePct: assignments.length > 0 ? Math.round((completed / assignments.length) * 1000) / 10 : null,
             },
         });
+    })
+);
+
+// GET /api/master-trainer/assignment-overview?page=&pageSize=&q=&state=&creatorId=
+// Group-wide, read-only, one entry per ASSIGNMENT with its recipient counts
+// (utils/assignmentOverview.js). Same scope as /assignments above: every
+// trainee assignment created by any trainer of the caller's Group.
+const MT_ASG_SCOPE = "sup.group_id = ? AND a.student_id IS NOT NULL";
+router.get(
+    "/assignment-overview",
+    asyncRoute(async(req, res, db) => {
+        const { groupId } = req.masterTrainer;
+        const query = parseOverviewQuery(req.query);
+        if (query.error) return res.status(400).json({ error: query.error });
+        if (!groupId) return noGroupResponse(res, { totals: null, assignments: [], total: 0, page: 1, pages: 1, pageSize: query.pageSize });
+        res.json(await buildOverview(db, { scopeSql: MT_ASG_SCOPE, scopeParams: [groupId], query }));
+    })
+);
+
+// GET /api/master-trainer/assignment-overview/:key/recipients?state=&q=
+router.get(
+    "/assignment-overview/:key/recipients",
+    asyncRoute(async(req, res, db) => {
+        const { groupId } = req.masterTrainer;
+        if (!groupId) return res.status(404).json({ error: "Assignment not found" });
+        const state = req.query.state ? String(req.query.state) : "";
+        if (state && !STATUSES.includes(state)) return res.status(400).json({ error: "Unknown state" });
+        const out = await loadRecipients(db, {
+            scopeSql: MT_ASG_SCOPE,
+            scopeParams: [groupId],
+            key: req.params.key,
+            state,
+            search: req.query.q ? String(req.query.q).trim().toLowerCase().slice(0, 200) : "",
+        });
+        if (!out) return res.status(404).json({ error: "Assignment not found" });
+        res.json(out);
     })
 );
 

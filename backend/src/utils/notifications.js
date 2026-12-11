@@ -69,7 +69,8 @@ async function getUserContactInfo(db, userId) {
  * @param {string} [params.body]
  * @param {string} [params.relatedEntityType]
  * @param {number} [params.relatedEntityId]
- * @param {{template: string, data?: object}} [params.email]
+ * @param {{template: string, data?: object, eventKey?: string}} [params.email]
+ *   eventKey: opt into the tracked email outbox (see emailOutbox.js).
  */
 async function createNotification(db, { recipientId, type, title, body, relatedEntityType, relatedEntityId, email }) {
   const prefColumn = NOTIFICATION_PREFERENCE_COLUMN[type];
@@ -87,7 +88,13 @@ async function createNotification(db, { recipientId, type, title, body, relatedE
     [recipientId, type, title, body || null, relatedEntityType || null, relatedEntityId || null]
   );
 
-  if (email) {
+  if (email && email.eventKey) {
+    // Tracked delivery (migration 047): the email is recorded in
+    // email_outbox in this same transaction and sent by the outbox worker
+    // after commit. eventKey makes a retried request unable to email twice.
+    const { enqueueEmail } = require("./emailOutbox");
+    await enqueueEmail(db, { eventKey: email.eventKey, recipientId, template: email.template, data: email.data });
+  } else if (email) {
     // The contact lookup runs now, on `db`, while the request's transaction
     // is still open -- `asyncRoute` commits and releases this connection
     // the instant the route handler returns, so nothing after that point

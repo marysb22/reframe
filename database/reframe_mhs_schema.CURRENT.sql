@@ -61,6 +61,11 @@
 -- tot_weekly_report_files, tot_weekly_report_versions, tot_weekly_report_events --
 -- with SHOW CREATE TABLE from the local dev database AFTER applying
 -- 046_tot_weekly_reports.sql to it. No existing table changed.
+--
+-- UPDATED 2026-12-11 for migration 047 (Assignments audit): assignment_batches
+-- re-taken (request_key + uniq_abatch_request) and email_outbox (new, at the end
+-- of this file), with SHOW CREATE TABLE from the local dev database AFTER
+-- applying 047_assignment_idempotency_email_outbox.sql to it.
 -- =============================================================================
 
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
@@ -1522,9 +1527,11 @@ CREATE TABLE `assignment_batches` (
   `description_ar` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
   `due_date` date DEFAULT NULL,
   `recipient_kind` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `request_key` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_abatch_request` (`created_by`,`request_key`),
   KEY `idx_abatch_creator` (`created_by`,`created_at`),
   CONSTRAINT `fk_abatch_creator` FOREIGN KEY (`created_by`) REFERENCES `supervisors` (`id`) ON DELETE CASCADE,
   CONSTRAINT `chk_abatch_kind` CHECK ((`recipient_kind` in (_utf8mb4'trainees',_utf8mb4'tots',_utf8mb4'master_trainer')))
@@ -1674,3 +1681,25 @@ CREATE TABLE `tot_weekly_report_events` (
   CONSTRAINT `fk_twre_actor` FOREIGN KEY (`actor_id`) REFERENCES `user_credentials` (`id`) ON DELETE RESTRICT,
   CONSTRAINT `fk_twre_report` FOREIGN KEY (`report_id`) REFERENCES `tot_weekly_reports` (`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---- Added by migration 047 (taken from the dev database after applying it) ----
+CREATE TABLE `email_outbox` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `event_key` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `recipient_id` bigint NOT NULL,
+  `template` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `payload` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  `status` varchar(12) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'pending',
+  `attempts` int NOT NULL DEFAULT '0',
+  `last_error` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `next_attempt_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `sent_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_email_outbox_event` (`event_key`),
+  KEY `idx_email_outbox_due` (`status`,`next_attempt_at`),
+  KEY `idx_email_outbox_recipient` (`recipient_id`),
+  CONSTRAINT `fk_email_outbox_recipient` FOREIGN KEY (`recipient_id`) REFERENCES `user_credentials` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `chk_email_outbox_status` CHECK ((`status` in (_utf8mb4'pending',_utf8mb4'sending',_utf8mb4'sent',_utf8mb4'failed',_utf8mb4'skipped')))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Migration 047: emails written in the same transaction as the event, delivered and retried after commit. event_key makes every email unique.';

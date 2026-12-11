@@ -38,6 +38,18 @@ function field(label, value) {
 }
 
 const TEMPLATES = {
+  // Admin-requested delivery check (routes/emailDiagnostics.js). Goes only to
+  // the address the admin typed, never to a trainee.
+  smtpTest({ recipientName, requestedBy, requestedAt }) {
+    const subject = "Reframe MHS: email delivery test";
+    const { text, html } = wrap(recipientName, [
+      "This is a test message requested from the Reframe MHS admin dashboard to confirm that email delivery works.",
+      field("Requested by", requestedBy || "an administrator"),
+      field("Requested at", requestedAt || ""),
+      "No action is needed.",
+    ]);
+    return { subject, text, html };
+  },
   newAssignment({ recipientName, assignmentTitle, trainerName, dueDate }) {
     const { text, html } = wrap(recipientName, [
       "A new assignment has been added to your training account.",

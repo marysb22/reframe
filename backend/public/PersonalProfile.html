@@ -4291,7 +4291,7 @@
 
     <script src="scripts/api-config.js?v=20261104"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
-    <script src="scripts/assignments-v2.js?v=20261209"></script>
+    <script src="scripts/assignments-v2.js?v=20261211"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.1/socket.io.min.js"></script>
@@ -5739,6 +5739,9 @@ const ASSIGNMENT_STATUS_PILL = {
 };
 
 function assignmentDisplayStatus(a) {
+  // `state` is decided on the server (utils/assignmentLifecycle.js) -- the
+  // same value the trainer's screens count. The rest is a fallback only.
+  if (a.state) return a.state;
   if (a.submission && a.submission.status === "returned") return "returned";
   if (a.submission && a.submission.status === "graded") return "graded";
   return a.status || "pending";
@@ -5750,7 +5753,22 @@ async function loadAssignments() {
   const data = await apiRequest("/profile/assignments");
   if (!data) return;
   allAssignments = data.assignments;
+  updateAssignmentFilterCounts();
   renderAssignments();
+}
+
+/** "New (2)", "Submitted (1)"... so each filter shows how many it holds. */
+function updateAssignmentFilterCounts() {
+  const sel = document.getElementById("assignmentsStatusFilter");
+  const counts = {};
+  allAssignments.forEach((a) => {
+    const s = assignmentDisplayStatus(a);
+    counts[s] = (counts[s] || 0) + 1;
+  });
+  Array.from(sel.options).forEach((o) => {
+    if (!o.dataset.label) o.dataset.label = o.textContent;
+    o.textContent = o.value ? `${o.dataset.label} (${counts[o.value] || 0})` : `${o.dataset.label} (${allAssignments.length})`;
+  });
 }
 
 function renderAssignments() {
@@ -5780,14 +5798,14 @@ function renderAssignments() {
   wrap.innerHTML = filtered.map((a) => {
     const displayStatus = assignmentDisplayStatus(a);
     const contentBits = [];
-    if (a.attachmentFilename) contentBits.push(`<i class="fa fa-paperclip" title="Attachment"></i>`);
+    if (a.attachmentFilename || (a.attachments || []).length) contentBits.push(`<i class="fa fa-paperclip" title="Attachment"></i>`);
     if (a.contentUrl) contentBits.push(`<i class="fa fa-circle-play" title="Video / Content"></i>`);
     return `
       <div class="assignment-card" style="cursor:pointer;" onclick="openAssignmentDetail(${a.id})">
         <div class="atop">
           <div>
             <h4 dir="auto">${escapeHtml(a.title || "Untitled assignment")}</h4>
-            <div class="adeadline">Due ${a.dueDate ? escapeHtml(String(a.dueDate).slice(0, 10)) : "no deadline"} &middot; assigned by ${escapeHtml(a.trainerName)} ${contentBits.length ? "&middot; " + contentBits.join(" ") : ""}</div>
+            <div class="adeadline">Due ${a.dueDate ? escapeHtml(String(a.dueDate).slice(0, 10)) : "no deadline"} &middot; assigned by ${escapeHtml(a.trainerName)} ${contentBits.length ? "&middot; " + contentBits.join(" ") : ""}${a.late && displayStatus !== "overdue" ? " &middot; submitted after the deadline" : ""}</div>
           </div>
           <span class="pill ${ASSIGNMENT_STATUS_PILL[displayStatus] || "pending"}">${escapeHtml((ASSIGNMENT_STATUS_LABEL[displayStatus] || displayStatus))}</span>
         </div>
@@ -5818,11 +5836,13 @@ function openAssignmentDetail(id) {
 
   document.getElementById("asgDetailTitle").textContent = a.title || "Untitled assignment";
 
-  const contentSection = a.contentUrl ? (() => {
-    const embed = videoEmbedSrc(a.contentUrl);
+  // Only an http(s) link is ever placed in an href (never javascript:/data:).
+  const safeContentUrl = AssignmentsV2.safeUrl(a.contentUrl);
+  const contentSection = safeContentUrl ? (() => {
+    const embed = videoEmbedSrc(safeContentUrl);
     return embed
       ? `<div class="video-embed-wrap"><iframe src="${embed}" allowfullscreen title="Assignment video"></iframe></div>`
-      : `<a class="content-preview-link" href="${escapeHtml(a.contentUrl)}" target="_blank" rel="noopener">
+      : `<a class="content-preview-link" href="${escapeHtml(safeContentUrl)}" target="_blank" rel="noopener noreferrer">
            <span class="cp-icon"><i class="fa fa-play"></i></span>
            <div><strong>Watch / open resource</strong><div style="font-size:11.5px;color:var(--muted);">${escapeHtml(a.contentUrl)}</div></div>
          </a>`;
@@ -5929,10 +5949,21 @@ function openAssignmentDetail(id) {
   openModal("assignmentDetailModal");
 }
 
+let assignmentSubmitting = false;
 async function submitAssignmentDetail(recordId) {
   const input = document.getElementById("submitFileDetail");
   const file = input && input.files[0];
   if (!file) return showToast("Choose a file first", "error");
+  // One upload at a time: a second click while the first is still sending
+  // does nothing (the server also stores only one -- see profile.js).
+  if (assignmentSubmitting) return;
+  assignmentSubmitting = true;
+  const btn = input.parentElement && input.parentElement.querySelector("button");
+  const btnHtml = btn ? btn.innerHTML : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa fa-spinner fa-spin"></i> Submitting...';
+  }
   const form = new FormData();
   form.append("submission", file);
   try {
@@ -5941,15 +5972,25 @@ async function submitAssignmentDetail(recordId) {
       headers: { Authorization: `Bearer ${token}` },
       body: form,
     });
+    const body = await response.json().catch(() => null);
     if (!response.ok) {
-      const body = await response.json().catch(() => null);
       throw new Error((body && body.error) || "Submission failed");
     }
-    showSuccessNotification("Assignment Submitted", "Your assignment has been submitted successfully.");
+    if (body && body.alreadySubmitted) {
+      showToast("Already submitted -- your earlier submission is kept", "success");
+    } else {
+      showSuccessNotification("Assignment Submitted", "Your assignment has been submitted successfully.");
+    }
     closeModal("assignmentDetailModal");
     loadAssignments();
   } catch (err) {
     showToast(err.message, "error");
+  } finally {
+    assignmentSubmitting = false;
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.innerHTML = btnHtml;
+    }
   }
 }
 
