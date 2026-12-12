@@ -23,6 +23,9 @@
   const PAGE = 40;
   // Only while the live connection is down.
   const POLL_MS = 8000;
+  const TYPING_IDLE_MS = 1200; // no key for this long = stopped typing
+  const TYPING_RESEND_MS = 1000; // "still typing" re-sent this often
+  const TYPING_SHOW_MS = 2200; // receiver hides it if nothing more comes
   const getToken = () => localStorage.getItem("token") || localStorage.getItem("reframe_token") || "";
 
   function me() {
@@ -192,11 +195,12 @@
     input.addEventListener("input", () => {
       autoGrow();
       updateSendState();
-      // Typing stops when the box is emptied, or after 3 s without a key.
+      // "typing…" follows the actual typing: it stops when the box is
+      // emptied, or 1.2 s after the last key.
       clearTimeout(S.typingIdle);
       if (!input.value.trim()) return sendTyping(false);
       sendTyping(true);
-      S.typingIdle = setTimeout(() => sendTyping(false), 3000);
+      S.typingIdle = setTimeout(() => sendTyping(false), TYPING_IDLE_MS);
     });
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -867,7 +871,7 @@
   function sendTyping(on) {
     if (!S.socket || !S.connected || !S.active || S.editing) return;
     const now = Date.now();
-    if (on && now - S.lastTyping < 2500) return;
+    if (on && now - S.lastTyping < TYPING_RESEND_MS) return;
     if (!on && !S.lastTyping) return;
     S.lastTyping = on ? now : 0;
     S.socket.emit("chat:typing", { conversation: S.active, typing: on });
@@ -876,9 +880,9 @@
     if (!S.typing.has(key)) S.typing.set(key, new Map());
     const m = S.typing.get(key);
     clearTimeout(m.get(userId));
-    // The typer re-sends "typing" every 2.5 s while typing: if nothing comes
-    // for 4 s (a lost "stopped" event), hide it anyway.
-    if (on) m.set(userId, setTimeout(() => setTyping(key, userId, false), 4000));
+    // The typer re-sends "typing" every second while typing: if nothing
+    // comes for TYPING_SHOW_MS (a lost "stopped" event), hide it anyway.
+    if (on) m.set(userId, setTimeout(() => setTyping(key, userId, false), TYPING_SHOW_MS));
     else m.delete(userId);
     renderList();
     if (S.active === key) {

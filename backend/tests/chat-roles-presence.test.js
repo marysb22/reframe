@@ -15,6 +15,10 @@ const { pool } = require(path.join(__dirname, "..", "src", "db"));
 
 
 const HOST = "http://localhost:3000";
+// Optional: a second server copy (PORT=3001). Trainees and ToT B then connect
+// to it, so every pair is also tested across two copies (production runs several).
+const HOST_B = process.env.CHAT_SECOND_HOST || null;
+const TYPING_IDLE_MS = 1200; // same as chat.js
 const results = [];
 async function test(name, fn) {
   try {
@@ -60,9 +64,9 @@ function request(method, urlPath, token, body) {
 }
 const api = (method, p, token, body) => request(method, "/api" + p, token, body);
 const tokenFor = (id, role) => jwt.sign({ id, role }, cfg.jwtSecret, { expiresIn: "1h" });
-function connect(token) {
+function connect(token, host = HOST) {
   return new Promise((resolve, reject) => {
-    const s = io(HOST, { auth: { token }, transports: ["websocket"], forceNew: true });
+    const s = io(host, { auth: { token }, transports: ["websocket"], forceNew: true });
     const t = setTimeout(() => reject(new Error("socket did not connect")), 5000);
     s.on("connect", () => { clearTimeout(t); resolve(s); });
     s.on("connect_error", (e) => { clearTimeout(t); reject(e); });
@@ -164,8 +168,9 @@ async function run() {
   const sockets = {};
   const events = {};
   const connectAs = async (who) => {
-    const s = await connect(fx.tok[who]);
+    const s = await connect(fx.tok[who], HOST_B && ["t1", "t2", "b1", "totB"].includes(who) ? HOST_B : HOST);
     events[who] = events[who] || [];
+    s.on("chat:typing", (e) => events[who].push({ type: "typing", at: Date.now(), ...e }));
     s.on("chat:message", (e) => events[who].push({ type: "message", at: Date.now(), ...e }));
     s.on("chat:presence", (e) => events[who].push({ type: "presence", at: Date.now(), ...e }));
     sockets[who] = s;
@@ -218,6 +223,32 @@ async function run() {
         await api("POST", `/chat/conversations/${key}/read`, fx.tok[to], { upTo: c.last.id });
         eq((await convs(fx.tok[to])).conversations.find((x) => x.key === key).unread, 0, "unread after read");
       });
+      await test(`${label}: typing shows at once and stops with the typer`, async () => {
+        const isT = (on) => (e) => e.type === "typing" && e.conversation === key && e.userId === senderAs() && e.typing === on;
+        let before = events[to].length;
+        const t0 = Date.now();
+        sockets[from].emit("chat:typing", { conversation: key, typing: true });
+        ok(await until(() => events[to].slice(before).some(isT(true)), 2000), "typing not received");
+        timings.push(["typing shown", events[to].slice(before).find(isT(true)).at - t0]);
+        // the typer keeps typing: re-sent every second, still shown
+        await wait(1000);
+        sockets[from].emit("chat:typing", { conversation: key, typing: true });
+        await wait(300);
+        // the typer stops (chat.js sends this TYPING_IDLE_MS after the last key)
+        before = events[to].length;
+        const t1 = Date.now();
+        sockets[from].emit("chat:typing", { conversation: key, typing: false });
+        ok(await until(() => events[to].slice(before).some(isT(false)), 2000), "stopped not received");
+        timings.push(["typing stopped", events[to].slice(before).find(isT(false)).at - t1]);
+        // typing again right after stopping shows again at once (no throttle left over)
+        before = events[to].length;
+        sockets[from].emit("chat:typing", { conversation: key, typing: true });
+        ok(await until(() => events[to].slice(before).some(isT(true)), 2000), "typing again not shown");
+        sockets[from].emit("chat:typing", { conversation: key, typing: false });
+        ok(await until(() => events[to].slice(before).some(isT(false)), 2000), "second stop not received");
+        // the typer never receives their own typing
+        ok(!events[from].some((e) => e.type === "typing" && e.conversation === key && e.userId === senderAs()), "typer got own typing");
+      });
       await test(`${label}: both see each other Online`, async () => {
         const recvList = (await convs(fx.tok[to])).conversations;
         const sendList = (await convs(fx.tok[from])).conversations;
@@ -240,6 +271,70 @@ async function run() {
         ok(await until(() => events[to].slice(before2).some((e) => e.type === "presence" && e.userId === senderAs() && e.online === true), 3000), "no online event");
       });
     }
+
+    // ---- the Group all together: MT + ToT + trainees in one group chat ----
+    console.log("\nGroup chat: Master Trainer + ToT + 2 trainees");
+    const members = ["mt", "tot", "t1", "t2"];
+    let gkey;
+    await test("group: the Master Trainer creates it; everyone has it in their list with all 4 members", async () => {
+      const c = await api("POST", "/chat-rooms", fx.tok.mt, { name: `${PREFIX} Whole Group`, memberIds: [fx.tot, fx.t1, fx.t2] });
+      eq(c.status, 201, `create ${JSON.stringify(c.body)}`);
+      gkey = `room:${c.body.id}`;
+      for (const who of members) {
+        const g = (await convs(fx.tok[who])).conversations.find((x) => x.key === gkey);
+        ok(g && g.type === "group", `${who} does not have the group`);
+      }
+      const { rows } = await pool.query("SELECT user_id FROM chat_room_members WHERE room_id = ? ORDER BY user_id", [c.body.id]);
+      eq(rows.map((r) => Number(r.user_id)), sorted([fx.mt, fx.tot, fx.t1, fx.t2]), "members");
+    });
+    for (const from of members) {
+      await test(`group: ${from} writes -> the 3 others get it live, sender's name right`, async () => {
+        const text = `${PREFIX} group from ${from} ${Date.now()}`;
+        const marks = Object.fromEntries(members.map((w) => [w, events[w].length]));
+        const t0 = Date.now();
+        const r = await send(fx.tok[from], gkey, text);
+        eq(r.status, 201, `send ${JSON.stringify(r.body)}`);
+        for (const w of members.filter((x) => x !== from)) {
+          ok(await until(() => events[w].slice(marks[w]).some((e) => e.type === "message" && e.conversation === gkey && e.message.content === text), 3000), `${w} did not get it`);
+          const e = events[w].slice(marks[w]).find((x) => x.type === "message" && x.message.content === text);
+          eq(Number(e.message.senderId), fx.as[from], `${w}: sender id`);
+          timings.push(["group live delivery", e.at - t0]);
+        }
+      });
+      await test(`group: ${from} types -> the 3 others see it, and see it stop`, async () => {
+        const marks = Object.fromEntries(members.map((w) => [w, events[w].length]));
+        sockets[from].emit("chat:typing", { conversation: gkey, typing: true });
+        for (const w of members.filter((x) => x !== from))
+          ok(await until(() => events[w].slice(marks[w]).some((e) => e.type === "typing" && e.conversation === gkey && e.userId === fx.as[from] && e.typing), 2000), `${w}: no typing`);
+        sockets[from].emit("chat:typing", { conversation: gkey, typing: false });
+        for (const w of members.filter((x) => x !== from))
+          ok(await until(() => events[w].slice(marks[w]).some((e) => e.type === "typing" && e.conversation === gkey && e.userId === fx.as[from] && !e.typing), 2000), `${w}: no stop`);
+      });
+    }
+    await test("group: every member sees every other member Online", async () => {
+      for (const who of members) {
+        const others = members.filter((x) => x !== who).map((x) => fx.as[x]);
+        eq(sorted((await ask(who, others)).online), sorted(others), `${who} sees`);
+      }
+    });
+    await test("group: a trainee leaves -> the other 3 get offline; comes back -> online", async () => {
+      const marks = Object.fromEntries(members.map((w) => [w, events[w].length]));
+      sockets.t2.close();
+      for (const w of ["mt", "tot", "t1"])
+        ok(await until(() => events[w].slice(marks[w]).some((e) => e.type === "presence" && e.userId === fx.t2 && !e.online), 3000), `${w}: no offline`);
+      const m2 = Object.fromEntries(members.map((w) => [w, events[w].length]));
+      await connectAs("t2");
+      for (const w of ["mt", "tot", "t1"])
+        ok(await until(() => events[w].slice(m2[w]).some((e) => e.type === "presence" && e.userId === fx.t2 && e.online), 3000), `${w}: no online`);
+    });
+    await test("the ToT's contacts: their Master Trainer, their trainees; the trainee's: their ToT + Master Trainer", async () => {
+      const tc = await contacts(fx.tok.tot);
+      [fx.mt, fx.t1, fx.t2].forEach((id) => ok(tc.includes(id), `ToT contacts lack ${id}: ${JSON.stringify(tc)}`));
+      ok(!tc.includes(fx.b1) && !tc.includes(fx.totB), "ToT sees people of another Group");
+      const t1c = await contacts(fx.tok.t1);
+      [fx.mt, fx.tot].forEach((id) => ok(t1c.includes(id), `trainee contacts lack ${id}: ${JSON.stringify(t1c)}`));
+      ok(!t1c.includes(fx.b1), "trainee sees a trainee of another Group");
+    });
 
     await test("a Master Trainer's two tabs: still online after closing one", async () => {
       const second = await connect(fx.tok.mt);

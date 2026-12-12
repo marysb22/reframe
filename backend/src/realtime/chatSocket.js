@@ -98,25 +98,28 @@ async function announcePresence(io, userId, online) {
   }
 }
 
-// Typing: max 1 relayed event per conversation per user every 2 s, and
-// a hard cap of 30 typing events per user per minute.
+// Typing: max 1 relayed event per conversation per user every 0.8 s
+// (the client re-sends it every second while typing), and a hard cap of
+// 90 typing events per user per minute.
 const typingSeen = new Map(); // `${userId}|${key}` -> last relay ms
 function typingAllowed(socket, key) {
   const now = Date.now();
   socket.typingTimes = (socket.typingTimes || []).filter((t) => now - t < 60000);
-  if (socket.typingTimes.length >= 30) return false;
+  if (socket.typingTimes.length >= 90) return false;
   const k = `${socket.userId}|${key}`;
-  if (now - (typingSeen.get(k) || 0) < 2000) return false;
+  if (now - (typingSeen.get(k) || 0) < 800) return false;
   typingSeen.set(k, now);
   socket.typingTimes.push(now);
   return true;
 }
 
-/** "Stopped typing" is not throttled per 2 s, but has its own 30/min cap. */
-function stopAllowed(socket) {
+/** "Stopped typing" is not throttled per 0.8 s, but has its own 90/min cap.
+ *  It also clears the throttle, so typing again right after shows at once. */
+function stopAllowed(socket, key) {
   const now = Date.now();
   socket.stopTimes = (socket.stopTimes || []).filter((t) => now - t < 60000);
-  if (socket.stopTimes.length >= 30) return false;
+  if (socket.stopTimes.length >= 90) return false;
+  typingSeen.delete(`${socket.userId}|${key}`);
   socket.stopTimes.push(now);
   return true;
 }
@@ -254,7 +257,7 @@ function attach(server, opts = {}) {
       try {
         const key = payload && String(payload.conversation || "");
         const typing = !!(payload && payload.typing);
-        if (typing ? !typingAllowed(socket, key) : !stopAllowed(socket)) return;
+        if (typing ? !typingAllowed(socket, key) : !stopAllowed(socket, key)) return;
         const { openConversation, viewerIds } = require("../utils/chatCore");
         const t0 = Date.now();
         // Who gets this conversation's typing: checked in the database once,
