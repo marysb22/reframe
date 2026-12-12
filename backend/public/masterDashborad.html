@@ -3816,7 +3816,7 @@
                     <div class="kpi-card">
                         <div class="kpi-top">
                             <div class="kpi-icon"><i class="fa fa-stopwatch"></i></div>
-                        </div><label>My training + supervision hours</label>
+                        </div><label>My hours in this Group</label>
                         <h2 id="kpiHours">&mdash;</h2>
                     </div>
                     <div class="kpi-card">
@@ -5090,7 +5090,7 @@
     <script src="scripts/api-config.js?v=20261104"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
     <script src="scripts/group-switcher.js?v=20261210"></script>
-    <script src="scripts/hours-by-group.js?v=20261207"></script>
+    <script src="scripts/hours-by-group.js?v=20261212"></script>
     <script src="scripts/mt-analytics.js?v=20261209"></script>
     <script src="scripts/mt-milestones.js?v=20261211"></script>
     <script src="scripts/mt-needs-attention.js?v=20261213"></script>
@@ -5146,9 +5146,28 @@
         }
         // apiRequest is a function declaration further down this script, so
         // it already exists here; defer to after the page's own setup.
+        var myHoursByGroupWidget = null;
         document.addEventListener("DOMContentLoaded", () => {
-            if (window.HoursByGroup) HoursByGroup.mount(document.getElementById("myHoursByGroup"), { url: "/master-trainer/my-hours-by-group", request: (path) => apiRequest(path) });
+            if (window.HoursByGroup) myHoursByGroupWidget = HoursByGroup.mount(document.getElementById("myHoursByGroup"), { url: "/master-trainer/my-hours-by-group", request: (path) => apiRequest(path) });
         });
+
+        // Every hours number on the Dashboard (the "My hours in this Group"
+        // card, "Training Hours by Provider", "My Hours by Group") is
+        // reloaded whenever hours change -- a session added, edited or
+        // deleted, attendance marked, a ToT session or hour adjustment
+        // logged -- and when coming back to the Dashboard. Before, they were
+        // loaded once with the page, so hours just added didn't show.
+        var myHoursRefreshQueued = false;
+        function refreshMyHours() {
+            if (myHoursRefreshQueued) return;
+            myHoursRefreshQueued = true;
+            setTimeout(() => {
+                myHoursRefreshQueued = false;
+                loadDashboardSummary();
+                loadProviderBreakdown();
+                if (myHoursByGroupWidget) myHoursByGroupWidget.reload();
+            }, 0);
+        }
 
         let allTots = [];
         let allTrainees = [];
@@ -5327,6 +5346,8 @@
             }
 
             if (name === "library") maybeShowTrainingMaterialsNoticeIfOnLibrary();
+            // Back on the Dashboard: show hours added meanwhile.
+            if (name === "dashboard" && dashboardHoursLoadedOnce) refreshMyHours();
 
             closeMobileSidebar();
             window.scrollTo({
@@ -5468,7 +5489,13 @@
             if (!data) return;
             allTots = data.tots;
             renderTots();
+            // Called again after every hours change (session/attendance/
+            // adjustment saves): refresh the Dashboard's hours too. The
+            // first call (page load) is followed by their own first load.
+            if (dashboardHoursLoadedOnce) refreshMyHours();
+            dashboardHoursLoadedOnce = true;
         }
+        var dashboardHoursLoadedOnce = false; // var: showSection() may run before this line
 
         /** Hours as stored, up to 2 decimals (0.25 stays 0.25), no trailing zeros. */
         function fmtHours(n) {
@@ -5562,8 +5589,16 @@
             const data = await apiRequest("/master-trainer/dashboard-summary");
             if (!data) return;
             const hoursCard = document.getElementById("kpiHours");
-            hoursCard.textContent = fmtHours(data.myTrainingSupervisionHours);
-            hoursCard.title = `Your own hours in this Group: training ${fmtHours(data.myTrainingHours)}h + supervision ${fmtHours(data.mySupervisionHours)}h (sessions, older typed entries and your hour adjustments). Other trainers' hours are never added here.`;
+            // Every hour of this person in this Group, all time: each hour
+            // type + ToT training they delivered (= this Group's line of "My
+            // Hours by Group"). A session counts once attendance is marked.
+            hoursCard.textContent = fmtHours(data.myHoursTotal);
+            const typeLabel = (code) => code.charAt(0).toUpperCase() + code.slice(1);
+            const parts = Object.entries(data.myHoursByType || {})
+                .filter(([, h]) => Number(h))
+                .map(([code, h]) => `${typeLabel(code)} ${fmtHours(h)}h`);
+            if (Number(data.myTotTrainingHours)) parts.push(`ToT training ${fmtHours(data.myTotTrainingHours)}h`);
+            hoursCard.title = `Your own hours in this Group, all time: ${parts.length ? parts.join(" + ") : "none yet"}. A session counts once its attendance is marked. Other trainers' hours are never added here.`;
             document.getElementById("kpiSessions").textContent = data.activitiesLogged;
             document.getElementById("kpiSessionsCompleted").textContent = data.sessionsCompleted;
             document.getElementById("kpiSessionsUpcoming").textContent = data.sessionsUpcoming;
@@ -7595,6 +7630,7 @@
                     closeModal("attendanceModal");
                     if (kind === "tot") {
                         loadTotSessionOccasions();
+                        refreshMyHours();
                     } else {
                         loadSessionOccasions();
                         loadDashboardHours();

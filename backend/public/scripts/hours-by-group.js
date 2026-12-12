@@ -132,6 +132,8 @@
       })
     );
     load();
+    // The caller reloads it after hours change (same period kept).
+    return { reload: load };
   }
 
   window.HoursByGroup = { mount, render };
