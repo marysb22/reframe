@@ -230,9 +230,11 @@ async function run() {
     });
     await test("contacts follow the same rules per role", async () => {
       const ids = async (t) => (await api("GET", "/chat/contacts", t)).body.contacts.map((c) => c.id).sort((x, y) => x - y);
-      eq(await ids(fx.t.s1), [fx.tot1, fx.s2].sort((x, y) => x - y), "trainee S1: own ToT + same-group trainee");
+      // The Group's Master Trainer is responsible for every member of the
+      // Group, so trainee and Master Trainer see each other (S3 is in another Group).
+      eq(await ids(fx.t.s1), [fx.mt, fx.tot1, fx.s2].sort((x, y) => x - y), "trainee S1: own ToT + Group's Master Trainer + same-group trainee");
       eq(await ids(fx.t.tot1), [fx.mt, fx.s1].sort((x, y) => x - y), "ToT1: linked trainee + Master Trainer");
-      eq(await ids(fx.t.mt), [fx.tot1, fx.tot2].sort((x, y) => x - y), "MT: the Group's ToTs");
+      eq(await ids(fx.t.mt), [fx.tot1, fx.tot2, fx.s1, fx.s2].sort((x, y) => x - y), "MT: every ToT and trainee of the Group");
     });
 
     // ------------------------------------------------------------------

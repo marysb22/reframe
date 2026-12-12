@@ -105,8 +105,8 @@ router.get("/unread", route(async (req, res, db) => {
 
 router.get("/conversations/:key/messages", route(async (req, res, db) => {
   const conv = await core.openConversation(db, req.user.id, req.params.key);
-  const page = await core.listMessages(db, conv, req.user.id, req.query);
-  res.json({ ...page, conversation: conv.key, receipts: await core.receipts(db, conv), myReadUpTo: conv.myRead, unread: await core.unreadIn(db, conv, req.user.id) });
+  const page = await core.listMessages(db, conv, conv.me, req.query);
+  res.json({ ...page, conversation: conv.key, receipts: await core.receipts(db, conv), myReadUpTo: conv.myRead, unread: await core.unreadIn(db, conv, conv.me) });
 }));
 
 router.post(
@@ -121,7 +121,7 @@ router.post(
   route(async (req, res, db) => {
     const conv = await core.openConversation(db, req.user.id, req.params.key);
     const body = req.body || {};
-    const { message, duplicate } = await core.sendMessage(db, conv, req.user.id, { content: body.content, clientMsgId: body.clientMsgId, file: req.file });
+    const { message, duplicate } = await core.sendMessage(db, conv, conv.me, { content: body.content, clientMsgId: body.clientMsgId, file: req.file });
     if (!duplicate) {
       const viewers = await core.viewerIds(db, conv, message.id);
       const io = req.app.get("io");
@@ -139,8 +139,8 @@ async function movePointer(req, res, db, read) {
   const upTo = Number((req.body || {}).upTo);
   if (!Number.isFinite(upTo) || upTo <= 0) return res.status(400).json({ error: "upTo must be a message id" });
   const before = conv.myRead;
-  const now = await core.advancePointers(db, conv, req.user.id, upTo, { read });
-  const unread = await core.unreadIn(db, { ...conv, myRead: read ? now : conv.myRead }, req.user.id);
+  const now = await core.advancePointers(db, conv, conv.me, upTo, { read });
+  const unread = await core.unreadIn(db, { ...conv, myRead: read ? now : conv.myRead }, conv.me);
   if (read && now > before) {
     // DM: both people. Group: only my own tabs and the authors of the
     // messages I just read (their ticks change) -- broadcasting every read
@@ -149,9 +149,9 @@ async function movePointer(req, res, db, read) {
     if (conv.isGroup) {
       const { rows } = await db.query(
         "SELECT DISTINCT sender_id FROM chat_room_messages WHERE room_id = ? AND id > ? AND id <= ? AND sender_id <> ?",
-        [conv.id, before, now, req.user.id]
+        [conv.id, before, now, conv.me]
       );
-      ids = [Number(req.user.id), ...rows.map((r) => Number(r.sender_id))];
+      ids = [conv.me, ...rows.map((r) => Number(r.sender_id))];
     } else {
       ids = await core.participantIds(db, conv);
     }
@@ -159,7 +159,8 @@ async function movePointer(req, res, db, read) {
     afterCommit(res, async () => {
       // Others need it for ticks; my other tabs need it to clear the badge.
       for (const id of ids) {
-        emitToUsers(io, [id], "chat:read", { conversation: conv.key, userId: Number(req.user.id), upTo: now, unread: id === Number(req.user.id) ? unread : undefined });
+        // self: the reader's own tabs (a Master Trainer may be signed in with another of their Group accounts).
+        emitToUsers(io, [id], "chat:read", { conversation: conv.key, userId: conv.me, self: id === conv.me, upTo: now, unread: id === conv.me ? unread : undefined });
       }
     });
   }
@@ -169,8 +170,8 @@ async function movePointer(req, res, db, read) {
 async function changeMessage(req, res, db, action) {
   const conv = await core.openConversation(db, req.user.id, req.params.key);
   const { message, changed } = action === "edit"
-    ? await core.editMessage(db, conv, req.user.id, req.params.id, (req.body || {}).content)
-    : await core.unsendMessage(db, conv, req.user.id, req.params.id);
+    ? await core.editMessage(db, conv, conv.me, req.params.id, (req.body || {}).content)
+    : await core.unsendMessage(db, conv, conv.me, req.params.id);
   if (changed) {
     const viewers = await core.viewerIds(db, conv, message.id);
     const io = req.app.get("io");
@@ -186,10 +187,10 @@ router.delete("/conversations/:key/messages/:id", limited("change"), route((req,
 // "Delete for me": hidden only for the caller; their other tabs drop it too.
 router.post("/conversations/:key/messages/:id/hide", limited("change"), route(async (req, res, db) => {
   const conv = await core.openConversation(db, req.user.id, req.params.key);
-  const id = await core.hideMessage(db, conv, req.user.id, req.params.id);
-  const unread = await core.unreadIn(db, conv, req.user.id);
+  const id = await core.hideMessage(db, conv, conv.me, req.params.id);
+  const unread = await core.unreadIn(db, conv, conv.me);
   const io = req.app.get("io");
-  afterCommit(res, () => emitToUsers(io, [Number(req.user.id)], "chat:hidden", { conversation: conv.key, id, unread }));
+  afterCommit(res, () => emitToUsers(io, [conv.me], "chat:hidden", { conversation: conv.key, id, unread }));
   res.json({ conversation: conv.key, id, hidden: true, unread });
 }));
 

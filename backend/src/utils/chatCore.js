@@ -10,7 +10,11 @@
 // server issued. A message is inserted into exactly one table.
 //
 // Rules enforced here (never only in the UI):
-//   - who may talk to whom = today's rules (see canMessage);
+//   - who may talk to whom = today's rules (see canMessage), plus: a Master
+//     Trainer may talk to every trainee of their Group;
+//   - a Master Trainer leading several Groups is ONE person in chat: they
+//     see and answer the conversations of all their Group accounts at once
+//     (chatIdentity), each conversation staying with the account of its Group;
 //   - a group member sees only messages with id > history_from_message_id
 //     (set on every add after the room's creation -- a new or re-added
 //     member starts from the moment of that add);
@@ -56,14 +60,52 @@ async function loadPerson(db, userId) {
 
 const roleLabel = (p) => (p.kind === "trainee" ? "Trainee" : p.supervisorType === "primary" ? "Master Trainer" : "ToT");
 
+const { accountsOf } = require("./masterAccounts");
+
+/**
+ * Every account id the caller acts as in chat. A Master Trainer leading
+ * several Groups has one linked account per Group (migration 044); in chat
+ * they are one person, like one phone number: whichever account they are
+ * signed in with, they see and answer the conversations of all of them.
+ * Everyone else (and a single-Group Master Trainer): just themself.
+ */
+async function chatIdentity(db, userId) {
+  const id = Number(userId);
+  const { rows } = await db.query("SELECT supervisor_type FROM supervisors WHERE id = ?", [id]);
+  if (!rows.length || rows[0].supervisor_type !== "primary") return [id];
+  const ids = (await accountsOf(db, id)).filter((a) => a.status === "active" || a.accountId === id).map((a) => a.accountId);
+  if (!ids.includes(id)) ids.unshift(id);
+  return ids;
+}
+
 async function linked(db, supervisorId, studentId) {
   const { rows } = await db.query("SELECT 1 FROM supervisor_students WHERE supervisor_id = ? AND student_id = ?", [supervisorId, studentId]);
   return rows.length > 0;
 }
 
 /**
+ * supervisor <-> trainee: linked in supervisor_students, OR the supervisor
+ * is a Master Trainer of the trainee's own Group (the Master Trainer is
+ * responsible for every member of their Group, assigned to them or not).
+ */
+async function supervisorMayTalk(db, supervisorId, studentId) {
+  if (await linked(db, supervisorId, studentId)) return true;
+  const { rows } = await db.query(
+    `SELECT 1 FROM supervisors s JOIN students st ON st.id = ?
+      WHERE s.id = ? AND s.supervisor_type = 'primary' AND s.group_id IS NOT NULL AND s.group_id = st.group_id`,
+    [studentId, supervisorId]
+  );
+  return rows.length > 0;
+}
+/** The same rule as SQL, for a chats row aliased `c`. */
+const DM_ALLOWED_SQL = `(EXISTS (SELECT 1 FROM supervisor_students ss WHERE ss.supervisor_id = c.supervisor_id AND ss.student_id = c.student_id)
+          OR EXISTS (SELECT 1 FROM supervisors sp JOIN students sx ON sx.id = c.student_id
+                      WHERE sp.id = c.supervisor_id AND sp.supervisor_type = 'primary' AND sp.group_id IS NOT NULL AND sp.group_id = sx.group_id))`;
+
+/**
  * Today's direct-message rules, unchanged:
- *   supervisor <-> trainee : linked in supervisor_students        -> A
+ *   supervisor <-> trainee : linked in supervisor_students, or the
+ *                            trainee's own Group's Master Trainer  -> A
  *   trainee <-> trainee    : same Group                            -> B
  *   MT <-> ToT             : same Group                            -> B
  * Anything else (MT<->MT, ToT<->ToT, other Groups) is refused.
@@ -74,7 +116,7 @@ async function canMessage(db, me, peer) {
   if (me.kind !== peer.kind) {
     const sup = me.kind === "supervisor" ? me : peer;
     const stu = me.kind === "trainee" ? me : peer;
-    if (!(await linked(db, sup.id, stu.id))) throw new ChatError(403, "You can't message this person", "not_linked");
+    if (!(await supervisorMayTalk(db, sup.id, stu.id))) throw new ChatError(403, "You can't message this person", "not_linked");
     return "dm";
   }
   if (!me.groupId || me.groupId !== peer.groupId) throw new ChatError(403, "That person is not in your Group", "other_group");
@@ -136,11 +178,33 @@ async function findOrCreateDirectRoom(db, aId, bId, groupId, createdBy, name) {
 }
 
 /** Key for the conversation between me and peer (creating it on first use). */
+/**
+ * Which of my accounts talks to `peer`: for a Master Trainer leading several
+ * Groups, the account linked to the trainee or the one of the peer's Group;
+ * otherwise myself.
+ */
+async function actingAccountFor(db, me, peer) {
+  if (!(me.kind === "supervisor" && me.supervisorType === "primary")) return me;
+  const ids = await chatIdentity(db, me.id);
+  if (ids.includes(peer.id)) throw new ChatError(400, "Choose someone else to message");
+  if (ids.length === 1) return me;
+  const accounts = [];
+  for (const id of ids) {
+    const p = id === me.id ? me : await loadPerson(db, id);
+    if (p) accounts.push(p);
+  }
+  if (peer.kind === "trainee") {
+    for (const a of accounts) if (await linked(db, a.id, peer.id)) return a;
+  }
+  return accounts.find((a) => a.groupId && a.groupId === peer.groupId) || me;
+}
+
 async function resolvePeerConversation(db, meId, peerId) {
-  const me = await loadPerson(db, meId);
+  const caller = await loadPerson(db, meId);
   const peer = await loadPerson(db, peerId);
-  if (!me) throw new ChatError(403, "Chat is for trainees and trainers");
+  if (!caller) throw new ChatError(403, "Chat is for trainees and trainers");
   if (!peer) throw new ChatError(404, "Person not found");
+  const me = await actingAccountFor(db, caller, peer);
   const store = await canMessage(db, me, peer);
   if (store === "dm") {
     const sup = me.kind === "supervisor" ? me : peer;
@@ -163,16 +227,18 @@ function parseKey(key) {
 async function openConversation(db, userId, key, { forUpdate = false } = {}) {
   const { source, id } = parseKey(key);
   const lock = forUpdate ? " FOR UPDATE" : "";
+  const ids = await chatIdentity(db, userId);
   if (source === "dm") {
     const { rows } = await db.query(`SELECT * FROM chats WHERE id = ? AND student_id IS NOT NULL${lock}`, [id]);
     const c = rows[0];
-    if (!c || (Number(c.supervisor_id) !== Number(userId) && Number(c.student_id) !== Number(userId))) throw new ChatError(404, "Conversation not found");
-    // The link must still exist (an unassigned trainee/supervisor loses the thread, as today).
-    if (!(await linked(db, c.supervisor_id, c.student_id))) throw new ChatError(404, "Conversation not found");
-    const iAmSupervisor = Number(c.supervisor_id) === Number(userId);
+    if (!c || (!ids.includes(Number(c.supervisor_id)) && Number(c.student_id) !== Number(userId))) throw new ChatError(404, "Conversation not found");
+    // The pair must still be allowed to talk (an unassigned trainee/supervisor loses the thread, as today).
+    if (!(await supervisorMayTalk(db, c.supervisor_id, c.student_id))) throw new ChatError(404, "Conversation not found");
+    const iAmSupervisor = ids.includes(Number(c.supervisor_id));
     return {
       key: `dm:${id}`, source, id, isDirect: true, isGroup: false,
-      me: Number(userId),
+      // The account of mine that is in this conversation (sender, pointers).
+      me: iAmSupervisor ? Number(c.supervisor_id) : Number(userId),
       peerId: Number(iAmSupervisor ? c.student_id : c.supervisor_id),
       historyFrom: 0,
       myRead: Number(iAmSupervisor ? c.supervisor_last_read_id : c.student_last_read_id) || 0,
@@ -184,17 +250,18 @@ async function openConversation(db, userId, key, { forUpdate = false } = {}) {
     };
   }
   const { rows } = await db.query(
-    `SELECT r.*, m.last_read_message_id, m.last_delivered_message_id, m.history_from_message_id
-       FROM chat_rooms r JOIN chat_room_members m ON m.room_id = r.id AND m.user_id = ?
-      WHERE r.id = ?${lock}`,
-    [userId, id]
+    `SELECT r.*, m.user_id AS member_id, m.last_read_message_id, m.last_delivered_message_id, m.history_from_message_id
+       FROM chat_rooms r JOIN chat_room_members m ON m.room_id = r.id AND m.user_id IN (?)
+      WHERE r.id = ?
+      ORDER BY (m.user_id = ?) DESC LIMIT 1${lock}`,
+    [ids, id, Number(userId)]
   );
   const r = rows[0];
   if (!r) throw new ChatError(404, "Conversation not found");
   return {
     key: `room:${id}`, source, id, isDirect: !!r.is_direct, isGroup: !r.is_direct,
     earlier: !!r.is_direct && await isEarlierThread(db, id),
-    me: Number(userId),
+    me: Number(r.member_id),
     historyFrom: Number(r.history_from_message_id) || 0,
     myRead: Number(r.last_read_message_id) || 0,
     row: r,
@@ -432,42 +499,48 @@ async function unreadIn(db, conv, userId) {
  * per store. Sorted by latest activity.
  */
 async function listConversations(db, userId) {
+  const mine = await chatIdentity(db, userId);
   const { rows: dms } = await db.query(
     `SELECT c.id, c.supervisor_id, c.student_id, c.created_at,
-            IF(c.supervisor_id = ?, c.supervisor_last_read_id, c.student_last_read_id) AS my_read,
-            IF(c.supervisor_id = ?, c.student_id, c.supervisor_id) AS peer_id,
+            IF(c.supervisor_id IN (?), c.supervisor_last_read_id, c.student_last_read_id) AS my_read,
+            IF(c.supervisor_id IN (?), c.student_id, c.supervisor_id) AS peer_id,
             lm.id AS last_id, lm.sender_id AS last_sender, lm.content AS last_content, lm.created_at AS last_at, lm.deleted_at AS last_deleted,
             (SELECT COUNT(*) FROM messages u
-              WHERE u.chat_id = c.id AND u.sender_id <> ? AND u.deleted_at IS NULL
-                AND u.id > COALESCE(IF(c.supervisor_id = ?, c.supervisor_last_read_id, c.student_last_read_id), 0)
-                AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id = ? AND h.source = 'dm' AND h.message_id = u.id)) AS unread
+              WHERE u.chat_id = c.id AND u.sender_id NOT IN (?) AND u.deleted_at IS NULL
+                AND u.id > COALESCE(IF(c.supervisor_id IN (?), c.supervisor_last_read_id, c.student_last_read_id), 0)
+                AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id IN (?) AND h.source = 'dm' AND h.message_id = u.id)) AS unread
        FROM chats c
-       JOIN supervisor_students ss ON ss.supervisor_id = c.supervisor_id AND ss.student_id = c.student_id
        LEFT JOIN messages lm ON lm.id = (
          SELECT MAX(x.id) FROM messages x WHERE x.chat_id = c.id
-            AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id = ? AND h.source = 'dm' AND h.message_id = x.id))
-      WHERE (c.supervisor_id = ? OR c.student_id = ?) AND c.student_id IS NOT NULL`,
-    [userId, userId, userId, userId, userId, userId, userId, userId]
+            AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id IN (?) AND h.source = 'dm' AND h.message_id = x.id))
+      WHERE (c.supervisor_id IN (?) OR c.student_id = ?) AND c.student_id IS NOT NULL
+        AND ${DM_ALLOWED_SQL}`,
+    [mine, mine, mine, mine, mine, mine, mine, Number(userId)]
   );
-  const { rows: rooms } = await db.query(
-    `SELECT r.id, r.name, r.is_direct, r.created_by, r.group_id, r.created_at, me.history_from_message_id AS hist, me.last_read_message_id AS my_read,
+  const { rows: roomRows } = await db.query(
+    `SELECT r.id, r.name, r.is_direct, r.created_by, r.group_id, r.created_at, me.user_id AS me_id, me.history_from_message_id AS hist, me.last_read_message_id AS my_read,
             (SELECT COUNT(*) FROM chat_room_members x WHERE x.room_id = r.id) AS member_count,
-            (SELECT x.user_id FROM chat_room_members x WHERE x.room_id = r.id AND x.user_id <> ? ORDER BY x.user_id LIMIT 1) AS other_id,
+            (SELECT x.user_id FROM chat_room_members x WHERE x.room_id = r.id AND x.user_id NOT IN (?) ORDER BY x.user_id LIMIT 1) AS other_id,
             (r.is_direct AND EXISTS (SELECT 1 FROM chat_room_members x JOIN supervisors s ON s.id = x.user_id WHERE x.room_id = r.id)
                          AND EXISTS (SELECT 1 FROM chat_room_members x JOIN students st ON st.id = x.user_id WHERE x.room_id = r.id)) AS earlier,
             lm.id AS last_id, lm.sender_id AS last_sender, lm.content AS last_content, lm.attachment_original_name AS last_file,
             lm.created_at AS last_at, lm.deleted_at AS last_deleted,
             (SELECT COUNT(*) FROM chat_room_messages u
-              WHERE u.room_id = r.id AND u.sender_id <> ? AND u.deleted_at IS NULL
+              WHERE u.room_id = r.id AND u.sender_id NOT IN (?) AND u.deleted_at IS NULL
                 AND u.id > GREATEST(COALESCE(me.last_read_message_id, 0), COALESCE(me.history_from_message_id, 0))
-                AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id = ? AND h.source = 'room' AND h.message_id = u.id)) AS unread
+                AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id = me.user_id AND h.source = 'room' AND h.message_id = u.id)) AS unread
        FROM chat_rooms r
-       JOIN chat_room_members me ON me.room_id = r.id AND me.user_id = ?
+       JOIN chat_room_members me ON me.room_id = r.id AND me.user_id IN (?)
        LEFT JOIN chat_room_messages lm ON lm.id = (
          SELECT MAX(x.id) FROM chat_room_messages x WHERE x.room_id = r.id AND x.id > COALESCE(me.history_from_message_id, 0)
-            AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id = ? AND h.source = 'room' AND h.message_id = x.id))`,
-    [userId, userId, userId, userId, userId]
+            AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id = me.user_id AND h.source = 'room' AND h.message_id = x.id))
+      ORDER BY r.id, (me.user_id = ?) DESC`,
+    [mine, mine, mine, Number(userId)]
   );
+  // A room two of my accounts are in is listed once.
+  const seenRooms = new Set();
+  const rooms = roomRows.filter((r) => (seenRooms.has(Number(r.id)) ? false : seenRooms.add(Number(r.id))));
+  const myIds = new Set(mine);
   const ids = new Set();
   dms.forEach((r) => ids.add(Number(r.peer_id)));
   rooms.forEach((r) => r.last_sender && ids.add(Number(r.last_sender)));
@@ -479,7 +552,7 @@ async function listConversations(db, userId) {
       id: Number(r.last_id),
       senderId: Number(r.last_sender),
       senderName: (people.get(Number(r.last_sender)) || {}).name || null,
-      mine: Number(r.last_sender) === Number(userId),
+      mine: myIds.has(Number(r.last_sender)),
       text: r.last_deleted ? null : r.last_content || (r.last_file ? `📎 ${r.last_file}` : ""),
       unsent: !!r.last_deleted,
       createdAt: r.last_at,
@@ -496,7 +569,7 @@ async function listConversations(db, userId) {
     const p = direct ? people.get(Number(r.other_id)) || {} : {};
     list.push({ key: `room:${r.id}`, type: direct ? "direct" : "group", title: direct ? p.name || r.name : r.name, photo: direct ? p.photo || null : null,
       peerId: direct ? Number(r.other_id) || null : null, peerRole: direct ? p.role || null : null, memberCount: Number(r.member_count),
-      canManage: !direct && Number(r.created_by) === Number(userId), unread: Number(r.unread), last: preview(r), activityAt: r.last_at || r.created_at,
+      canManage: !direct && myIds.has(Number(r.created_by)), unread: Number(r.unread), last: preview(r), activityAt: r.last_at || r.created_at,
       ...(direct && Number(r.earlier) ? { earlier: true } : {}) });
   });
   list.sort((a, b) => String(b.activityAt || "").localeCompare(String(a.activityAt || "")));
@@ -513,7 +586,7 @@ async function loadPeople(db, ids) {
   return map;
 }
 
-/** People I may start a direct conversation with (today's rules). */
+/** People I may start a direct conversation with (see canMessage). */
 async function listContacts(db, userId) {
   const me = await loadPerson(db, userId);
   if (!me) return [];
@@ -523,23 +596,46 @@ async function listContacts(db, userId) {
       `SELECT s.id, s.full_name AS name, s.photo, IF(s.supervisor_type = 'primary', 'Master Trainer', 'ToT') AS role
          FROM supervisor_students ss JOIN supervisors s ON s.id = ss.supervisor_id WHERE ss.student_id = ?
        UNION
+       SELECT s.id, s.full_name, s.photo, 'Master Trainer' FROM supervisors s
+         JOIN user_credentials uc ON uc.id = s.id AND uc.status = 'active'
+        WHERE s.supervisor_type = 'primary' AND s.group_id = ?
+       UNION
        SELECT st.id, st.full_name, st.photo, 'Trainee' FROM students st
          JOIN user_credentials uc ON uc.id = st.id AND uc.status = 'active'
         WHERE st.group_id = ? AND st.id <> ?`,
-      [me.id, me.groupId || -1, me.id]
+      [me.id, me.groupId || -1, me.groupId || -1, me.id]
+    ));
+  } else if (me.supervisorType === "primary") {
+    // Every member of every Group I lead, in one list (like one phone).
+    const mine = await chatIdentity(db, me.id);
+    const { rows: g } = await db.query("SELECT DISTINCT group_id FROM supervisors WHERE id IN (?) AND group_id IS NOT NULL", [mine]);
+    const groups = g.length ? g.map((r) => Number(r.group_id)) : [-1];
+    ({ rows } = await db.query(
+      `SELECT st.id, st.full_name AS name, st.photo, 'Trainee' AS role
+         FROM supervisor_students ss JOIN students st ON st.id = ss.student_id WHERE ss.supervisor_id IN (?)
+       UNION
+       SELECT st.id, st.full_name, st.photo, 'Trainee' FROM students st
+         JOIN user_credentials uc ON uc.id = st.id AND uc.status = 'active'
+        WHERE st.group_id IN (?)
+       UNION
+       SELECT s.id, s.full_name, s.photo, 'ToT' FROM supervisors s
+         JOIN user_credentials uc ON uc.id = s.id AND uc.status = 'active'
+        WHERE s.group_id IN (?) AND s.supervisor_type = 'in_training'`,
+      [mine, groups, groups]
     ));
   } else {
-    const otherType = me.supervisorType === "primary" ? "in_training" : "primary";
     ({ rows } = await db.query(
       `SELECT st.id, st.full_name AS name, st.photo, 'Trainee' AS role
          FROM supervisor_students ss JOIN students st ON st.id = ss.student_id WHERE ss.supervisor_id = ?
        UNION
-       SELECT s.id, s.full_name, s.photo, IF(s.supervisor_type = 'primary', 'Master Trainer', 'ToT')
-         FROM supervisors s WHERE s.group_id = ? AND s.supervisor_type = ? AND s.id <> ?`,
-      [me.id, me.groupId || -1, otherType, me.id]
+       SELECT s.id, s.full_name, s.photo, 'Master Trainer'
+         FROM supervisors s WHERE s.group_id = ? AND s.supervisor_type = 'primary' AND s.id <> ?`,
+      [me.id, me.groupId || -1, me.id]
     ));
   }
+  const seen = new Set();
   return rows.map((r) => ({ id: Number(r.id), name: r.name, photo: r.photo, role: r.role }))
+    .filter((r) => (seen.has(r.id) ? false : seen.add(r.id)))
     .sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
 }
 
@@ -709,6 +805,7 @@ module.exports = {
   editMessage, unsendMessage, hideMessage, EDIT_WINDOW_SECONDS, UNSEND_WINDOW_SECONDS, UNSENT_TEXT,
   syncLegacyRead, addRoomMember, removeRoomMember, isEarlierThread,
   ChatError, chatFeatures, resetChatFeatures, loadPerson, roleLabel, canMessage, findOrCreateDmChat, findOrCreateDirectRoom, directKey,
+  chatIdentity, supervisorMayTalk, DM_ALLOWED_SQL,
   resolvePeerConversation, parseKey, openConversation, participantIds, viewerIds, listMessages, receipts, sendMessage, advancePointers,
   unreadIn, listConversations, listContacts, toApiMessage, MAX_CONTENT,
 };
