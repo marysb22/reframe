@@ -1,6 +1,6 @@
-// My Profile -- one shared page for every role's own profile (ToT now; the
-// trainee and Master Trainer pages reuse it in later phases). The role only
-// changes WHICH information is shown and what may be edited, never the
+// My Profile -- one shared page for every role's own profile (ToT and
+// trainee; the Master Trainer page reuses it next). The role only changes
+// WHICH information is shown and what may be edited (see CARDS), never the
 // design. Self-contained: styles are injected once and scoped under .mp,
 // colours come from the dashboard's own CSS variables (so it matches the
 // rest of the app) with dark values under html[data-theme="dark"].
@@ -123,6 +123,41 @@
       retry: "Try again",
       langSwitch: "عربي",
       langLabel: "Switch to Arabic",
+      // trainee
+      personalHintTrainee: "Shown to your trainers and the administration.",
+      sex: "Sex",
+      dob: "Date of birth",
+      marital: "Marital status",
+      address: "Address",
+      notSpecified: "Not specified",
+      g_Female: "Female", g_Male: "Male", g_Other: "Other",
+      m_Single: "Single", m_Married: "Married", m_Divorced: "Divorced", m_Widowed: "Widowed",
+      education: "Education & background",
+      educationHint: "Your highest qualification so far.",
+      degree: "Highest degree",
+      degreePh: "e.g. Bachelor's in Psychology",
+      institution: "Institution",
+      health: "Health & emergency",
+      healthHint: "Only you, your assigned trainers and the administration can see this.",
+      private: "Private",
+      emName: "Emergency contact name",
+      emRel: "Relationship",
+      emRelPh: "e.g. Mother, Spouse",
+      emPhone: "Emergency phone",
+      emPhone2: "Alternate phone",
+      medical: "Medical conditions",
+      medicalHint: "Anything your trainers should know in an emergency. Optional.",
+      emMissing: "An emergency contact is required. Please add a name, relationship and phone number.",
+      addEmergency: "Add emergency contact",
+      missing_dateOfBirth: "date of birth",
+      missing_address: "address",
+      missing_highestDegree: "education",
+      missing_emergencyContactName: "emergency contact",
+      myTrainers: "My trainers",
+      noTrainers: "No trainer has been assigned to you yet.",
+      confirmRemoveCvBodyTrainee: "Your trainers and the administration will no longer see it. You can upload a new one at any time.",
+      editSection: "Edit",
+      e_date: "Enter a real date in the past.",
     },
     ar: {
       pageTitle: "ملفي الشخصي",
@@ -227,6 +262,41 @@
       retry: "إعادة المحاولة",
       langSwitch: "English",
       langLabel: "التبديل إلى الإنجليزية",
+      // trainee
+      personalHintTrainee: "تظهر لمدرّبيك وللإدارة.",
+      sex: "الجنس",
+      dob: "تاريخ الميلاد",
+      marital: "الحالة الاجتماعية",
+      address: "العنوان",
+      notSpecified: "غير محدّد",
+      g_Female: "أنثى", g_Male: "ذكر", g_Other: "آخر",
+      m_Single: "أعزب / عزباء", m_Married: "متزوّج/ة", m_Divorced: "مطلّق/ة", m_Widowed: "أرمل/ة",
+      education: "التعليم والخلفية",
+      educationHint: "أعلى مؤهّل حصلت عليه حتى الآن.",
+      degree: "أعلى شهادة",
+      degreePh: "مثال: بكالوريوس في علم النفس",
+      institution: "المؤسسة التعليمية",
+      health: "الصحة والطوارئ",
+      healthHint: "لا يراها إلا أنت والمدرّبون المكلّفون بك والإدارة.",
+      private: "خاص",
+      emName: "اسم جهة الاتصال للطوارئ",
+      emRel: "صلة القرابة",
+      emRelPh: "مثال: الأم، الزوج/ة",
+      emPhone: "هاتف الطوارئ",
+      emPhone2: "هاتف بديل",
+      medical: "الحالات الصحية",
+      medicalHint: "أي معلومة يجب أن يعرفها مدرّبوك في حالة طارئة. اختياري.",
+      emMissing: "جهة اتصال للطوارئ مطلوبة. أضف الاسم وصلة القرابة ورقم الهاتف.",
+      addEmergency: "إضافة جهة اتصال للطوارئ",
+      missing_dateOfBirth: "تاريخ الميلاد",
+      missing_address: "العنوان",
+      missing_highestDegree: "التعليم",
+      missing_emergencyContactName: "جهة اتصال للطوارئ",
+      myTrainers: "مدرّبيّ",
+      noTrainers: "لم يُكلَّف أي مدرّب بك بعد.",
+      confirmRemoveCvBodyTrainee: "لن يتمكّن مدرّبوك والإدارة من رؤيتها. يمكنك رفع واحدة جديدة في أي وقت.",
+      editSection: "تعديل",
+      e_date: "أدخل تاريخاً صحيحاً في الماضي.",
     },
   };
 
@@ -236,9 +306,72 @@
     "That email is already used by another account": "هذا البريد مستخدم في حساب آخر",
     "That is already your email address": "هذا هو بريدك الحالي",
     "Enter a valid email address": "أدخل بريداً إلكترونياً صحيحاً",
+    "Please complete your My Profile information before saving.": "أكمل المعلومات المطلوبة في ملفك قبل الحفظ.",
+    "Enter a valid phone number (digits, spaces, + - ( ) only)": "أدخل رقم هاتف صحيحاً (أرقام ومسافات و+ - ( ) فقط).",
+    "Enter a valid emergency contact phone number": "أدخل رقم هاتف طوارئ صحيحاً",
+    "Enter a valid alternate phone number": "أدخل رقم هاتف بديل صحيحاً",
+    "Date of birth must be a valid date (YYYY-MM-DD)": "تاريخ الميلاد غير صحيح",
   };
 
   const LIMITS = { full_name: 255, phone: 50, specialization: 255, bio: 2000 };
+
+  // What each role's own profile shows and may edit. Same cards, same
+  // behaviour; only the fields differ. Values for the selects are stored in
+  // English (as they always were) and only their labels are translated.
+  const GENDERS = ["Female", "Male", "Other"];
+  const MARITAL = ["Single", "Married", "Divorced", "Widowed"];
+  const CARDS = {
+    tot: [
+      {
+        id: "personal", icon: "fa-user", title: "personal", sub: "personalHint",
+        fields: [
+          { k: "full_name", label: "fullName", req: true, max: 255, auto: "name" },
+          { k: "phone", label: "phone", type: "tel", max: 50 },
+          { k: "email", special: "email", full: true },
+          { k: "specialization", label: "specialization", full: true, max: 255 },
+          { k: "bio", label: "bio", type: "textarea", full: true, max: 2000, hint: "bioHint" },
+        ],
+      },
+    ],
+    trainee: [
+      {
+        id: "personal", icon: "fa-user", title: "personal", sub: "personalHintTrainee",
+        fields: [
+          { k: "full_name", label: "fullName", req: true, max: 255, auto: "name", full: true },
+          { k: "gender", label: "sex", type: "select", options: GENDERS, opt: "g_" },
+          { k: "dateOfBirth", label: "dob", type: "date" },
+          { k: "maritalStatus", label: "marital", type: "select", options: MARITAL, opt: "m_" },
+          { k: "phone", label: "phone", type: "tel", max: 50 },
+          { k: "email", special: "email", full: true },
+          { k: "address", label: "address", full: true, max: 1000, auto: "street-address" },
+        ],
+      },
+      {
+        id: "education", icon: "fa-book-open", title: "education", sub: "educationHint",
+        fields: [
+          { k: "highestDegree", label: "degree", max: 255, ph: "degreePh" },
+          { k: "institution", label: "institution", max: 255 },
+        ],
+      },
+      {
+        id: "health", icon: "fa-heart-pulse", title: "health", sub: "healthHint", private: true,
+        fields: [
+          { k: "emergencyContactName", label: "emName", req: true, max: 255 },
+          { k: "emergencyContactRelationship", label: "emRel", req: true, max: 100, ph: "emRelPh" },
+          { k: "emergencyContactPhone", label: "emPhone", req: true, type: "tel", max: 50 },
+          { k: "emergencyContactPhone2", label: "emPhone2", type: "tel", max: 50 },
+          { k: "medicalConditions", label: "medical", type: "textarea", full: true, max: 2000, hint: "medicalHint" },
+        ],
+      },
+    ],
+  };
+  // PUT /profile/me's missingFields labels -> the field they belong to.
+  const MISSING_TO_KEY = {
+    "Full name": "full_name",
+    "Emergency contact name": "emergencyContactName",
+    "Relationship": "emergencyContactRelationship",
+    "Phone number": "emergencyContactPhone",
+  };
   const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
   const PHOTO_MAX = 5 * 1024 * 1024;
   const CV_MAX = 10 * 1024 * 1024;
@@ -433,6 +566,22 @@ textarea.mp-input{min-height:120px;resize:vertical;line-height:1.55}
 .mp-upbar{margin-top:10px}
 .mp-upbar .mp-bar{height:6px}
 .mp-upbar small{display:block;margin-top:6px;color:var(--mp-muted);font-size:12px}
+/* multi-card main column (trainee) */
+.mp-main{display:grid;gap:20px;min-width:0}
+.mp-card-head .mp-head-end{display:flex;align-items:center;gap:8px;flex:none}
+.mp-private{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:600;color:var(--mp-danger);background:var(--mp-danger-bg);border-radius:999px;padding:3px 10px;white-space:nowrap}
+.mp-warn{display:flex;gap:10px;align-items:flex-start;margin:0 0 14px;padding:11px 12px;border-radius:12px;background:var(--mp-warning-bg);color:var(--mp-warning);font-size:12.5px;line-height:1.5}
+.mp-warn i{margin-top:2px}
+.mp-warn .mp-link{color:inherit;text-decoration:underline;margin-inline-start:4px}
+select.mp-input{appearance:auto;cursor:pointer}
+input[type="date"].mp-input{min-height:42px}
+.mp-people{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.mp-people li{display:flex;align-items:center;gap:12px;padding:8px 0}
+.mp-people li + li{border-top:1px solid var(--mp-border-soft)}
+.mp-people .pic{width:38px;height:38px;border-radius:50%;flex:none;overflow:hidden;display:grid;place-items:center;background:var(--mp-primary-soft);color:var(--mp-primary);font-size:15px}
+.mp-people .pic img{width:100%;height:100%;object-fit:cover}
+.mp-people strong{display:block;font-size:13.5px;overflow-wrap:anywhere}
+.mp-people span{display:block;font-size:12px;color:var(--mp-muted)}
 /* dialog + toast */
 .mp.mp-modal,.mp.mp-toasts{max-width:none}
 .mp-modal{position:fixed;inset:0;z-index:2000;display:grid;place-items:center;padding:20px;background:rgba(15,27,30,.45)}
@@ -516,6 +665,10 @@ textarea.mp-input{min-height:120px;resize:vertical;line-height:1.55}
     const t = (k, vars) => fmt((T[state.lang] && T[state.lang][k]) || T.en[k] || k, vars);
     const serverText = (msg) => (state.lang === "ar" && SERVER_AR[msg]) || msg;
     const isTraining = o.role === "tot" || o.role === "trainee";
+    const cards = CARDS[o.role] || CARDS.tot;
+    const editFields = [].concat(...cards.map((c) => c.fields.filter((f) => !f.special)));
+    const fieldByKey = {};
+    editFields.forEach((f) => { fieldByKey[f.k] = f; });
     const photoUrl = (f) => `${o.uploads}/photos/${encodeURIComponent(f)}${o.tokenQ || ""}`;
     const cvUrl = (f) => `${o.uploads}/cv/${encodeURIComponent(f)}${o.tokenQ || ""}`;
     const pendingKey = () => `mp_pending_email_${state.profile && state.profile.id}`;
@@ -584,14 +737,25 @@ textarea.mp-input{min-height:120px;resize:vertical;line-height:1.55}
 
     // ---- derived ----
     function completeness(p) {
-      const items = [
-        ["photo", !!p.photo],
-        ["phone", !!p.phone],
-        ["email", !!p.email],
-        ["specialization", !!p.specialization],
-        ["bio", !!p.bio],
-        ["cv", !!p.cvFile],
-      ];
+      const items = o.role === "trainee"
+        ? [
+            ["photo", !!p.photo],
+            ["phone", !!p.phone],
+            ["email", !!p.email],
+            ["dateOfBirth", !!p.dateOfBirth],
+            ["address", !!p.address],
+            ["highestDegree", !!p.highestDegree],
+            ["emergencyContactName", !!(p.emergencyContactName && p.emergencyContactRelationship && p.emergencyContactPhone)],
+            ["cv", !!p.cvFile],
+          ]
+        : [
+            ["photo", !!p.photo],
+            ["phone", !!p.phone],
+            ["email", !!p.email],
+            ["specialization", !!p.specialization],
+            ["bio", !!p.bio],
+            ["cv", !!p.cvFile],
+          ];
       const done = items.filter((i) => i[1]).length + 1; // + full name, always set
       return { pct: Math.round((done / (items.length + 1)) * 100), missing: items.filter((i) => !i[1]).map((i) => i[0]) };
     }
@@ -658,7 +822,8 @@ textarea.mp-input{min-height:120px;resize:vertical;line-height:1.55}
         return;
       }
       const p = state.profile;
-      root.innerHTML = heroHtml(p) + `<div class="mp-grid"><div class="mp-main">${personalHtml(p)}</div><aside class="mp-side">${isTraining ? trainingHtml(p) : ""}${documentsHtml(p)}</aside></div>`;
+      const main = cards.map((c, i) => cardHtml(c, p, i === cards.length - 1)).join("");
+      root.innerHTML = heroHtml(p) + `<div class="mp-grid"><div class="mp-main">${main}</div><aside class="mp-side">${isTraining ? trainingHtml(p) : ""}${o.role === "trainee" ? trainersHtml(p) : ""}${documentsHtml(p)}</aside></div>`;
     }
 
     function heroHtml(p) {
@@ -710,52 +875,128 @@ textarea.mp-input{min-height:120px;resize:vertical;line-height:1.55}
       </section>`;
     }
 
-    function personalHtml(p) {
+    // One editable card (Personal / Education / Health & emergency). View
+    // mode is a definition list; Edit (one mode for every card, because the
+    // trainee's PUT /profile/me always takes the whole profile) turns each
+    // into a form. The Save / Cancel bar sits at the end of the last card.
+    function optionLabel(f, v) {
+      if (!v) return "";
+      return f.options && f.options.includes(v) ? t(f.opt + v) : v;
+    }
+    function viewValue(f, p) {
+      const v = p[f.k];
+      if (!v) return "";
+      if (f.type === "select") return optionLabel(f, v);
+      if (f.type === "date") return fmtDate(v);
+      return v;
+    }
+    function inputHtml(f) {
+      const d = state.draft;
+      const v = d[f.k] == null ? "" : d[f.k];
+      const common = `class="mp-input" id="mp-${f.k}" name="${f.k}" aria-describedby="mp-${f.k}-err${f.hint || f.max && f.type === "textarea" ? ` mp-${f.k}-help` : ""}"${f.req ? " required" : ""}`;
+      if (f.type === "select") {
+        const opts = f.options.slice();
+        if (v && !opts.includes(v)) opts.push(v); // a value saved before the list existed is kept
+        return `<select ${common}><option value="">${esc(t("notSpecified"))}</option>${opts
+          .map((x) => `<option value="${esc(x)}" ${x === v ? "selected" : ""}>${esc(optionLabel(f, x))}</option>`)
+          .join("")}</select>`;
+      }
+      if (f.type === "date") {
+        return `<input ${common} type="date" dir="ltr" min="1900-01-01" max="${new Date().toISOString().slice(0, 10)}" value="${esc(String(v).slice(0, 10))}">`;
+      }
+      if (f.type === "textarea") {
+        return `<textarea ${common} dir="auto" maxlength="${f.max}">${esc(v)}</textarea>`;
+      }
+      const tel = f.type === "tel";
+      return `<input ${common} ${tel ? 'dir="ltr" inputmode="tel" placeholder="+961 …"' : 'dir="auto"'}${f.auto ? ` autocomplete="${f.auto}"` : tel && f.k === "phone" ? ' autocomplete="tel"' : ' autocomplete="off"'}${f.ph ? ` placeholder="${esc(t(f.ph))}"` : ""} maxlength="${f.max}" value="${esc(v)}">`;
+    }
+    function helpHtml(f) {
+      if (!f.hint && !(f.max && f.type === "textarea")) return "";
+      const len = String(state.draft[f.k] || "").length;
+      const count = f.type === "textarea" && f.max
+        ? `<span class="count ${len > f.max ? "over" : ""}" data-count="${f.k}">${esc(t("chars", { n: len, max: f.max }))}</span>`
+        : "";
+      return `<div class="mp-help" id="mp-${f.k}-help"><span>${f.hint ? esc(t(f.hint)) : ""}</span>${count}</div>`;
+    }
+    function emergencyMissing(p) {
+      return !(p.emergencyContactName && p.emergencyContactRelationship && p.emergencyContactPhone);
+    }
+    function cardHtml(card, p, isLast) {
       const pending = readPending();
       const pendingHtml = pending
         ? `<div class="mp-pending"><i class="fa fa-envelope-circle-check"></i><span>${esc(t("pendingEmail", { email: pending.email, min: 60 }))}</span></div>`
         : "";
       const emailAction = `<button type="button" class="mp-link" data-a="email">${esc(p.email ? t("changeEmail") : t("addEmail"))}</button>`;
+      const tag = card.private ? `<span class="mp-private"><i class="fa fa-lock"></i>${esc(t("private"))}</span>` : "";
+      const head = (icon, editBtn) => `
+          <div class="mp-card-head"><div><h3 class="mp-card-title"><i class="fa ${icon}"></i>${esc(t(card.title))}</h3><p class="mp-card-sub">${esc(t(card.sub))}</p></div>${tag || editBtn ? `<div class="mp-head-end">${tag}${editBtn || ""}</div>` : ""}</div>`;
+
       if (!state.editing) {
-        const row = (label, value, cls, extra, ltr) =>
-          `<div class="${cls || ""}"><dt>${esc(label)}</dt><dd class="${value ? "" : "empty"}" ${value && !ltr ? 'dir="auto"' : ""}>${value ? (ltr ? `<span class="mp-ltr">${esc(value)}</span>` : esc(value)) : esc(t("notSet"))}${extra || ""}</dd></div>`;
+        const first = card.fields.find((f) => !f.special);
+        const editBtn = cards.length > 1 ? `<button type="button" class="mp-btn ghost sm" data-a="edit" data-k="${first.k}"><i class="fa fa-pen"></i> ${esc(t("editSection"))}</button>` : "";
+        const warn = card.id === "health" && emergencyMissing(p)
+          ? `<div class="mp-warn" role="note"><i class="fa fa-triangle-exclamation"></i><span>${esc(t("emMissing"))}<button type="button" class="mp-link" data-a="edit" data-k="emergencyContactName">${esc(t("addEmergency"))}</button></span></div>`
+          : "";
+        const rows = card.fields.map((f, i) => {
+          const last = i === card.fields.length - 1 ? " last" : "";
+          if (f.special === "email") {
+            const v = p.email;
+            return `<div class="full${last}"><dt>${esc(t("email"))}</dt><dd class="${v ? "" : "empty"}">${v ? `<span class="mp-ltr">${esc(v)}</span>` : esc(t("notSet"))}${emailAction}${pendingHtml}</dd></div>`;
+          }
+          const v = viewValue(f, p);
+          const ltr = f.type === "tel" || f.type === "date";
+          return `<div class="${f.full ? "full" : ""}${last}"><dt>${esc(t(f.label))}</dt><dd class="${v ? "" : "empty"}" ${v && !ltr ? 'dir="auto"' : ""}>${v ? (f.type === "tel" ? `<span class="mp-ltr">${esc(v)}</span>` : esc(v)) : esc(t("notSet"))}</dd></div>`;
+        }).join("");
         return `
-        <section class="mp-card" id="mp-personal">
-          <div class="mp-card-head"><div><h3 class="mp-card-title"><i class="fa fa-user"></i>${esc(t("personal"))}</h3><p class="mp-card-sub">${esc(t("personalHint"))}</p></div></div>
-          <dl class="mp-dl">
-            ${row(t("fullName"), p.full_name)}
-            ${row(t("phone"), p.phone, "", "", true)}
-            ${row(t("email"), p.email, "full", emailAction + pendingHtml, true)}
-            ${row(t("specialization"), p.specialization, "full")}
-            ${row(t("bio"), p.bio, "full last")}
-          </dl>
+        <section class="mp-card" id="mp-${card.id}">
+          ${head(card.icon, editBtn)}
+          ${warn}
+          <dl class="mp-dl">${rows}</dl>
         </section>`;
       }
-      const d = state.draft;
-      const field = (key, label, inner, cls, help) => `
-        <div class="mp-field ${cls || ""} ${state.errors[key] ? "invalid" : ""}" data-f="${key}">
-          <label for="mp-${key}"><span>${esc(label)}${key === "full_name" ? ' <span class="req" aria-hidden="true">*</span>' : ""}</span></label>
-          ${inner}
-          <div class="mp-err" id="mp-${key}-err">${esc(state.errors[key] || "")}</div>
-          ${help || ""}
-        </div>`;
-      const bioLen = String(d.bio || "").length;
+
+      const fields = card.fields.map((f) => {
+        if (f.special === "email") {
+          return `
+          <div class="mp-field full" data-f="email">
+            <label for="mp-email"><span>${esc(t("email"))}</span></label>
+            <div class="mp-email-row"><input class="mp-input" id="mp-email" dir="ltr" readonly value="${esc(p.email || "")}" placeholder="${esc(t("notSet"))}"><button type="button" class="mp-btn secondary sm" data-a="email">${esc(p.email ? t("changeEmail") : t("addEmail"))}</button></div>${pendingHtml}
+          </div>`;
+        }
+        return `
+          <div class="mp-field ${f.full ? "full" : ""} ${state.errors[f.k] ? "invalid" : ""}" data-f="${f.k}">
+            <label for="mp-${f.k}"><span>${esc(t(f.label))}${f.req ? ' <span class="req" aria-hidden="true">*</span>' : ""}</span></label>
+            ${inputHtml(f)}
+            <div class="mp-err" id="mp-${f.k}-err">${esc(state.errors[f.k] || "")}</div>
+            ${helpHtml(f)}
+          </div>`;
+      }).join("");
+      const actions = isLast
+        ? `<div class="mp-actions editing">
+            <span class="note" data-dirty-note>${isDirty() ? esc(t("unsaved")) : ""}</span>
+            <button type="button" class="mp-btn ghost" data-a="cancel">${esc(t("cancel"))}</button>
+            <button type="button" class="mp-btn primary" data-a="save" ${state.saving || !isDirty() ? "disabled" : ""}>${state.saving ? `<i class="fa fa-spinner fa-spin"></i> ${esc(t("saving"))}` : `<i class="fa fa-check"></i> ${esc(t("save"))}`}</button>
+          </div>`
+        : "";
       return `
-      <section class="mp-card" id="mp-personal">
-        <div class="mp-card-head"><div><h3 class="mp-card-title"><i class="fa fa-user-pen"></i>${esc(t("personal"))}</h3><p class="mp-card-sub">${esc(t("personalHint"))}</p></div></div>
-        <form class="mp-form" novalidate data-form="personal">
-          ${field("full_name", t("fullName"), `<input class="mp-input" id="mp-full_name" name="full_name" dir="auto" maxlength="${LIMITS.full_name}" autocomplete="name" required value="${esc(d.full_name)}" aria-describedby="mp-full_name-err">`)}
-          ${field("phone", t("phone"), `<input class="mp-input" id="mp-phone" name="phone" dir="ltr" inputmode="tel" autocomplete="tel" maxlength="${LIMITS.phone}" placeholder="+961 …" value="${esc(d.phone)}" aria-describedby="mp-phone-err">`)}
-          ${field("email", t("email"), `<div class="mp-email-row"><input class="mp-input" id="mp-email" dir="ltr" readonly value="${esc(p.email || "")}" placeholder="${esc(t("notSet"))}"><button type="button" class="mp-btn secondary sm" data-a="email">${esc(p.email ? t("changeEmail") : t("addEmail"))}</button></div>${pendingHtml}`, "full")}
-          ${field("specialization", t("specialization"), `<input class="mp-input" id="mp-specialization" name="specialization" dir="auto" maxlength="${LIMITS.specialization}" value="${esc(d.specialization)}" aria-describedby="mp-specialization-err">`, "full")}
-          ${field("bio", t("bio"), `<textarea class="mp-input" id="mp-bio" name="bio" dir="auto" maxlength="${LIMITS.bio}" aria-describedby="mp-bio-err mp-bio-help">${esc(d.bio)}</textarea>`, "full",
-            `<div class="mp-help" id="mp-bio-help"><span>${esc(t("bioHint"))}</span><span class="count ${bioLen > LIMITS.bio ? "over" : ""}" data-count="bio">${esc(t("chars", { n: bioLen, max: LIMITS.bio }))}</span></div>`)}
-        </form>
-        <div class="mp-actions editing">
-          <span class="note" data-dirty-note>${isDirty() ? esc(t("unsaved")) : ""}</span>
-          <button type="button" class="mp-btn ghost" data-a="cancel">${esc(t("cancel"))}</button>
-          <button type="button" class="mp-btn primary" data-a="save" ${state.saving || !isDirty() ? "disabled" : ""}>${state.saving ? `<i class="fa fa-spinner fa-spin"></i> ${esc(t("saving"))}` : `<i class="fa fa-check"></i> ${esc(t("save"))}`}</button>
-        </div>
+      <section class="mp-card" id="mp-${card.id}">
+        ${head(card.id === "personal" ? "fa-user-pen" : card.icon)}
+        <form class="mp-form" novalidate data-form="${card.id}">${fields}</form>
+        ${actions}
+      </section>`;
+    }
+
+    function trainersHtml(p) {
+      const list = (p.supervisors || []).slice().sort((a, b) => (a.supervisorType === "primary" ? 0 : 1) - (b.supervisorType === "primary" ? 0 : 1));
+      const body = list.length
+        ? `<ul class="mp-people">${list
+            .map((s) => `<li><span class="pic">${s.photo ? `<img src="${esc(photoUrl(s.photo))}" alt="">` : '<i class="fa fa-user" aria-hidden="true"></i>'}</span><div><strong dir="auto">${esc(s.full_name)}</strong><span>${esc(s.supervisorType === "primary" ? t("roleMt") : t("roleTot"))}</span></div></li>`)
+            .join("")}</ul>`
+        : `<div class="mp-empty"><i class="fa fa-user-clock"></i><span>${esc(t("noTrainers"))}</span></div>`;
+      return `
+      <section class="mp-card" id="mp-trainers">
+        <div class="mp-card-head"><h3 class="mp-card-title"><i class="fa fa-people-group"></i>${esc(t("myTrainers"))}</h3></div>
+        ${body}
       </section>`;
     }
 
@@ -821,7 +1062,12 @@ textarea.mp-input{min-height:120px;resize:vertical;line-height:1.55}
 
     // ---- editing ----
     function draftFrom(p) {
-      return { full_name: p.full_name || "", phone: p.phone || "", specialization: p.specialization || "", bio: p.bio || "" };
+      const d = {};
+      editFields.forEach((f) => {
+        const v = p[f.k] == null ? "" : String(p[f.k]);
+        d[f.k] = f.type === "date" ? v.slice(0, 10) : v;
+      });
+      return d;
     }
     function isDirty() {
       if (!state.editing || !state.draft || !state.profile) return false;
@@ -830,12 +1076,22 @@ textarea.mp-input{min-height:120px;resize:vertical;line-height:1.55}
     }
     function validate() {
       const d = state.draft;
+      const base = draftFrom(state.profile);
       const e = {};
-      if (!String(d.full_name).trim()) e.full_name = t("e_required");
-      else if (String(d.full_name).trim().length > LIMITS.full_name) e.full_name = t("e_long", { n: LIMITS.full_name });
-      if (!validPhone(d.phone)) e.phone = t("e_phone");
-      if (String(d.specialization).trim().length > LIMITS.specialization) e.specialization = t("e_long", { n: LIMITS.specialization });
-      if (String(d.bio).length > LIMITS.bio) e.bio = t("e_long", { n: LIMITS.bio });
+      const today = new Date().toISOString().slice(0, 10);
+      editFields.forEach((f) => {
+        const v = String(d[f.k] || "").trim();
+        if (f.req && !v) { e[f.k] = t("e_required"); return; }
+        if (!v) return;
+        if (f.max && v.length > f.max) { e[f.k] = t("e_long", { n: f.max }); return; }
+        // Like the server: a phone saved before the format check existed
+        // must not block an unrelated save, so only a changed one is checked.
+        if (f.type === "tel" && normalizePhone(v) !== normalizePhone(base[f.k]) && !validPhone(v)) e[f.k] = t("e_phone");
+        if (f.type === "date" && v !== base[f.k]) {
+          const day = parseDay(v);
+          if (!day || day.toISOString().slice(0, 10) !== v || v < "1900-01-01" || v > today) e[f.k] = t("e_date");
+        }
+      });
       return e;
     }
     function startEdit(focusKey) {
@@ -844,9 +1100,11 @@ textarea.mp-input{min-height:120px;resize:vertical;line-height:1.55}
       state.errors = {};
       render();
       const el = root.querySelector(`#mp-${focusKey || "full_name"}`);
-      if (el) el.focus();
-      const card = root.querySelector("#mp-personal");
-      if (card && card.scrollIntoView) card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      if (el) {
+        el.focus({ preventScroll: true });
+        const f = el.closest(".mp-field") || el;
+        if (f.scrollIntoView) f.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
     }
     function cancelEdit() {
       state.editing = false;
@@ -865,25 +1123,33 @@ textarea.mp-input{min-height:120px;resize:vertical;line-height:1.55}
       state.saving = true;
       render();
       const d = state.draft;
+      // The whole editable profile is sent every time (the server writes
+      // every field it accepts). Never the email (own flow) and never the
+      // training dates (set by the Master Trainer / Admin).
+      const payload = {};
+      editFields.forEach((f) => {
+        const v = String(d[f.k] == null ? "" : d[f.k]);
+        payload[f.k] = f.type === "tel" ? normalizePhone(v) : v.trim();
+      });
       try {
-        const updated = await api("PUT", "/profile/me", {
-          full_name: d.full_name.trim(),
-          phone: normalizePhone(d.phone),
-          specialization: d.specialization.trim(),
-          bio: d.bio.trim(),
-          email: state.profile.email || "",
-        });
+        const updated = await api("PUT", "/profile/me", payload);
         state.saving = false;
         state.editing = false;
         state.draft = null;
-        setProfile(updated);
+        // The PUT response is the same complete shape as GET; keep anything
+        // it doesn't repeat (e.g. the notice flag) from what we had.
+        setProfile(Object.assign({}, state.profile, updated));
         toast(t("saved"), "ok");
       } catch (err) {
         state.saving = false;
         const f = err.data && err.data.field;
-        if (f && ["full_name", "phone", "specialization", "bio"].includes(f)) state.errors[f] = err.message;
-        else if (err.data && Array.isArray(err.data.missingFields) && err.data.missingFields.includes("Full name")) state.errors.full_name = t("e_required");
+        if (f && fieldByKey[f]) state.errors[f] = err.message;
+        if (err.data && Array.isArray(err.data.missingFields)) {
+          err.data.missingFields.forEach((label) => { const k = MISSING_TO_KEY[label]; if (k && fieldByKey[k]) state.errors[k] = t("e_required"); });
+        }
         render();
+        const first = root.querySelector(".mp-field.invalid .mp-input");
+        if (first) first.focus();
         toast(err.message, "err");
       }
     }
@@ -961,7 +1227,7 @@ textarea.mp-input{min-height:120px;resize:vertical;line-height:1.55}
       }
     }
     async function removeCv() {
-      if (!(await confirmDialog(t("confirmRemoveCvTitle"), t("confirmRemoveCvBody"), t("remove")))) return;
+      if (!(await confirmDialog(t("confirmRemoveCvTitle"), t(o.role === "trainee" ? "confirmRemoveCvBodyTrainee" : "confirmRemoveCvBody"), t("remove")))) return;
       try {
         await api("DELETE", "/profile/cv");
         setProfile(Object.assign({}, state.profile, { cvFile: null, cvInfo: null }));
@@ -1103,7 +1369,7 @@ textarea.mp-input{min-height:120px;resize:vertical;line-height:1.55}
           localStorage.setItem(LANG_KEY, state.lang);
           if (state.editing) state.errors = validateSilently();
           return render();
-        case "edit": return startEdit();
+        case "edit": return startEdit(el.getAttribute("data-k") || undefined);
         case "cancel": return cancelEdit();
         case "save": return save();
         case "email": return emailDialog();
@@ -1150,9 +1416,10 @@ textarea.mp-input{min-height:120px;resize:vertical;line-height:1.55}
         const f = e.target.closest(".mp-field");
         if (f) f.classList.remove("invalid");
       }
-      if (e.target.name === "bio") {
-        const c = root.querySelector('[data-count="bio"]');
-        if (c) { c.textContent = t("chars", { n: e.target.value.length, max: LIMITS.bio }); c.classList.toggle("over", e.target.value.length > LIMITS.bio); }
+      const fdef = fieldByKey[e.target.name];
+      if (fdef && fdef.type === "textarea" && fdef.max) {
+        const c = root.querySelector(`[data-count="${e.target.name}"]`);
+        if (c) { c.textContent = t("chars", { n: e.target.value.length, max: fdef.max }); c.classList.toggle("over", e.target.value.length > fdef.max); }
       }
       const dirty = isDirty();
       const btn = root.querySelector('[data-a="save"]');

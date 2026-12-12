@@ -486,6 +486,64 @@ async function main() {
     assertEqual((await request("DELETE", "/profile/cv", T.admin)).status, 403);
   });
 
+  console.log("\nG. Trainee My Profile (phase 3): the shared page's exact payload");
+  // What scripts/my-profile.js sends for role "trainee": every editable
+  // field, never email or training dates.
+  const traineePayload = (over = {}) => ({
+    full_name: "ZZP1 Trainee", gender: "Female", dateOfBirth: "1999-04-30", maritalStatus: "Single",
+    phone: "+961 3 111 222", address: "Beirut, Hamra St.", highestDegree: "BA Psychology", institution: "ZZP1 University",
+    emergencyContactName: "ZZP1 Mother", emergencyContactRelationship: "Mother", emergencyContactPhone: "+961 70 123 456",
+    emergencyContactPhone2: "", medicalConditions: "None", ...over,
+  });
+  await test("Trainee save: every field stored; email and training dates untouched", async () => {
+    await pool.query("INSERT INTO supervisor_students (supervisor_id, student_id) VALUES (?, ?), (?, ?)", [fx.mt, fx.tr, fx.tot, fx.tr]);
+    const before = await row("students", fx.tr, "email, training_start_date, training_duration_years");
+    const r = await request("PUT", "/profile/me", T.tr, traineePayload());
+    assertEqual(r.status, 200, r.raw);
+    const s = await row("students", fx.tr, "full_name, gender, date_of_birth, marital_status, phone, address, highest_degree, institution, email, training_start_date, training_duration_years");
+    assertEqual(s.gender, "Female"); assertEqual(String(s.date_of_birth).slice(0, 10), "1999-04-30"); assertEqual(s.marital_status, "Single");
+    assertEqual(s.address, "Beirut, Hamra St."); assertEqual(s.highest_degree, "BA Psychology"); assertEqual(s.institution, "ZZP1 University");
+    assertEqual(s.email, before.email, "email unchanged");
+    assertEqual(String(s.training_start_date), String(before.training_start_date), "start date unchanged");
+    assertEqual(s.training_duration_years, before.training_duration_years, "duration unchanged");
+    const h = (await pool.query("SELECT * FROM student_health_info WHERE student_id = ?", [fx.tr])).rows[0];
+    assertEqual(h.emergency_contact_name, "ZZP1 Mother"); assertEqual(h.emergency_contact_phone, "+961 70 123 456");
+    assertEqual(h.emergency_contact_phone_2, null, "empty alternate phone stored as NULL"); assertEqual(h.medical_conditions, "None");
+  });
+  await test("Trainee save response = what the page re-renders (trainers, health, training)", async () => {
+    const r = await request("PUT", "/profile/me", T.tr, traineePayload({ address: "Saida" }));
+    assertEqual(r.status, 200, r.raw);
+    const b = r.body;
+    assertEqual(b.address, "Saida");
+    assertEqual(b.emergencyContactRelationship, "Mother");
+    assertEqual(b.supervisors.length, 2, "both assigned trainers returned");
+    assert(b.supervisors.some((x) => x.supervisorType === "primary") && b.supervisors.some((x) => x.supervisorType === "in_training"), "MT and ToT labelled");
+    assert(b.trainingStartDate && b.trainingEndDate && b.trainingStatus, "training info present for the read-only card");
+    assert("cvInfo" in b, "cvInfo present");
+  });
+  await test("Trainee: emergency contact still required; nothing saved when missing", async () => {
+    const r = await request("PUT", "/profile/me", T.tr, traineePayload({ address: "Tyre", emergencyContactPhone: "" }));
+    assertEqual(r.status, 400, r.raw);
+    assert(r.body.missingFields.includes("Phone number"), r.raw);
+    assertEqual((await row("students", fx.tr, "address")).address, "Saida", "address not changed");
+  });
+  await test("Trainee: invalid new emergency phone / impossible birth date -> 400 with field", async () => {
+    const p = await request("PUT", "/profile/me", T.tr, traineePayload({ emergencyContactPhone2: "call me" }));
+    assertEqual(p.status, 400, p.raw); assertEqual(p.body.field, "emergencyContactPhone2");
+    const d = await request("PUT", "/profile/me", T.tr, traineePayload({ dateOfBirth: "1999-02-30" }));
+    assertEqual(d.status, 400, d.raw); assertEqual(d.body.field, "dateOfBirth");
+  });
+  await test("Trainee can upload and remove their own CV", async () => {
+    const up = await upload("/profile/cv", T.tr, "cv", "cv.pdf", PDF, "application/pdf");
+    assertEqual(up.status, 200, up.raw);
+    fx.cvFiles.push(up.body.cvFile);
+    const del = await request("DELETE", "/profile/cv", T.tr);
+    assertEqual(del.status, 200, del.raw);
+    assertEqual((await row("students", fx.tr, "cv_file")).cv_file, null);
+    await new Promise((res) => setTimeout(res, 300));
+    assert(!fs.existsSync(cvPath(up.body.cvFile)), "file removed");
+  });
+
   await cleanup();
   const passed = results.filter((r) => r.ok).length;
   console.log(`\n${"=".repeat(60)}\n${passed}/${results.length} passed\n${"=".repeat(60)}`);

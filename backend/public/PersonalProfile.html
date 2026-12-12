@@ -3762,120 +3762,8 @@
             <!-- MY PROFILE                                                     -->
             <!-- ============================================================= -->
             <section class="dash-section" id="section-profile" data-title="My Profile" data-eyebrow="Account">
-
-                <section class="system-card">
-                    <div class="card-title">
-                        <div class="card-title-left"><i class="fa fa-id-badge"></i>
-                            <h2>Profile summary</h2>
-                        </div>
-                    </div>
-                    <div class="avatar-upload-row">
-                        <div class="avatar-circle" id="profileAvatarPreview">
-                            &mdash;
-                            <button class="photo-btn" id="photoBtn" title="Change photo"><i class="fa fa-camera"></i></button>
-                        </div>
-                        <div>
-                            <strong id="profileFullName" style="font-size:16px;">&mdash;</strong>
-                            <div style="color:var(--muted);font-size:12.5px;margin-top:2px;" id="profileSubline">&mdash;</div>
-                        </div>
-                    </div>
-                    <div class="kpi-grid">
-                        <div class="kpi-card"><label>Group</label>
-                            <h2 id="cohortValue" style="font-size:17px;">&mdash;</h2>
-                        </div>
-                        <div class="kpi-card"><label>Program year</label>
-                            <h2 id="yearValue" style="font-size:17px;">&mdash;</h2>
-                        </div>
-                        <div class="kpi-card"><label>Supervisor(s)</label>
-                            <h2 id="supervisorValue" style="font-size:15px;">&mdash;</h2>
-                        </div>
-                        <div class="kpi-card"><label>Status</label>
-                            <h2 id="statusValue" style="font-size:17px;">&mdash;</h2>
-                        </div>
-                    </div>
-                </section>
-
-                <section class="system-card" id="trainingInfoCard">
-                    <div class="card-title">
-                        <div class="card-title-left"><i class="fa fa-graduation-cap"></i>
-                            <h2>Training Information</h2>
-                        </div>
-                    </div>
-                    <div class="form-grid">
-                        <div><label>Start Date *</label><input type="date" id="trainingStartDateInput" class="profile-editable-field" disabled required></div>
-                        <div><label>Duration (years) *</label><input type="number" id="trainingDurationInput" class="profile-editable-field" disabled required min="1" max="10" step="1" placeholder="e.g. 4"></div>
-                        <div><label>Expected End Date</label><input id="trainingEndDateValue" disabled></div>
-                        <div><label>Training Status</label><input id="trainingStatusValue" disabled></div>
-                    </div>
-                </section>
-
-                <section class="system-card">
-                    <div class="card-title">
-                        <div class="card-title-left"><i class="fa fa-user"></i>
-                            <h2>Personal information</h2>
-                        </div>
-                        <button type="button" class="btn btn-secondary" id="profileEditBtn" onclick="startProfileEdit()"><i class="fa fa-pen"></i> Edit</button>
-                    </div>
-                    <div class="form-grid">
-                        <div><label>Full name *</label><input id="name" class="profile-editable-field" disabled></div>
-                        <div><label>Sex</label><select id="gender" class="profile-editable-field" disabled><option value="">&mdash;</option><option>Female</option><option>Male</option><option>Other</option></select></div>
-                        <div><label>Date of birth</label><input type="date" id="dateOfBirth" class="profile-editable-field" disabled></div>
-                        <div><label>Marital status</label><select id="maritalStatus" class="profile-editable-field" disabled><option value="">&mdash;</option><option>Single</option><option>Married</option><option>Divorced</option><option>Widowed</option></select></div>
-                        <div><label>Phone</label><input id="phone" placeholder="+961" class="profile-editable-field" disabled></div>
-                        <div><label>Email</label><input type="email" id="email" class="profile-editable-field" disabled></div>
-                        <div class="full"><label>Address</label><input id="address" class="profile-editable-field" disabled></div>
-                    </div>
-                </section>
-
-                <section class="system-card">
-                    <div class="card-title">
-                        <div class="card-title-left"><i class="fa fa-graduation-cap"></i>
-                            <h2>Education &amp; background</h2>
-                        </div>
-                    </div>
-                    <div class="form-grid">
-                        <div><label>Highest degree</label><input id="highestDegree" placeholder="Master's Degree" class="profile-editable-field" disabled></div>
-                        <div><label>Institution</label><input id="institution" class="profile-editable-field" disabled></div>
-                    </div>
-                    <div class="upload-row">
-                        <div class="upload-box">
-                            <i class="fa fa-file-pdf"></i>
-                            <h4>CV / Resume</h4>
-                            <p id="cvStatus">PDF, maximum 10MB</p>
-                            <input type="file" id="cvInput" accept=".pdf">
-                        </div>
-                        <div class="upload-box">
-                            <i class="fa fa-image"></i>
-                            <h4>Personal photo</h4>
-                            <p>JPG or PNG</p>
-                            <input type="file" id="personalPhotoInput" accept="image/*">
-                        </div>
-                    </div>
-                </section>
-
-                <section class="system-card restricted-card">
-                    <div class="card-title">
-                        <div class="card-title-left"><i class="fa fa-lock"></i>
-                            <h2>Health &amp; emergency information</h2>
-                        </div>
-                        <span class="restricted-tag">Private</span>
-                    </div>
-                    <div class="warning-box"><i class="fa fa-shield-halved"></i>
-                        <p>Visible to Administration only.</p>
-                    </div>
-                    <div class="form-grid">
-                        <div class="full"><label>Medical conditions</label><textarea id="medicalConditions" class="profile-editable-field" disabled></textarea></div>
-                        <div><label>Emergency contact name *</label><input id="emergencyName" class="profile-editable-field" disabled></div>
-                        <div><label>Relationship *</label><input id="emergencyRelationship" class="profile-editable-field" disabled></div>
-                        <div><label>Phone number *</label><input id="emergencyPhone" class="profile-editable-field" disabled></div>
-                        <div><label>Alternate phone number</label><input id="emergencyPhone2" class="profile-editable-field" disabled></div>
-                    </div>
-                </section>
-
-                <div class="profile-edit-actions" id="profileSaveActions" style="display:none;">
-                    <button type="button" class="btn" id="saveProfileBtn" style="width:auto;">Save changes</button>
-                    <button type="button" class="btn btn-secondary" style="width:auto;" onclick="cancelProfileEdit()">Cancel</button>
-                </div>
+                <!-- Layout, styles and behaviour: scripts/my-profile.js (shared by every role). -->
+                <div id="traineeMyProfileRoot"></div>
 
             </section>
 
@@ -4273,6 +4161,7 @@
     <script src="scripts/assignments-v2.js?v=20261212"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
+    <script src="scripts/my-profile.js?v=20261223"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.1/socket.io.min.js"></script>
     <script>
         const API = window.API_BASE + "/api";
@@ -4817,82 +4706,37 @@
         }
 
         // ---- Profile (Dashboard header + My Profile section) -------------------
+        // My Profile itself is scripts/my-profile.js (the same page every role
+        // uses, role "trainee" here). This page only keeps the top bar and the
+        // shared currentProfile / mySupervisors that Chat and Documents read.
+        let traineeProfileView = null;
 
-        // Single "database -> UI" pipeline: every successful GET or PUT of the
-        // profile flows through here, so the form always shows exactly what's
-        // stored server-side. Never partially apply a profile response --
-        // always pass the FULL object (GET /profile/me or the PUT result,
-        // which returns the same complete shape) so no field is ever left
-        // showing a stale or blanked-out value.
-        // Both fields the backend already computed (see trainingTimeline.js
-        // + toProfileResponse) -- this is display formatting only, never a
-        // second, independent date/status calculation.
-        function formatTrainingDate(yyyyMmDd) {
-            if (!yyyyMmDd) return null;
-            const [y, m, d] = yyyyMmDd.split("-").map(Number);
-            return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
+        function renderTopbarIdentity(p) {
+            setText("topbarName", p.full_name);
+            document.getElementById("topbarSub").textContent = p.memberCode || "Trainee";
+            const box = document.getElementById("topbarAvatar");
+            if (p.photo) box.innerHTML = `<img src="${UPLOADS}/photos/${encodeURIComponent(p.photo)}${TOKEN_Q}" alt="">`;
+            else box.textContent = initials(p.full_name);
         }
 
-        function formatTrainingStatus(status, year) {
-            if (status === "scheduled") return "Scheduled";
-            if (status === "completed") return "Completed";
-            if (status === "active") return `Active${year ? " · Year " + year : ""}`;
-            return null;
-        }
-
-        function populateProfileFields(data) {
-            setText("topbarName", data.full_name);
-            document.getElementById("topbarSub").textContent = data.memberCode || "Trainee";
-            setText("profileFullName", data.full_name);
-            document.getElementById("profileSubline").textContent =
-                `${data.memberCode || ""} \u00b7 ${data.groupName || "No group"} \u00b7 ${data.currentYear ? "Year " + data.currentYear : "No year set"}`;
-
-            if (data.photo) {
-                const imgHtml = `<img src="${UPLOADS}/photos/${data.photo}${TOKEN_Q}" alt="">`;
-                document.getElementById("topbarAvatar").innerHTML = imgHtml;
-                document.getElementById("profileAvatarPreview").innerHTML = imgHtml + '<button class="photo-btn" id="photoBtn" title="Change photo"><i class="fa fa-camera"></i></button>';
-                attachPhotoButton();
-            } else {
-                document.getElementById("topbarAvatar").textContent = initials(data.full_name);
-                document.getElementById("profileAvatarPreview").innerHTML = initials(data.full_name) + '<button class="photo-btn" id="photoBtn" title="Change photo"><i class="fa fa-camera"></i></button>';
-                attachPhotoButton();
-            }
-
-            setText("cohortValue", data.groupName || "Unassigned");
-            setText("yearValue", data.currentYear ? `Year ${data.currentYear}` : null);
-            setText("supervisorValue", data.supervisors && data.supervisors.length ? data.supervisors.map((s) => s.full_name).join(", ") : "Unassigned");
-            document.getElementById("statusValue").innerHTML = `<span class="pill active">Active</span>`;
-
-            // Training Information -- Start Date/Duration are now real,
-            // required, editable fields (see PROFILE_FIELD_LABEL_TO_ID and
-            // saveProfileBtn below); Expected End Date/Training Status stay
-            // fully derived, read directly from what the backend already
-            // computed (toProfileResponse, fed by trainingTimeline.js) --
-            // this page never does its own date math for those two.
-            setValue("trainingStartDateInput", data.trainingStartDate ? data.trainingStartDate.slice(0, 10) : "");
-            setValue("trainingDurationInput", data.trainingDurationYears || "");
-            setValue("trainingEndDateValue", formatTrainingDate(data.trainingEndDate));
-            setValue("trainingStatusValue", formatTrainingStatus(data.trainingStatus, data.trainingYear));
-
-            setValue("name", data.full_name);
-            setValue("gender", data.gender);
-            setValue("dateOfBirth", data.dateOfBirth ? data.dateOfBirth.slice(0, 10) : "");
-            setValue("maritalStatus", data.maritalStatus);
-            setValue("phone", data.phone);
-            setValue("email", data.email);
-            setValue("address", data.address);
-            setValue("highestDegree", data.highestDegree);
-            setValue("institution", data.institution);
-            setValue("medicalConditions", data.medicalConditions);
-            setValue("emergencyName", data.emergencyContactName);
-            setValue("emergencyRelationship", data.emergencyContactRelationship);
-            setValue("emergencyPhone", data.emergencyContactPhone);
-            setValue("emergencyPhone2", data.emergencyContactPhone2);
-
-            const cvStatus = document.getElementById("cvStatus");
-            if (cvStatus) cvStatus.textContent = data.cvFile ? `Current file: ${data.cvFile}` : "PDF, maximum 10MB";
-
-            mySupervisors = data.supervisors || [];
+        function mountTraineeProfile(me) {
+            const rootEl = document.getElementById("traineeMyProfileRoot");
+            if (!rootEl || !window.MyProfile) return;
+            if (traineeProfileView) return traineeProfileView.setProfile(me);
+            traineeProfileView = window.MyProfile.mount(rootEl, {
+                role: "trainee",
+                api: API,
+                uploads: UPLOADS,
+                token,
+                tokenQ: TOKEN_Q,
+                initialProfile: me,
+                onChange: (p) => {
+                    // PUT /profile/me doesn't repeat the notice flag; keep it.
+                    currentProfile = Object.assign({}, currentProfile || {}, p);
+                    mySupervisors = currentProfile.supervisors || [];
+                    renderTopbarIdentity(currentProfile);
+                },
+            });
         }
 
         async function loadProfile() {
@@ -4905,7 +4749,9 @@
                 return;
             }
 
-            populateProfileFields(data);
+            mySupervisors = data.supervisors || [];
+            renderTopbarIdentity(data);
+            mountTraineeProfile(data);
             maybeShowTrainingMaterialsNoticeIfOnLibrary();
 
             loadHourTypes();
@@ -4996,35 +4842,6 @@
             document.getElementById("trainingNoticeAcceptBtn").focus();
         });
 
-        // ---- Personal information / Education edit mode -----------------------
-        // Fields render read-only (disabled) until "Edit" is clicked, so a
-        // trainee always sees their saved data by default and can't confuse a
-        // half-typed in-progress edit with what's actually persisted. Cancel
-        // reverts to currentProfile (the last known-good server state) instead
-        // of leaving whatever was typed on screen.
-        function setProfileFieldsDisabled(disabled) {
-            document.querySelectorAll(".profile-editable-field").forEach((el) => { el.disabled = disabled; });
-        }
-
-        function startProfileEdit() {
-            setProfileFieldsDisabled(false);
-            document.getElementById("profileEditBtn").style.display = "none";
-            document.getElementById("profileSaveActions").style.display = "flex";
-            document.getElementById("name").focus();
-        }
-
-        function endProfileEdit() {
-            setProfileFieldsDisabled(true);
-            document.getElementById("profileEditBtn").style.display = "";
-            document.getElementById("profileSaveActions").style.display = "none";
-        }
-
-        function cancelProfileEdit() {
-            if (currentProfile) populateProfileFields(currentProfile);
-            clearProfileFieldErrors();
-            endProfileEdit();
-        }
-
         async function loadDashboardProgress() {
             const p = await apiRequest("/profile/progress");
             if (!p) return;
@@ -5103,206 +4920,6 @@
     `)
                 .join("");
         }
-
-        // ---- Photo / CV upload (existing working endpoints, kept as-is) --------
-
-        function attachPhotoButton() {
-            const btn = document.getElementById("photoBtn");
-            if (!btn) return;
-            btn.addEventListener("click", () => {
-                const input = document.createElement("input");
-                input.type = "file";
-                input.accept = "image/*";
-                input.style.position = "fixed";
-                input.style.top = "-9999px";
-                input.style.left = "-9999px";
-                document.body.appendChild(input);
-                input.addEventListener("change", async() => {
-                    if (input.files[0]) await uploadProfilePhoto(input.files[0]);
-                    input.remove();
-                });
-                input.addEventListener("cancel", () => input.remove());
-                input.click();
-            });
-        }
-
-        async function uploadProfilePhoto(file) {
-            const form = new FormData();
-            form.append("photo", file);
-            try {
-                const response = await fetch(API + "/profile/photo", {
-                    method: "POST",
-                    headers: {
-                        Authorization: `Bearer ${token}`
-                    },
-                    body: form,
-                });
-                if (!response.ok) {
-                    const body = await response.json().catch(() => null);
-                    throw new Error((body && body.error) || "Upload failed");
-                }
-                const data = await response.json();
-                showSuccessNotification("Profile Updated", "Your profile photo has been updated successfully.");
-                // FIX: previously called loadProfile() here, which re-fetches the
-                // ENTIRE profile from the database and overwrites every form field --
-                // wiping out anything typed into Personal/Education fields that
-                // hadn't been saved yet. Only update the avatar images instead, and
-                // leave the rest of the form exactly as the user left it.
-                if (data.photo) {
-                    const imgHtml = `<img src="${UPLOADS}/photos/${data.photo}${TOKEN_Q}" alt="">`;
-                    document.getElementById("topbarAvatar").innerHTML = imgHtml;
-                    document.getElementById("profileAvatarPreview").innerHTML =
-                        imgHtml + '<button class="photo-btn" id="photoBtn" title="Change photo"><i class="fa fa-camera"></i></button>';
-                    attachPhotoButton();
-                    if (currentProfile) currentProfile.photo = data.photo;
-                }
-            } catch (err) {
-                showToast(err.message, "error");
-            }
-        }
-
-        document.getElementById("personalPhotoInput").addEventListener("change", function() {
-            if (this.files[0]) uploadProfilePhoto(this.files[0]);
-        });
-
-        document.getElementById("cvInput").addEventListener("change", async function() {
-            if (!this.files[0]) return;
-            const form = new FormData();
-            form.append("cv", this.files[0]);
-            try {
-                const response = await fetch(API + "/profile/cv", {
-                    method: "POST",
-                    headers: {
-                        Authorization: `Bearer ${token}`
-                    },
-                    body: form,
-                });
-                if (!response.ok) {
-                    const body = await response.json().catch(() => null);
-                    throw new Error((body && body.error) || "Upload failed");
-                }
-                const data = await response.json();
-                showToast("CV uploaded", "success");
-                // FIX: same issue as uploadProfilePhoto() above -- update just the
-                // CV status line, don't call loadProfile() and wipe unsaved fields.
-                const cvStatus = document.getElementById("cvStatus");
-                if (cvStatus && data.cvFile) cvStatus.textContent = `Current file: ${data.cvFile}`;
-                if (currentProfile) currentProfile.cvFile = data.cvFile;
-            } catch (err) {
-                showToast(err.message, "error");
-            }
-        });
-
-        // The COMPLETE set of fields the trainee's My Profile actually
-        // requires -- Full name (already backend-required everywhere) plus
-        // the Health & Emergency section's own required subset. Everything
-        // else on this page (gender, DOB, marital status, phone, email,
-        // address, education fields, medical conditions, alternate phone)
-        // has never been required anywhere in this app and stays optional.
-        // Keys are the exact human-readable labels the backend's
-        // `missingFields` response uses, so a server-side rejection and a
-        // client-side one highlight the same fields with no translation step.
-        const PROFILE_FIELD_LABEL_TO_ID = {
-            "Full name": "name",
-            "Training Start Date": "trainingStartDateInput",
-            "Training Duration": "trainingDurationInput",
-            "Emergency contact name": "emergencyName",
-            "Relationship": "emergencyRelationship",
-            "Phone number": "emergencyPhone",
-        };
-
-        function clearProfileFieldErrors() {
-            Object.values(PROFILE_FIELD_LABEL_TO_ID).forEach((id) => {
-                const el = document.getElementById(id);
-                if (el) el.classList.remove("profile-field-error");
-            });
-        }
-
-        function showMissingProfileFields(missingLabels) {
-            missingLabels.forEach((label) => {
-                const id = PROFILE_FIELD_LABEL_TO_ID[label];
-                if (id) document.getElementById(id).classList.add("profile-field-error");
-            });
-            showToast(
-                "Please complete your My Profile information before saving. Missing: " + missingLabels.join(", "),
-                "error"
-            );
-            const firstId = PROFILE_FIELD_LABEL_TO_ID[missingLabels[0]];
-            if (firstId) document.getElementById(firstId).focus();
-        }
-
-        document.getElementById("saveProfileBtn").addEventListener("click", async() => {
-            clearProfileFieldErrors();
-
-            // Client-side pre-check for fast feedback -- the backend
-            // independently re-validates the same complete rule below, since
-            // this check alone can be bypassed (devtools, a direct API call).
-            const missing = Object.keys(PROFILE_FIELD_LABEL_TO_ID).filter((label) => {
-                const el = document.getElementById(PROFILE_FIELD_LABEL_TO_ID[label]);
-                return !el.value.trim();
-            });
-            if (missing.length) return showMissingProfileFields(missing);
-
-            // Format/range validation for Training Duration -- present but
-            // not a whole number of years must still block Save, with the
-            // same field highlighted as a missing one would be. The backend
-            // independently re-checks this (and the date format) too.
-            const trainingStartDateVal = document.getElementById("trainingStartDateInput").value;
-            const trainingDurationVal = document.getElementById("trainingDurationInput").value;
-            const durationNum = Number(trainingDurationVal);
-            if (!Number.isInteger(durationNum) || durationNum < 1 || durationNum > 10) {
-                return showMissingProfileFields(["Training Duration"]);
-            }
-
-            const payload = {
-                full_name: document.getElementById("name").value,
-                email: document.getElementById("email").value,
-                gender: document.getElementById("gender").value,
-                dateOfBirth: document.getElementById("dateOfBirth").value,
-                maritalStatus: document.getElementById("maritalStatus").value,
-                phone: document.getElementById("phone").value,
-                address: document.getElementById("address").value,
-                highestDegree: document.getElementById("highestDegree").value,
-                institution: document.getElementById("institution").value,
-                trainingStartDate: trainingStartDateVal,
-                trainingDurationYears: durationNum,
-                medicalConditions: document.getElementById("medicalConditions").value,
-                emergencyContactName: document.getElementById("emergencyName").value,
-                emergencyContactRelationship: document.getElementById("emergencyRelationship").value,
-                emergencyContactPhone: document.getElementById("emergencyPhone").value,
-                emergencyContactPhone2: document.getElementById("emergencyPhone2").value,
-            };
-
-            // A direct fetch, not apiRequest() -- this handler needs to read
-            // the response body on a non-2xx status (missingFields), which
-            // apiRequest() intentionally doesn't expose to its callers.
-            let response, body;
-            try {
-                response = await fetch(`${API}/profile/me`, {
-                    method: "PUT",
-                    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-                    body: JSON.stringify(payload),
-                });
-                body = await response.json().catch(() => null);
-            } catch (err) {
-                showToast(err.message || "Connection error", "error");
-                return;
-            }
-
-            if (!response.ok) {
-                if (body && Array.isArray(body.missingFields)) showMissingProfileFields(body.missingFields);
-                else showToast((body && body.error) || "Failed to save profile", "error");
-                // Stay in edit mode -- everything the trainee typed, valid or
-                // not, is left exactly as-is in the inputs.
-                return;
-            }
-
-            currentProfile = body;
-            populateProfileFields(body);
-            clearProfileFieldErrors();
-            endProfileEdit();
-            showSuccessNotification("Profile Updated", "Your profile information has been saved successfully.");
-        });
 
         // ---- Learning materials (read-only) ------------------------------------
 
