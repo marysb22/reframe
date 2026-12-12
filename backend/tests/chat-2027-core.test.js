@@ -219,7 +219,8 @@ async function run() {
       const open = await api("POST", "/chat/open", fx.t.s1, { userId: fx.tot1 });
       ok(/^dm:\d+$/.test(open.body.key), `open goes to the DM, got ${open.body.key}`);
       const { conv: peerRoom } = await convFor(fx.t.s1, fx.peerRoom);
-      ok(peerRoom && !peerRoom.earlier, "trainee<->trainee room is not an earlier thread");
+      // (a direct chat is listed only once it has a message; if listed, it is not an earlier thread)
+      ok(!peerRoom || !peerRoom.earlier, "trainee<->trainee room is not an earlier thread");
       await pool.query("DELETE FROM chat_rooms WHERE id = ?", [roomId]); // keep later unread counts exact
     });
     await test("outsiders get 404 on someone else's conversation (read and send)", async () => {

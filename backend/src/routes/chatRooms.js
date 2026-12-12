@@ -9,11 +9,24 @@ const express = require("express");
 const { requireAuth, requireGroupSupervisor, requireGroupMember, asyncRoute } = require("../middleware/auth");
 const { pool } = require("../db");
 const { chatAttachmentUpload, checkChatAttachmentContent, optimizeChatAttachmentImage } = require("../utils/uploads");
-const { broadcastMessage, evictMember } = require("../realtime/chatSocket");
+const { broadcastMessage, evictMember, emitToUsers } = require("../realtime/chatSocket");
 const chatCore = require("../utils/chatCore");
 
 const router = express.Router();
 router.use(requireAuth);
+
+/** After a group is created/changed/deleted: these people's chat lists
+ *  reload at once (a new group shows up without refreshing the page). */
+async function roomMemberIds(db, roomId) {
+  const { rows } = await db.query("SELECT user_id FROM chat_room_members WHERE room_id = ?", [roomId]);
+  return rows.map((r) => Number(r.user_id));
+}
+function listChanged(req, res, ids) {
+  const io = req.app.get("io");
+  res.on("finish", () => {
+    if (res.statusCode < 400 && ids.length) emitToUsers(io, ids, "chat:conversations", {});
+  });
+}
 
 function toMessage(row) {
   return {
@@ -226,6 +239,7 @@ router.post(
       await chatCore.addRoomMember(db, roomId, userId, req.groupSupervisor.id, { atCreation: true });
     }
 
+    listChanged(req, res, [...allMemberIds]);
     res.status(201).json({ id: roomId, name, memberIds: [...allMemberIds] });
   })
 );
@@ -333,6 +347,7 @@ router.post(
 
     // Chat 2027 (option b): a new or re-added member sees messages only from now on.
     await chatCore.addRoomMember(db, roomId, userId, req.groupSupervisor.id);
+    listChanged(req, res, await roomMemberIds(db, roomId));
     res.status(201).json({ success: true });
   })
 );
@@ -352,6 +367,7 @@ router.delete(
       return res.status(400).json({ error: "The room's creator can't be removed from their own room" });
     }
     await chatCore.removeRoomMember(db, roomId, userId, req.groupSupervisor.id);
+    listChanged(req, res, [userId, ...(await roomMemberIds(db, roomId))]);
     const io = req.app.get("io");
     res.on("finish", () => { if (res.statusCode < 400) evictMember(io, roomId, userId).catch(() => {}); });
     res.json({ success: true });
@@ -371,6 +387,7 @@ router.put(
     const name = String((req.body || {}).name || "").trim();
     if (!name) return res.status(400).json({ error: "Room name is required" });
     await db.query("UPDATE chat_rooms SET name = ? WHERE id = ?", [name, roomId]);
+    listChanged(req, res, await roomMemberIds(db, roomId));
     res.json({ success: true });
   })
 );
@@ -383,6 +400,7 @@ router.delete(
     const roomId = Number(req.params.id);
     const room = await loadOwnedRoom(db, roomId, req.groupSupervisor.id);
     if (!room) return res.status(404).json({ error: "Room not found" });
+    listChanged(req, res, await roomMemberIds(db, roomId));
     await db.query("DELETE FROM chat_rooms WHERE id = ?", [roomId]);
     res.json({ success: true });
   })

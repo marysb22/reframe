@@ -258,13 +258,28 @@
   }
 
   // ---------- conversation list ----------
+  function reloadList() {
+    if (S.listLoading) { S.listAgain = true; return; }
+    S.listLoading = true;
+    loadConversations().catch(() => {}).finally(() => {
+      S.listLoading = false;
+      if (S.listAgain) { S.listAgain = false; reloadList(); }
+    });
+  }
   async function loadConversations() {
     const r = await api("/chat/conversations");
     if (!r.ok) {
       if (r.status === 503) $("list").innerHTML = '<li class="rc-list-empty">Chat is being updated. Please try again later.</li>';
       return;
     }
-    S.conversations = r.body.conversations || [];
+    const fresh = r.body.conversations || [];
+    // A direct chat opened just now with no message yet is not in the
+    // server's list (only chats with messages are): keep it while open.
+    if (S.active && !fresh.some((c) => c.key === S.active)) {
+      const keep = S.conversations.find((c) => c.key === S.active && c.type === "direct");
+      if (keep) fresh.unshift(keep);
+    }
+    S.conversations = fresh;
     renderList();
     renderBadge();
     refreshPresence();
@@ -766,6 +781,10 @@
       startPolling();
     });
     socket.on("chat:message", onLiveMessage);
+    // A group I am in was created / renamed / deleted, or I was added/removed.
+    // Reloaded at once, not on a timer (browsers slow timers down in a
+    // background tab); several signals in a row cost one extra reload at most.
+    socket.on("chat:conversations", reloadList);
     socket.on("chat:update", ({ conversation, message }) => {
       if (!S.threads.has(conversation)) return afterUpdate(conversation, message);
       upsert(conversation, message);
