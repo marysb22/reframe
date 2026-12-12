@@ -219,7 +219,14 @@ function attach(server, opts = {}) {
     });
 
     // { conversation: "dm:1" | "room:2", typing: true|false }
-    socket.on("chat:typing", async (payload) => {
+    // Handled one after another per socket, so a "stopped" can never be
+    // relayed before the "typing" sent just before it (which left the other
+    // person seeing "typing..." after the typer had stopped).
+    let typingChain = Promise.resolve();
+    socket.on("chat:typing", (payload) => {
+      typingChain = typingChain.then(() => relayTyping(payload));
+    });
+    const relayTyping = async (payload) => {
       try {
         const key = payload && String(payload.conversation || "");
         const typing = !!(payload && payload.typing);
@@ -245,7 +252,7 @@ function attach(server, opts = {}) {
       } catch (err) {
         // No access / bad key: silently ignored (never reveals whether a conversation exists).
       }
-    });
+    };
 
     try {
       const { rows } = await pool.query("SELECT room_id FROM chat_room_members WHERE user_id IN (?)", [await identityReady]);

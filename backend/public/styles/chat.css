@@ -188,10 +188,27 @@
 .rc-modal-body { padding: 12px 16px; overflow-y: auto; }
 .rc-modal-foot { padding: 10px 16px; border-top: 1px solid var(--rc-line); display: flex; justify-content: flex-end; gap: 8px; }
 .rc-field { width: 100%; border: 1px solid var(--rc-line); border-radius: 8px; padding: 8px 10px; font: inherit; margin-bottom: 10px; }
-.rc-pick { display: flex; align-items: center; gap: 10px; padding: 6px 4px; border-radius: 8px; }
-.rc-pick:hover { background: #f6f8f9; }
-.rc-pick-name { flex: 1; min-width: 0; }
-.rc-pick-role { font-size: 11.5px; color: var(--rc-muted); }
+/* People rows (new message / group members): WhatsApp-like, compact. The
+   dashboards style every input/button/label globally, so the essentials
+   are set here explicitly. */
+.rc-pick { display: flex; align-items: center; gap: 12px; padding: 7px 6px; border-radius: 10px; margin: 0; width: 100%; min-height: 0; text-align: left; font-weight: 400; }
+.rc-pick:hover { background: #f5f6f6; }
+.rc-pick.on { background: #eef7f4; }
+.rc-pick-name { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.rc-pick-n { font-size: 14.5px; color: #111b21; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rc-pick-role { font-size: 12px; color: var(--rc-muted); white-space: nowrap; }
+.rc-addbtn { flex: none; width: auto !important; height: auto; margin: 0 !important; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--rc-accent); color: var(--rc-accent); background: #fff; border-radius: 999px; padding: 5px 12px !important; font: inherit; font-size: 12.5px; font-weight: 600; line-height: 1.2; cursor: pointer; white-space: nowrap; box-shadow: none; }
+.rc-addbtn:hover { background: #eef7f4; }
+.rc-addbtn.on { background: var(--rc-accent); color: #fff; }
+.rc-addbtn.danger { border-color: #f1c4c4; color: var(--rc-danger); }
+.rc-addbtn.danger:hover { background: #fdf1f1; }
+.rc-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.rc-chips[hidden] { display: none; }
+.rc-chip { border: 0; box-shadow: none; display: inline-flex; align-items: center; gap: 4px; background: #eef7f4; color: #0f3d33; border-radius: 999px; padding: 3px 4px 3px 10px; font-size: 12.5px; max-width: 100%; }
+.rc-chip button { width: 20px !important; height: 20px; margin: 0 !important; padding: 0 !important; border: 0; border-radius: 50%; background: transparent; color: inherit; font-size: 15px; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.rc-chip button:hover { background: rgba(0,0,0,.08); }
+.rc-modal-body .rc-field { margin: 0 0 10px; }
+.rc-modal .rc-section-label { margin: 12px 0 6px; }
 .rc-btn { border: 1px solid var(--rc-line); background: #fff; border-radius: 8px; padding: 7px 14px; }
 .rc-btn.primary { background: var(--rc-accent); border-color: var(--rc-accent); color: #fff; }
 .rc-btn.danger { color: var(--rc-danger); }

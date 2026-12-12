@@ -21,7 +21,8 @@
   const API = (window.API_BASE || "") + "/api";
   const UPLOADS = (window.API_BASE || "") + "/uploads";
   const PAGE = 40;
-  const POLL_MS = 20000;
+  // Only while the live connection is down.
+  const POLL_MS = 8000;
   const getToken = () => localStorage.getItem("token") || localStorage.getItem("reframe_token") || "";
 
   function me() {
@@ -191,7 +192,11 @@
     input.addEventListener("input", () => {
       autoGrow();
       updateSendState();
+      // Typing stops when the box is emptied, or after 3 s without a key.
+      clearTimeout(S.typingIdle);
+      if (!input.value.trim()) return sendTyping(false);
       sendTyping(true);
+      S.typingIdle = setTimeout(() => sendTyping(false), 3000);
     });
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -715,7 +720,18 @@
       startPolling();
       return;
     }
-    const socket = window.io(window.API_BASE, { auth: { token: getToken() }, transports: ["websocket", "polling"] });
+    // Polling first, then upgrade to WebSocket -- socket.io's default, which
+    // works on every network. ["websocket", "polling"] never fell back to
+    // polling when a network (mobile data, some Wi-Fi) blocks WebSockets
+    // (socket.io 4.8 needs tryAllTransports for that): the live connection
+    // never came up there, so no online status, no typing, and messages only
+    // every 20 s.
+    const socket = window.io(window.API_BASE, {
+      auth: { token: getToken() },
+      transports: ["polling", "websocket"],
+      tryAllTransports: true,
+      reconnectionDelayMax: 5000,
+    });
     S.socket = socket;
     let everConnected = false;
     socket.on("connect", () => {
@@ -847,7 +863,9 @@
     if (!S.typing.has(key)) S.typing.set(key, new Map());
     const m = S.typing.get(key);
     clearTimeout(m.get(userId));
-    if (on) m.set(userId, setTimeout(() => setTyping(key, userId, false), 6000));
+    // The typer re-sends "typing" every 2.5 s while typing: if nothing comes
+    // for 4 s (a lost "stopped" event), hide it anyway.
+    if (on) m.set(userId, setTimeout(() => setTyping(key, userId, false), 4000));
     else m.delete(userId);
     renderList();
     if (S.active === key) {
@@ -953,8 +971,9 @@
     const m = modal(creating ? "New group" : "Group settings",
       `<input class="rc-field" data-name maxlength="120" placeholder="Group name" value="${esc(c ? c.title : "")}">
        ${creating ? "" : '<div class="rc-section-label">Members</div><div data-members>Loading…</div>'}
-       <div class="rc-section-label">${creating ? "Choose members" : "Add people"}</div>
-       <input class="rc-field" type="search" placeholder="Search" data-q>
+       <div class="rc-section-label">${creating ? "Add members" : "Add people"}</div>
+       ${creating ? '<div class="rc-chips" data-chosen></div>' : ""}
+       <input class="rc-field" type="search" placeholder="Search name" data-q>
        <div data-cands>Loading…</div>
        ${creating ? "" : '<p class="rc-hint" style="display:block">People you add see messages from the moment they join. Removed people lose access to the group’s messages.</p>'}`,
       `<button type="button" class="rc-btn" data-close>${creating ? "Cancel" : "Close"}</button>${creating ? '<button type="button" class="rc-btn primary" data-save>Create group</button>' : '<button type="button" class="rc-btn primary" data-save>Save name</button>'}`);
@@ -970,24 +989,42 @@
         cands = can.ok ? can.body.candidates : [];
         const members = mem.ok ? mem.body.members : [];
         m.wrap.querySelector("[data-members]").innerHTML = members.map((p) =>
-          `<div class="rc-pick">${avatar(p.fullName, null, { sm: true })}<span class="rc-pick-name">${esc(p.fullName)} <span class="rc-pick-role">· ${esc(roleOf(p))}${p.isOwner ? " · Owner" : ""}</span></span>${p.isOwner ? "" : `<button type="button" class="rc-btn sm danger" data-remove="${p.id}">Remove</button>`}</div>`).join("");
+          `<div class="rc-pick">${avatar(p.fullName, null, { sm: true })}<span class="rc-pick-name"><span class="rc-pick-n">${esc(p.fullName)}</span><span class="rc-pick-role">${esc(roleOf(p))}${p.isOwner ? " · Owner" : ""}</span></span>${p.isOwner ? "" : `<button type="button" class="rc-addbtn danger" data-remove="${p.id}">Remove</button>`}</div>`).join("");
       }
       drawCands("");
     }
     function drawCands(q) {
       const list = cands.filter((p) => !q || String(p.fullName).toLowerCase().includes(q));
-      m.wrap.querySelector("[data-cands]").innerHTML = list.length ? list.map((p) =>
-        `<label class="rc-pick">${avatar(p.fullName, p.photo, { sm: true })}<span class="rc-pick-name">${esc(p.fullName)} <span class="rc-pick-role">· ${esc(roleOf(p))}</span></span>${creating
-          ? `<input type="checkbox" data-pick="${p.id}" ${chosen.has(p.id) ? "checked" : ""}>`
-          : `<button type="button" class="rc-btn sm" data-add="${p.id}">Add</button>`}</label>`).join("") : '<div class="rc-list-empty">No one else to add.</div>';
+      m.wrap.querySelector("[data-cands]").innerHTML = list.length ? list.map((p) => {
+        const on = chosen.has(p.id);
+        return `<div class="rc-pick${on ? " on" : ""}">${avatar(p.fullName, p.photo, { sm: true })}<span class="rc-pick-name"><span class="rc-pick-n">${esc(p.fullName)}</span><span class="rc-pick-role">${esc(roleOf(p))}</span></span>${creating
+          ? `<button type="button" class="rc-addbtn${on ? " on" : ""}" data-pick="${p.id}" aria-pressed="${on}">${on ? '<i class="fa-solid fa-check"></i> Added' : '<i class="fa-solid fa-plus"></i> Add'}</button>`
+          : `<button type="button" class="rc-addbtn" data-add="${p.id}"><i class="fa-solid fa-plus"></i> Add</button>`}</div>`;
+      }).join("") : '<div class="rc-list-empty">No one else to add.</div>';
+      drawChosen();
       loadImages();
     }
-    m.wrap.querySelector("[data-q]").addEventListener("input", (e) => drawCands(e.target.value.trim().toLowerCase()));
-    m.wrap.addEventListener("change", (e) => {
-      const id = Number(e.target.dataset.pick);
-      if (id) e.target.checked ? chosen.add(id) : chosen.delete(id);
-    });
+    // The people picked so far, as small chips (x removes one).
+    function drawChosen() {
+      const box = m.wrap.querySelector("[data-chosen]");
+      if (!box) return;
+      const picked = cands.filter((p) => chosen.has(p.id));
+      box.innerHTML = picked.map((p) => `<span class="rc-chip">${esc(p.fullName)}<button type="button" data-unpick="${p.id}" aria-label="Remove ${esc(p.fullName)}">&times;</button></span>`).join("");
+      box.hidden = !picked.length;
+      const save = m.wrap.querySelector("[data-save]");
+      if (save && creating) save.textContent = picked.length ? `Create group (${picked.length + 1})` : "Create group";
+    }
+    const query = () => m.wrap.querySelector("[data-q]").value.trim().toLowerCase();
+    m.wrap.querySelector("[data-q]").addEventListener("input", () => drawCands(query()));
     m.wrap.addEventListener("click", async (e) => {
+      const pick = e.target.closest("[data-pick]");
+      const unpick = e.target.closest("[data-unpick]");
+      if (pick || unpick) {
+        const id = Number((pick || unpick).dataset.pick || (pick || unpick).dataset.unpick);
+        if (pick && !chosen.has(id)) chosen.add(id); else chosen.delete(id);
+        drawCands(query());
+        return;
+      }
       const add = e.target.closest("[data-add]");
       const remove = e.target.closest("[data-remove]");
       const save = e.target.closest("[data-save]");
