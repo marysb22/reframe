@@ -51,18 +51,25 @@ function roomChannel(roomId) {
 const onlineSockets = new Map(); // userId -> number of open sockets
 const isOnline = (id) => (onlineSockets.get(Number(id)) || 0) > 0;
 
-/** Everyone who shares a conversation with userId (DM partner still linked, room co-members). */
+/** Everyone who shares a conversation with userId (DM partner still allowed, room co-members). */
 async function conversationPeers(userId) {
+  const { DM_ALLOWED_SQL } = require("../utils/chatCore");
   const { rows } = await pool.query(
     `SELECT IF(c.supervisor_id = ?, c.student_id, c.supervisor_id) AS id FROM chats c
-       JOIN supervisor_students ss ON ss.supervisor_id = c.supervisor_id AND ss.student_id = c.student_id
-      WHERE c.supervisor_id = ? OR c.student_id = ?
+      WHERE (c.supervisor_id = ? OR c.student_id = ?) AND c.student_id IS NOT NULL AND ${DM_ALLOWED_SQL}
      UNION
      SELECT o.user_id FROM chat_room_members me JOIN chat_room_members o ON o.room_id = me.room_id AND o.user_id <> me.user_id
       WHERE me.user_id = ?`,
     [userId, userId, userId, userId]
   );
   return rows.map((r) => Number(r.id)).filter(Boolean);
+}
+/** Peers of every account the person acts as. */
+async function peersOfAll(ids) {
+  const out = new Set();
+  for (const id of ids) (await conversationPeers(id)).forEach((p) => out.add(p));
+  ids.forEach((id) => out.delete(Number(id)));
+  return [...out];
 }
 
 async function announcePresence(io, userId, online) {
@@ -144,16 +151,38 @@ function attach(server, opts = {}) {
     socket.join(userChannel(socket.userId));
 
     const uid = Number(socket.userId);
-    const count = (onlineSockets.get(uid) || 0) + 1;
-    onlineSockets.set(uid, count);
-    if (count === 1) announcePresence(io, uid, true);
-    socket.on("disconnect", () => {
-      const left = (onlineSockets.get(uid) || 1) - 1;
-      if (left > 0) onlineSockets.set(uid, left);
-      else {
-        onlineSockets.delete(uid);
-        announcePresence(io, uid, false);
+    // A Master Trainer leading several Groups is one person in chat: this
+    // socket also receives (and is online as) every Group account of theirs.
+    // Handlers below wait for it, so nothing sent right after connecting is lost.
+    socket.identity = [uid];
+    const identityReady = (async () => {
+      try {
+        const { chatIdentity } = require("../utils/chatCore");
+        return await chatIdentity(pool, uid);
+      } catch (err) {
+        console.error("[chatSocket] identity failed:", err.message);
+        return [uid];
       }
+    })().then((ids) => {
+      socket.identity = ids;
+      ids.forEach((id) => socket.join(userChannel(id)));
+      ids.forEach((id) => {
+        const count = (onlineSockets.get(id) || 0) + 1;
+        onlineSockets.set(id, count);
+        if (count === 1) announcePresence(io, id, true);
+      });
+      return ids;
+    });
+    socket.on("disconnect", async () => {
+      const identity = await identityReady;
+      identity.forEach((id) => {
+        const left = (onlineSockets.get(id) || 1) - 1;
+        if (left > 0) onlineSockets.set(id, left);
+        else {
+          onlineSockets.delete(id);
+          announcePresence(io, id, false);
+        }
+      });
     });
 
     // Who of these people is online -- answered only for people I share a
@@ -161,7 +190,7 @@ function attach(server, opts = {}) {
     socket.on("chat:presence", async (ids, ack) => {
       if (typeof ack !== "function") return;
       try {
-        const peers = new Set(await conversationPeers(uid));
+        const peers = new Set(await peersOfAll(await identityReady));
         const list = (Array.isArray(ids) ? ids : []).slice(0, 500).map(Number).filter((id) => peers.has(id));
         ack({ online: list.filter(isOnline) });
       } catch (err) {
@@ -178,8 +207,9 @@ function attach(server, opts = {}) {
         const { openConversation, viewerIds } = require("../utils/chatCore");
         const conv = await openConversation(pool, uid, key); // throws if no access
         const ids = await viewerIds(pool, conv, Number.MAX_SAFE_INTEGER);
-        ids.filter((id) => id !== uid).forEach((id) =>
-          io.to(userChannel(id)).emit("chat:typing", { conversation: conv.key, userId: uid, typing })
+        const identity = await identityReady;
+        ids.filter((id) => !identity.includes(id)).forEach((id) =>
+          io.to(userChannel(id)).emit("chat:typing", { conversation: conv.key, userId: conv.me, typing })
         );
       } catch (err) {
         // No access / bad key: silently ignored (never reveals whether a conversation exists).
@@ -187,7 +217,7 @@ function attach(server, opts = {}) {
     });
 
     try {
-      const { rows } = await pool.query("SELECT room_id FROM chat_room_members WHERE user_id = ?", [socket.userId]);
+      const { rows } = await pool.query("SELECT room_id FROM chat_room_members WHERE user_id IN (?)", [await identityReady]);
       rows.forEach((r) => socket.join(roomChannel(r.room_id)));
     } catch (err) {
       console.error("[chatSocket] Failed to auto-join rooms for user", socket.userId, err.message);
@@ -204,8 +234,8 @@ function attach(server, opts = {}) {
     socket.on("joinRoom", async (roomId) => {
       try {
         const { rows } = await pool.query(
-          "SELECT 1 FROM chat_room_members WHERE room_id = ? AND user_id = ?",
-          [roomId, socket.userId]
+          "SELECT 1 FROM chat_room_members WHERE room_id = ? AND user_id IN (?)",
+          [roomId, await identityReady]
         );
         if (rows.length) socket.join(roomChannel(roomId));
       } catch (err) {
@@ -259,7 +289,7 @@ async function evictMember(io, roomId, userId) {
   const channel = roomChannel(roomId);
   const sockets = await io.in(channel).fetchSockets();
   sockets.forEach((s) => {
-    if (s.userId === userId) s.leave(channel);
+    if (s.userId === userId || (s.identity || []).includes(Number(userId))) s.leave(channel);
   });
 }
 

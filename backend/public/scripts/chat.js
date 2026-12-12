@@ -736,9 +736,9 @@
       if (S.active === conversation) renderMessages();
     });
     socket.on("chat:hidden", ({ conversation, id, unread }) => dropMessage(conversation, Number(id), unread));
-    socket.on("chat:read", ({ conversation, userId, upTo, unread }) => {
+    socket.on("chat:read", ({ conversation, userId, self, upTo, unread }) => {
       const c = convOf(conversation);
-      if (Number(userId) === S.me.id) {
+      if (self || Number(userId) === S.me.id) {
         if (c && typeof unread === "number") { c.unread = unread; renderList(); renderBadge(); }
         return;
       }
