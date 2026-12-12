@@ -261,8 +261,17 @@ const ALLOWED_CHAT_ATTACHMENT_TYPES = new Set([
   "image/jpeg",
   "image/png",
   "image/webp",
+  "image/gif",
   "application/zip",
   "application/x-zip-compressed",
+  // Voice notes recorded in the chat, and audio files.
+  "audio/webm",
+  "audio/ogg",
+  "audio/mp4",
+  "audio/x-m4a",
+  "audio/mpeg",
+  "audio/wav",
+  "audio/x-wav",
 ]);
 const chatAttachmentUpload = multer({
   storage: makeDiskStorage("chat"),
@@ -294,6 +303,6 @@ module.exports = {
   // Every other upload route (admin/designer/profile/supervisor) uses
   // multer's callback style instead and calls checkFileContent(...)
   // directly inline -- see those routes for the equivalent check.
-  checkChatAttachmentContent: requireValidFileContent(["pdf", "office", "image", "zip"]),
+  checkChatAttachmentContent: requireValidFileContent(["pdf", "office", "image", "zip", "voice", "media"]),
   optimizeChatAttachmentImage: optimizeUploadedImage(1600),
 };

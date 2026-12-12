@@ -92,7 +92,14 @@ async function peersOfAll(ids) {
 async function announcePresence(io, userId, online) {
   try {
     const peers = await conversationPeers(userId);
-    sendTo(io, peers, "chat:presence", { userId: Number(userId), online });
+    // 050: going offline also records "last seen" and tells it to the peers.
+    let lastSeen;
+    if (!online) {
+      const core = require("../utils/chatCore");
+      await core.touchLastSeen(pool, [Number(userId)]).catch(() => {});
+      lastSeen = (await core.lastSeenOf(pool, [Number(userId)]).catch(() => new Map())).get(Number(userId));
+    }
+    sendTo(io, peers, "chat:presence", { userId: Number(userId), online, ...(lastSeen ? { lastSeen } : {}) });
   } catch (err) {
     console.error("[chatSocket] presence failed:", err.message);
   }
@@ -150,6 +157,8 @@ function attach(server, opts = {}) {
   bus
     .start(io, { channel: userChannel, onlineIds: () => [...onlineSockets.keys()] })
     .catch((err) => console.error("[bus] start failed:", err.message));
+  // Which chat migrations are installed (last seen needs 050), known before the first API call.
+  require("../utils/chatCore").chatFeatures(pool).catch(() => {});
 
   io.use(async (socket, next) => {
     const token = socket.handshake.auth && socket.handshake.auth.token;
@@ -238,7 +247,11 @@ function attach(server, opts = {}) {
         const list = asked.filter((id) => peers.has(id));
         const here = list.filter(isOnline);
         const elsewhere = await bus.onlineElsewhere(list.filter((id) => !isOnline(id)));
-        ack({ online: [...here, ...elsewhere] });
+        const online = [...here, ...elsewhere];
+        // 050: when the others were last online (people never seen: left out).
+        const offline = list.filter((id) => !online.includes(id));
+        const seen = await require("../utils/chatCore").lastSeenOf(pool, offline).catch(() => new Map());
+        ack({ online, lastSeen: Object.fromEntries(seen) });
         slowLog("presence ask", t0);
       } catch (err) {
         ack({ online: [] });
