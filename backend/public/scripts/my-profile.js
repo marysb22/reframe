@@ -319,7 +319,7 @@
   const CARDS = {
     tot: [
       {
-        id: "personal", icon: "fa-user", title: "personal", sub: "personalHint",
+        id: "personal", icon: "fa-user", title: "personal", sub: "personalHint", cv: true,
         fields: [
           { k: "full_name", label: "fullName", req: true, max: 255, auto: "name" },
           { k: "phone", label: "phone", type: "tel", max: 50 },
@@ -343,7 +343,7 @@
         ],
       },
       {
-        id: "education", icon: "fa-book-open", title: "education", sub: "educationHint",
+        id: "education", icon: "fa-book-open", title: "education", sub: "educationHint", cv: true,
         fields: [
           { k: "highestDegree", label: "degree", max: 255, ph: "degreePh" },
           { k: "institution", label: "institution", max: 255 },
@@ -494,8 +494,6 @@ html[data-theme="dark"] .mp-btn.primary{color:#0D1716}
 .mp-complete.done .mp-complete-label{color:var(--mp-success)}
 .mp-complete.done .mp-meter{display:none}
 /* layout */
-.mp-grid{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:20px;align-items:start}
-.mp-side{display:grid;gap:20px}
 /* personal: view */
 .mp-dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 24px;margin:0}
 .mp-dl > div{padding:13px 0;border-bottom:1px solid var(--mp-border-soft);min-width:0}
@@ -562,6 +560,29 @@ textarea.mp-input{min-height:120px;resize:vertical;line-height:1.55}
 .mp-upbar{margin-top:10px}
 .mp-upbar .mp-bar{height:6px}
 .mp-upbar small{display:block;margin-top:6px;color:var(--mp-muted);font-size:12px}
+/* stacked layout (old structure): full-width cards, filled 2-column grid */
+.mp-stack{display:grid;gap:20px;min-width:0}
+.mp-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 20px}
+.mp-fv{min-width:0}
+.mp-fv.full{grid-column:1 / -1}
+.mp-fv .lbl{display:block;font-size:12.5px;font-weight:600;color:var(--mp-muted);margin-bottom:6px}
+.mp-fv .val{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:42px;padding:9px 12px;border-radius:10px;background:var(--mp-surface-2);border:1px solid var(--mp-border-soft);font-size:14px;overflow-wrap:anywhere}
+.mp-fv .val.multi{align-items:flex-start;white-space:pre-line;line-height:1.55}
+.mp-fv .val .txt{min-width:0}
+.mp-fv .val.empty .txt{color:var(--mp-faint)}
+.mp-fv .val .mp-link{flex:none}
+.mp-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:16px}
+.mp-stats > div{padding:12px 14px;border-radius:12px;background:var(--mp-surface-2);border:1px solid var(--mp-border-soft);min-width:0}
+.mp-stats .lbl{display:block;font-size:12px;color:var(--mp-muted);margin-bottom:4px}
+.mp-stats strong{font-size:14px;overflow-wrap:anywhere}
+#mp-training .mp-progress{margin:0}
+#mp-training .mp-progress-top{justify-content:flex-end;margin-bottom:6px}
+.mp-cvblock{margin-top:18px;padding-top:16px;border-top:1px solid var(--mp-border-soft)}
+.mp-cvblock .mp-file{flex-wrap:wrap}
+.mp-cvblock .mp-file-actions{margin:0 0 0 auto}
+.mp[dir="rtl"] .mp-cvblock .mp-file-actions{margin:0 auto 0 0}
+.mp-cvblock .mp-drop{padding:16px}
+@media (max-width:760px){.mp-fields{grid-template-columns:minmax(0,1fr)}.mp-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.mp-cvblock .mp-file-actions{margin:6px 0 0;width:100%}}
 /* multi-card main column (trainee) */
 .mp-main{display:grid;gap:20px;min-width:0}
 .mp-card-head .mp-head-end{display:flex;align-items:center;gap:8px;flex:none}
@@ -592,9 +613,7 @@ input[type="date"].mp-input{min-height:42px}
 .mp-skel{padding:60px 20px;text-align:center;color:var(--mp-muted)}
 .mp-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 /* responsive */
-@media (max-width:1100px){.mp-grid{grid-template-columns:minmax(0,1fr)}.mp-side{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:760px){
- .mp-side{grid-template-columns:minmax(0,1fr)}
  .mp-hero{grid-template-columns:auto minmax(0,1fr);padding:20px;gap:14px 16px}
  .mp-avatar,.mp-avatar-img{width:76px;height:76px}
  .mp-avatar{grid-row:auto}
@@ -812,7 +831,7 @@ input[type="date"].mp-input{min-height:42px}
       }
       const p = state.profile;
       const main = cards.map((c, i) => cardHtml(c, p, i === cards.length - 1)).join("");
-      root.innerHTML = heroHtml(p) + `<div class="mp-grid"><div class="mp-main">${main}</div><aside class="mp-side">${isTraining ? trainingHtml(p) : ""}${documentsHtml(p)}</aside></div>`;
+      root.innerHTML = heroHtml(p) + `<div class="mp-stack">${isTraining ? trainingHtml(p) : ""}${main}</div>`;
     }
 
     function heroHtml(p) {
@@ -910,7 +929,23 @@ input[type="date"].mp-input{min-height:42px}
     function emergencyMissing(p) {
       return !(p.emergencyContactName && p.emergencyContactRelationship && p.emergencyContactPhone);
     }
+    // Two columns, never a half-empty row: a half-width field that has no
+    // partner next to it (followed by a full-width one, or last) spans both.
+    function packFull(fields) {
+      let col = 0;
+      return fields.map((f, i) => {
+        let full = !!f.full;
+        if (!full) {
+          const next = fields[i + 1];
+          if (col === 0 && (!next || next.full)) full = true;
+          col = full ? 0 : (col + 1) % 2;
+        } else col = 0;
+        return full;
+      });
+    }
     function cardHtml(card, p, isLast) {
+      const fullAt = packFull(card.fields);
+      const cvBlock = card.cv ? cvBlockHtml(p) : "";
       const pending = readPending();
       const pendingHtml = pending
         ? `<div class="mp-pending"><i class="fa fa-envelope-circle-check"></i><span>${esc(t("pendingEmail", { email: pending.email, min: 60 }))}</span></div>`
@@ -927,24 +962,26 @@ input[type="date"].mp-input{min-height:42px}
           ? `<div class="mp-warn" role="note"><i class="fa fa-triangle-exclamation"></i><span>${esc(t("emMissing"))}<button type="button" class="mp-link" data-a="edit" data-k="emergencyContactName">${esc(t("addEmergency"))}</button></span></div>`
           : "";
         const rows = card.fields.map((f, i) => {
-          const last = i === card.fields.length - 1 ? " last" : "";
+          const cls = fullAt[i] ? "mp-fv full" : "mp-fv";
           if (f.special === "email") {
             const v = p.email;
-            return `<div class="full${last}"><dt>${esc(t("email"))}</dt><dd class="${v ? "" : "empty"}">${v ? `<span class="mp-ltr">${esc(v)}</span>` : esc(t("notSet"))}${emailAction}${pendingHtml}</dd></div>`;
+            return `<div class="${cls}"><span class="lbl">${esc(t("email"))}</span><div class="val ${v ? "" : "empty"}"><span class="txt">${v ? `<span class="mp-ltr">${esc(v)}</span>` : esc(t("notSet"))}</span>${emailAction}</div>${pendingHtml}</div>`;
           }
           const v = viewValue(f, p);
           const ltr = f.type === "tel" || f.type === "date";
-          return `<div class="${f.full ? "full" : ""}${last}"><dt>${esc(t(f.label))}</dt><dd class="${v ? "" : "empty"}" ${v && !ltr ? 'dir="auto"' : ""}>${v ? (f.type === "tel" ? `<span class="mp-ltr">${esc(v)}</span>` : esc(v)) : esc(t("notSet"))}</dd></div>`;
+          const multi = f.type === "textarea" ? " multi" : "";
+          return `<div class="${cls}"><span class="lbl">${esc(t(f.label))}</span><div class="val${multi} ${v ? "" : "empty"}" ${v && !ltr ? 'dir="auto"' : ""}><span class="txt">${v ? (f.type === "tel" ? `<span class="mp-ltr">${esc(v)}</span>` : esc(v)) : esc(t("notSet"))}</span></div></div>`;
         }).join("");
         return `
         <section class="mp-card" id="mp-${card.id}">
           ${head(card.icon, editBtn)}
           ${warn}
-          <dl class="mp-dl">${rows}</dl>
+          <div class="mp-fields">${rows}</div>
+          ${cvBlock}
         </section>`;
       }
 
-      const fields = card.fields.map((f) => {
+      const fields = card.fields.map((f, i) => {
         if (f.special === "email") {
           return `
           <div class="mp-field full" data-f="email">
@@ -953,7 +990,7 @@ input[type="date"].mp-input{min-height:42px}
           </div>`;
         }
         return `
-          <div class="mp-field ${f.full ? "full" : ""} ${state.errors[f.k] ? "invalid" : ""}" data-f="${f.k}">
+          <div class="mp-field ${fullAt[i] ? "full" : ""} ${state.errors[f.k] ? "invalid" : ""}" data-f="${f.k}">
             <label for="mp-${f.k}"><span>${esc(t(f.label))}${f.req ? ' <span class="req" aria-hidden="true">*</span>' : ""}</span></label>
             ${inputHtml(f)}
             <div class="mp-err" id="mp-${f.k}-err">${esc(state.errors[f.k] || "")}</div>
@@ -971,6 +1008,7 @@ input[type="date"].mp-input{min-height:42px}
       <section class="mp-card" id="mp-${card.id}">
         ${head(card.id === "personal" ? "fa-user-pen" : card.icon)}
         <form class="mp-form" novalidate data-form="${card.id}">${fields}</form>
+        ${cvBlock}
         ${actions}
       </section>`;
     }
@@ -991,18 +1029,19 @@ input[type="date"].mp-input{min-height:42px}
       <section class="mp-card" id="mp-training">
         ${head}
         <div class="mp-progress">
-          <div class="mp-progress-top"><strong>${esc(tr.label)}</strong><span>${esc(t("progress", { n: tr.pct }))}</span></div>
+          <div class="mp-progress-top"><span>${esc(t("progress", { n: tr.pct }))}</span></div>
           <div class="mp-segs" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${tr.pct}" aria-label="${esc(t("training"))}">${segs}</div>
         </div>
-        <dl class="mp-rows">
-          <div><dt>${esc(t("startDate"))}</dt><dd>${esc(fmtDate(p.trainingStartDate))}</dd></div>
-          <div><dt>${esc(t("duration"))}</dt><dd>${esc(yearsText(tr.n))}</dd></div>
-          <div><dt>${esc(t("endDate"))}</dt><dd>${esc(fmtDate(p.trainingEndDate))}</dd></div>
-        </dl>
+        <div class="mp-stats">
+          <div><span class="lbl">${esc(t("startDate"))}</span><strong>${esc(fmtDate(p.trainingStartDate))}</strong></div>
+          <div><span class="lbl">${esc(t("duration"))}</span><strong>${esc(yearsText(tr.n))}</strong></div>
+          <div><span class="lbl">${esc(t("endDate"))}</span><strong>${esc(fmtDate(p.trainingEndDate))}</strong></div>
+          <div><span class="lbl">${esc(t("status"))}</span><strong>${esc(tr.label)}</strong></div>
+        </div>
       </section>`;
     }
 
-    function documentsHtml(p) {
+    function cvBlockHtml(p) {
       const progress =
         state.cvProgress != null
           ? `<div class="mp-upbar"><div class="mp-bar"><span style="width:${state.cvProgress}%"></span></div><small>${esc(t("uploading", { n: state.cvProgress }))}</small></div>`
@@ -1014,11 +1053,11 @@ input[type="date"].mp-input{min-height:42px}
           <div class="mp-file">
             <div class="mp-file-ic"><i class="fa fa-file-pdf"></i></div>
             <div class="mp-file-txt"><strong>${esc(t("cv"))}</strong><span>${esc(meta)}</span></div>
-          </div>
           <div class="mp-file-actions">
             <a class="mp-btn secondary sm" href="${esc(cvUrl(p.cvFile))}" target="_blank" rel="noopener"><i class="fa fa-up-right-from-square"></i> ${esc(t("view"))}</a>
             <button type="button" class="mp-btn secondary sm" data-a="cv-pick" ${state.cvProgress != null ? "disabled" : ""}><i class="fa fa-arrow-up-from-bracket"></i> ${esc(t("replace"))}</button>
             <button type="button" class="mp-btn danger-ghost sm" data-a="cv-remove" ${state.cvProgress != null ? "disabled" : ""}><i class="fa fa-trash-can"></i> ${esc(t("remove"))}</button>
+          </div>
           </div>${progress}`;
       } else {
         body = `
@@ -1028,11 +1067,7 @@ input[type="date"].mp-input{min-height:42px}
             <span>${esc(t("uploadCvHint"))}</span>
           </div>${progress}`;
       }
-      return `
-      <section class="mp-card" id="mp-documents">
-        <div class="mp-card-head"><h3 class="mp-card-title"><i class="fa fa-folder-open"></i>${esc(t("documents"))}</h3></div>
-        ${body}
-      </section>`;
+      return `<div class="mp-cvblock" id="mp-documents">${body}</div>`;
     }
 
     // ---- editing ----
