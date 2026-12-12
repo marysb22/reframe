@@ -720,18 +720,27 @@
       startPolling();
       return;
     }
-    // Polling first, then upgrade to WebSocket -- socket.io's default, which
-    // works on every network. ["websocket", "polling"] never fell back to
-    // polling when a network (mobile data, some Wi-Fi) blocks WebSockets
-    // (socket.io 4.8 needs tryAllTransports for that): the live connection
-    // never came up there, so no online status, no typing, and messages only
-    // every 20 s.
+    // WebSocket first: one connection that stays on one server copy (the
+    // host can run several, and polling requests can land on different
+    // copies). tryAllTransports falls back to polling when a network
+    // refuses WebSockets; a network that holds them open without answering
+    // ends in connect_error after `timeout`, and the retry then starts with
+    // polling (socket.io's documented fallback).
     const socket = window.io(window.API_BASE, {
       auth: { token: getToken() },
-      transports: ["polling", "websocket"],
+      transports: ["websocket", "polling"],
       tryAllTransports: true,
+      timeout: 6000,
       reconnectionDelayMax: 5000,
     });
+    // The host stops a server copy after 5 minutes without an HTTP request
+    // (an open WebSocket does not count), which cut everyone's live chat.
+    // A tiny request every minute while chat is open keeps it running.
+    if (!S.keepAlive) {
+      S.keepAlive = setInterval(() => {
+        fetch(window.API_BASE + "/api/health", { cache: "no-store" }).catch(() => {});
+      }, 60 * 1000);
+    }
     S.socket = socket;
     let everConnected = false;
     socket.on("connect", () => {
@@ -747,7 +756,11 @@
       if (everConnected) $("conn").hidden = false;
       startPolling();
     });
-    socket.on("connect_error", () => startPolling());
+    socket.on("connect_error", (err) => {
+      // Not a refused login: the transport itself failed -- retry with polling first.
+      if (!/auth|session|active/i.test((err && err.message) || "")) socket.io.opts.transports = ["polling", "websocket"];
+      startPolling();
+    });
     socket.on("chat:message", onLiveMessage);
     socket.on("chat:update", ({ conversation, message }) => {
       if (!S.threads.has(conversation)) return afterUpdate(conversation, message);

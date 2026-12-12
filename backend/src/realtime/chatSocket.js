@@ -32,9 +32,20 @@ const { Server } = require("socket.io");
 const jwt = require("jsonwebtoken");
 const config = require("../config");
 const { pool } = require("../db");
+const bus = require("./bus");
 
 function userChannel(userId) {
   return `user:${userId}`;
+}
+
+/** Every live event to a user goes through here: delivered to their sockets
+ *  on this server copy, and shared through the bus with the other copies
+ *  (Hostinger can run several; see bus.js). */
+function sendTo(io, userIds, event, payload) {
+  const ids = [...new Set(userIds.map(Number).filter(Boolean))];
+  if (!ids.length) return;
+  ids.forEach((id) => io.to(userChannel(id)).emit(event, payload));
+  bus.publish(ids, event, payload);
 }
 
 // Superseded by userChannel for delivery (see the module comment above),
@@ -81,7 +92,7 @@ async function peersOfAll(ids) {
 async function announcePresence(io, userId, online) {
   try {
     const peers = await conversationPeers(userId);
-    peers.forEach((p) => io.to(userChannel(p)).emit("chat:presence", { userId: Number(userId), online }));
+    sendTo(io, peers, "chat:presence", { userId: Number(userId), online });
   } catch (err) {
     console.error("[chatSocket] presence failed:", err.message);
   }
@@ -133,6 +144,10 @@ function attach(server, opts = {}) {
     },
   });
 
+  bus
+    .start(io, { channel: userChannel, onlineIds: () => [...onlineSockets.keys()] })
+    .catch((err) => console.error("[bus] start failed:", err.message));
+
   io.use(async (socket, next) => {
     const token = socket.handshake.auth && socket.handshake.auth.token;
     if (!token) return next(new Error("Not authenticated"));
@@ -178,7 +193,10 @@ function attach(server, opts = {}) {
       ids.forEach((id) => {
         const count = (onlineSockets.get(id) || 0) + 1;
         onlineSockets.set(id, count);
-        if (count === 1) announcePresence(io, id, true);
+        if (count === 1) {
+          bus.markOnline(id);
+          announcePresence(io, id, true);
+        }
       });
       return ids;
     });
@@ -189,7 +207,11 @@ function attach(server, opts = {}) {
         if (left > 0) onlineSockets.set(id, left);
         else {
           onlineSockets.delete(id);
-          announcePresence(io, id, false);
+          // Still connected to another server copy (another device/place):
+          // stays online for everyone.
+          bus.markOffline(id)
+            .then(() => bus.onlineElsewhere([id]))
+            .then((elsewhere) => { if (!elsewhere.has(id) && !isOnline(id)) announcePresence(io, id, false); });
         }
       });
     });
@@ -211,7 +233,9 @@ function attach(server, opts = {}) {
         }
         const peers = socket.peers.set;
         const list = asked.filter((id) => peers.has(id));
-        ack({ online: list.filter(isOnline) });
+        const here = list.filter(isOnline);
+        const elsewhere = await bus.onlineElsewhere(list.filter((id) => !isOnline(id)));
+        ack({ online: [...here, ...elsewhere] });
         slowLog("presence ask", t0);
       } catch (err) {
         ack({ online: [] });
@@ -245,9 +269,7 @@ function attach(server, opts = {}) {
           socket.typingTargets.set(key, target);
           if (socket.typingTargets.size > 50) socket.typingTargets.delete(socket.typingTargets.keys().next().value);
         }
-        target.ids.forEach((id) =>
-          io.to(userChannel(id)).emit("chat:typing", { conversation: target.key, userId: target.me, typing })
-        );
+        sendTo(io, target.ids, "chat:typing", { conversation: target.key, userId: target.me, typing });
         slowLog("typing relay", t0);
       } catch (err) {
         // No access / bad key: silently ignored (never reveals whether a conversation exists).
@@ -302,11 +324,7 @@ async function broadcastMessage(io, roomId, message) {
   const { rows } = v048
     ? await pool.query("SELECT user_id FROM chat_room_members WHERE room_id = ? AND COALESCE(history_from_message_id, 0) < ?", [roomId, Number(message.id) || 0])
     : await pool.query("SELECT user_id FROM chat_room_members WHERE room_id = ?", [roomId]);
-  rows.forEach((r) => {
-    if (Number(r.user_id) !== Number(message.senderId)) {
-      io.to(userChannel(r.user_id)).emit("newMessage", { roomId, message });
-    }
-  });
+  sendTo(io, rows.map((r) => r.user_id).filter((id) => Number(id) !== Number(message.senderId)), "newMessage", { roomId, message });
 }
 
 /** Called by profile.js/supervisor.js right after persisting a direct
@@ -314,7 +332,7 @@ async function broadcastMessage(io, roomId, message) {
  *  recipient, known directly by the caller, so no membership lookup is
  *  needed at all). */
 async function broadcastDirectMessage(io, recipientId, message) {
-  io.to(userChannel(recipientId)).emit("newDirectMessage", { message });
+  sendTo(io, [recipientId], "newDirectMessage", { message });
 }
 
 /** Called by chatRooms.js right after removing a Group Chat member, so
@@ -335,7 +353,7 @@ async function evictMember(io, roomId, userId) {
  *  Callers pass ids already filtered by membership + history rule. */
 function emitToUsers(io, userIds, event, payload) {
   if (!io) return;
-  [...new Set(userIds.map(Number))].forEach((id) => io.to(userChannel(id)).emit(event, payload));
+  sendTo(io, userIds, event, payload);
 }
 
 module.exports = { attach, broadcastMessage, broadcastDirectMessage, evictMember, emitToUsers, isOnline };
