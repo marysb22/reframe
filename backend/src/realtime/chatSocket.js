@@ -49,6 +49,10 @@ function roomChannel(roomId) {
 // Online = at least one open socket. No "last seen" is stored or sent
 // (approved decision). Kept in memory for this one server process.
 const onlineSockets = new Map(); // userId -> number of open sockets
+// Production diagnostics: a live-chat step slower than this is logged
+// (duration + step name only, no content).
+const SLOW_SOCKET_MS = 1000;
+const slowLog = (step, t0) => { const ms = Date.now() - t0; if (ms >= SLOW_SOCKET_MS) console.warn(`[slow-socket] ${ms}ms ${step}`); };
 const isOnline = (id) => (onlineSockets.get(Number(id)) || 0) > 0;
 
 /** Everyone who shares a conversation with userId (DM partner still allowed, room co-members). */
@@ -155,6 +159,7 @@ function attach(server, opts = {}) {
     // socket also receives (and is online as) every Group account of theirs.
     // Handlers below wait for it, so nothing sent right after connecting is lost.
     socket.identity = [uid];
+    const tConnect = Date.now();
     const identityReady = (async () => {
       try {
         const { chatIdentity } = require("../utils/chatCore");
@@ -164,6 +169,7 @@ function attach(server, opts = {}) {
         return [uid];
       }
     })().then((ids) => {
+      slowLog("connect (identity)", tConnect);
       socket.identity = ids;
       ids.forEach((id) => socket.join(userChannel(id)));
       ids.forEach((id) => {
@@ -189,10 +195,12 @@ function attach(server, opts = {}) {
     // conversation with (others are simply left out).
     socket.on("chat:presence", async (ids, ack) => {
       if (typeof ack !== "function") return;
+      const t0 = Date.now();
       try {
         const peers = new Set(await peersOfAll(await identityReady));
         const list = (Array.isArray(ids) ? ids : []).slice(0, 500).map(Number).filter((id) => peers.has(id));
         ack({ online: list.filter(isOnline) });
+        slowLog("presence ask", t0);
       } catch (err) {
         ack({ online: [] });
       }
@@ -205,12 +213,14 @@ function attach(server, opts = {}) {
         const typing = !!(payload && payload.typing);
         if (typing ? !typingAllowed(socket, key) : !stopAllowed(socket)) return;
         const { openConversation, viewerIds } = require("../utils/chatCore");
+        const t0 = Date.now();
         const conv = await openConversation(pool, uid, key); // throws if no access
         const ids = await viewerIds(pool, conv, Number.MAX_SAFE_INTEGER);
         const identity = await identityReady;
         ids.filter((id) => !identity.includes(id)).forEach((id) =>
           io.to(userChannel(id)).emit("chat:typing", { conversation: conv.key, userId: conv.me, typing })
         );
+        slowLog("typing relay", t0);
       } catch (err) {
         // No access / bad key: silently ignored (never reveals whether a conversation exists).
       }

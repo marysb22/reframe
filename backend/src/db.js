@@ -57,10 +57,18 @@ pool.on("error", (err) => {
  * `rows[0].id` off an `INSERT ... RETURNING id` now reads `insertId`
  * instead (see route files for the actual conversions).
  */
+// Slow-query log (production diagnostics): any query slower than
+// DB_SLOW_MS (default 700 ms) is logged with its duration and the start of
+// its SQL text -- never its parameters, so no personal data is written.
+const SLOW_MS = Number(process.env.DB_SLOW_MS) || 700;
+const sqlHead = (sql) => String(sql).replace(/\s+/g, " ").trim().slice(0, 180);
 function wrap(connOrPool) {
   return {
     query: async (sql, params) => {
+      const t0 = Date.now();
       const [result] = await connOrPool.query(sql, params);
+      const ms = Date.now() - t0;
+      if (ms >= SLOW_MS) console.warn(`[slow-query] ${ms}ms ${sqlHead(sql)}`);
       if (Array.isArray(result)) {
         return { rows: result };
       }
@@ -89,7 +97,11 @@ function wrap(connOrPool) {
  * removing it here doesn't change any actual access-control behavior.
  */
 async function getRequestClient() {
+  const t0 = Date.now();
   const conn = await pool.getConnection();
+  const waited = Date.now() - t0;
+  // Every connection busy (the pool has 10): requests queue behind slow ones.
+  if (waited >= 500) console.warn(`[db-pool] waited ${waited}ms for a free connection`);
   await conn.beginTransaction();
   return wrap(conn);
 }
