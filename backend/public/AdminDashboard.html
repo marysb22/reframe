@@ -3858,6 +3858,7 @@
     <tr>
       <td>${escapeHtml(t.full_name)}</td>
       <td>${escapeHtml(t.member_code)}</td>
+      <td>${t.cohort_name ? escapeHtml(t.cohort_name) : '<span class="hint" style="margin:0;">&mdash;</span>'}</td>
       <td>
         <span>${(t.tots || []).map((x) => escapeHtml(x.full_name)).join(", ") || "&mdash;"}</span>
         <button class="icon-btn" title="Reassign TOT(s)" onclick="openTraineeTotsModal(${t.id}, ${g.id})"><i class="fa fa-pen"></i></button>
@@ -3868,19 +3869,31 @@
     </tr>`
                 )
                 .join("") :
-                '<tr><td colspan="6" class="empty-state">No trainees.</td></tr>';
+                '<tr><td colspan="7" class="empty-state">No trainees.</td></tr>';
 
             wrap.innerHTML = `
     <div class="group-header">
       <div style="flex:1;min-width:200px;">
         <div id="gdNameView" style="display:flex;align-items:center;gap:10px;">
           <h3 style="margin:0;font-size:19px;">${escapeHtml(g.name)}</h3>
-          <button class="icon-btn" title="Rename group" onclick="startGroupRename()"><i class="fa fa-pen"></i></button>
+          <button class="icon-btn" title="Edit group (name, trainees' cohort)" onclick="startGroupRename()"><i class="fa fa-pen"></i></button>
         </div>
-        <div id="gdNameEdit" style="display:none;gap:8px;align-items:center;">
-          <input type="text" id="gdNameInput" value="${escapeHtml(g.name)}" style="max-width:260px;">
-          <button class="btn btn-sm" style="width:auto;margin-top:0;" onclick="saveGroupRename(${g.id})">Save</button>
-          <button class="btn btn-secondary btn-sm" style="width:auto;margin-top:0;" onclick="cancelGroupRename()">Cancel</button>
+        ${g.trainees.length ? `<p class="hint" id="gdCohortSummary" style="margin:4px 0 0;">${escapeHtml(groupCohortSummary(g))}</p>` : ""}
+        <div id="gdNameEdit" style="display:none;flex-direction:column;gap:8px;max-width:420px;margin-top:6px;">
+          <label style="margin:0;font-size:12px;">Group name</label>
+          <input type="text" id="gdNameInput" value="${escapeHtml(g.name)}" style="margin:0;">
+          ${g.trainees.length ? `
+          <label style="margin:4px 0 0;font-size:12px;">Trainees' cohort <span style="font-weight:400;color:var(--faint);">(applied to the trainees of this group)</span></label>
+          <input type="text" id="gdCohortInput" value="${escapeHtml(groupMainCohort(g))}" placeholder="e.g. 2026A" dir="auto" maxlength="100" autocomplete="off" style="margin:0;">
+          <div style="display:flex;flex-direction:row;gap:8px;align-items:center;">
+            <input type="checkbox" id="gdCohortOverwrite" style="width:auto;flex:0 0 auto;margin:0;" ${groupCohortMixed(g) ? "" : "checked"}>
+            <label for="gdCohortOverwrite" style="margin:0;font-weight:400;font-size:12.5px;cursor:pointer;">Apply to every trainee, also those who already have a different cohort</label>
+          </div>
+          <div class="field-hint" style="margin:0;">Free text -- a cohort name that doesn't exist yet is created automatically. Leave it as it is to keep the trainees' cohorts unchanged.</div>` : ""}
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-sm" id="gdSaveBtn" style="width:auto;margin-top:0;" onclick="saveGroupRename(${g.id})">Save</button>
+            <button class="btn btn-secondary btn-sm" style="width:auto;margin-top:0;" onclick="cancelGroupRename()">Cancel</button>
+          </div>
         </div>
         <p class="hint" style="margin:4px 0 0;">Created ${new Date(g.createdAt).toLocaleDateString()}</p>
       </div>
@@ -3908,7 +3921,7 @@
       </div>
     </div>
     <table>
-      <thead><tr><th>Name</th><th>ID</th><th>Assigned TOT(s)</th><th>Status</th><th>Account Status</th><th></th></tr></thead>
+      <thead><tr><th>Name</th><th>ID</th><th>Cohort</th><th>Assigned TOT(s)</th><th>Status</th><th>Account Status</th><th></th></tr></thead>
       <tbody>${traineesRows}</tbody>
     </table>
 
@@ -4318,22 +4331,77 @@ document.getElementById("traineeTotsForm").addEventListener("submit", async (e) 
   }
 });
 
+// Trainees' cohorts of a Group: count per cohort name ("" = none yet).
+function groupCohortCounts(g) {
+  const m = new Map();
+  for (const t of g.trainees) { const k = t.cohort_name || ""; m.set(k, (m.get(k) || 0) + 1); }
+  return m;
+}
+/** The cohort most trainees have (prefills Edit Group), or "" if none has one. */
+function groupMainCohort(g) {
+  let best = "", n = 0;
+  for (const [k, c] of groupCohortCounts(g)) if (k && c > n) { best = k; n = c; }
+  return best;
+}
+/** Trainees have different cohorts (not counting "none yet"). */
+function groupCohortMixed(g) {
+  return [...groupCohortCounts(g).keys()].filter(Boolean).length > 1;
+}
+function groupCohortSummary(g) {
+  const counts = groupCohortCounts(g);
+  const none = counts.get("") || 0;
+  const named = [...counts].filter(([k]) => k).sort((a, b) => b[1] - a[1]);
+  const total = g.trainees.length;
+  if (!named.length) return `Trainees' cohort: not set yet (${total} trainee${total === 1 ? "" : "s"}) -- click the pen to set it for all.`;
+  const list = named.length === 1 && !none ? named[0][0] : named.map(([k, c]) => `${k} (${c})`).join(", ");
+  return `Trainees' cohort: ${list}${none ? ` -- ${none} without a cohort` : ""}`;
+}
 function startGroupRename() {
   document.getElementById("gdNameView").style.display = "none";
   document.getElementById("gdNameEdit").style.display = "flex";
+  const sum = document.getElementById("gdCohortSummary");
+  if (sum) sum.style.display = "none";
 }
 function cancelGroupRename() {
   document.getElementById("gdNameEdit").style.display = "none";
   document.getElementById("gdNameView").style.display = "flex";
+  const sum = document.getElementById("gdCohortSummary");
+  if (sum) sum.style.display = "";
 }
+// Edit Group: the name and, in the same Save, the trainees' cohort
+// (PATCH /admin/groups/:id/cohort -- fills trainees without a cohort; with
+// the box ticked, every trainee of the Group gets it).
 async function saveGroupRename(groupId) {
+  const g = allGroups.find((x) => x.id === groupId);
   const name = document.getElementById("gdNameInput").value.trim();
   if (!name) return showToast("Group name is required", "error");
-  const result = await apiRequest(`/admin/groups/${groupId}`, { method: "PATCH", body: JSON.stringify({ name }) });
-  if (!result) return;
-  showSuccessNotification("Group Updated", "The group information has been updated successfully.");
-  await loadGroups();
-  renderGroupDetail();
+  const cohortInput = document.getElementById("gdCohortInput");
+  const cohort = cohortInput ? cohortInput.value.trim() : "";
+  const overwrite = !!(document.getElementById("gdCohortOverwrite") || {}).checked;
+  const nameChanged = !g || name !== g.name;
+  // Only touch cohorts when there is something to do: a cohort typed and
+  // some trainee doesn't have it yet (with "every trainee") or has none.
+  const cohortChange = !!cohort && !!g && g.trainees.some((t) => (overwrite ? t.cohort_name !== cohort : !t.cohort_name));
+  if (!nameChanged && !cohortChange) { cancelGroupRename(); return; }
+  const btn = document.getElementById("gdSaveBtn");
+  if (btn) btn.disabled = true;
+  try {
+    if (nameChanged) {
+      const result = await apiRequest(`/admin/groups/${groupId}`, { method: "PATCH", body: JSON.stringify({ name }) });
+      if (!result) return;
+    }
+    let msg = "The group information has been updated successfully.";
+    if (cohortChange) {
+      const r = await apiRequest(`/admin/groups/${groupId}/cohort`, { method: "PATCH", body: JSON.stringify({ cohort, overwrite }) });
+      if (!r) return;
+      msg = `${nameChanged ? "Name saved. " : ""}${r.updated} trainee${r.updated === 1 ? "" : "s"} now in cohort "${r.cohort}".`;
+    }
+    showSuccessNotification("Group Updated", msg);
+    await Promise.all([loadUsers(), loadGroups()]);
+    renderGroupDetail();
+  } finally {
+    if (btn && btn.isConnected) btn.disabled = false;
+  }
 }
 
 function confirmRemoveTrainerFromGroup(trainerId, name) {

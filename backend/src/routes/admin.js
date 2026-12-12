@@ -1081,7 +1081,10 @@ router.get(
     // trainee can be linked to more than one Trainer (ToT) at once (Create
     // Group, Create Member, Add Trainee, and Edit Member all support
     // selecting several).
-    const traineeExtraFields = `'lifecycle_status', member.lifecycle_status, 'tots', COALESCE((
+    // cohort_name: shown in the Group's trainee list and used to prefill the
+    // cohort field of Edit Group (a scalar subquery, MariaDB-safe).
+    const traineeExtraFields = `'lifecycle_status', member.lifecycle_status,
+      'cohort_name', (SELECT co.name FROM cohorts co WHERE co.id = member.cohort_id), 'tots', COALESCE((
       SELECT JSON_ARRAYAGG(JSON_OBJECT('id', tot.id, 'full_name', tot.full_name))
       FROM supervisor_students ss2
       JOIN supervisors tot ON tot.id = ss2.supervisor_id
