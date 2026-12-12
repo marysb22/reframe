@@ -265,9 +265,12 @@ async function main() {
     assertEqual((await request("POST", "/auth/login", null, { memberCode: "ZZMGMT", password: fx.password })).status, 401, "old one doesn't");
   });
   await test("Editing the profile from the Group B session edits the person (both accounts)", async () => {
+    // Email changes only through the confirmed email-change flow now (My
+    // Profile phase 1, see my-profile-phase1.test.js); set it directly here
+    // and send it back unchanged, the way every form does.
+    await pool.query("UPDATE supervisors SET email = 'zzmg-nadia@example.test' WHERE id = ?", [fx.mt]);
     const r = await request("PUT", "/profile/me", tokenB, {
       full_name: "ZZMG Nadia H. Haddad", email: "zzmg-nadia@example.test", phone: "+961 1 111", bio: "Bio", specialization: "Trauma & grief",
-      trainingStartDate: "2026-09-15", trainingDurationYears: 2,
     });
     assertEqual(r.status, 200, r.raw);
     const { rows } = await pool.query("SELECT id, full_name, phone, email FROM supervisors WHERE id IN (?, ?)", [fx.mt, fx.mtB]);

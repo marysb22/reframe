@@ -36,6 +36,8 @@ const EMAIL_UNAVAILABLE_MESSAGE =
   "Password reset via email is currently unavailable. Please contact your administrator for help resetting your password.";
 const NO_EMAIL_MESSAGE =
   "No email address is registered for this account, so a code can't be sent. Ask your administrator to add your email, then try again.";
+const AMBIGUOUS_EMAIL_MESSAGE =
+  "This email address is linked to more than one account. Please use your Member ID instead, or contact your administrator.";
 const SEND_FAILED_MESSAGE = "We couldn't send the email right now. Please try again in a few minutes.";
 
 /**
@@ -47,18 +49,27 @@ async function findUserByIdentifier(db, identifier) {
   const raw = String(identifier || "").trim();
   if (!raw) return null;
 
-  const { rows } = await db.query(
-    `SELECT uc.id, uc.role,
+  const SELECT = `SELECT uc.id, uc.role,
             COALESCE(a.email, sup.email, st.email, d.email) AS email
        FROM user_credentials uc
        LEFT JOIN admin_users a ON a.id = uc.id
        LEFT JOIN supervisors sup ON sup.id = uc.id
        LEFT JOIN students st ON st.id = uc.id
-       LEFT JOIN designers d ON d.id = uc.id
-      WHERE uc.member_code = ? OR COALESCE(a.email, sup.email, st.email, d.email) = ?`,
-    [raw.toUpperCase(), raw]
-  );
-  return rows[0] || null;
+       LEFT JOIN designers d ON d.id = uc.id`;
+
+  // A Member ID is unique, so it always wins outright.
+  const byCode = await db.query(`${SELECT} WHERE uc.member_code = ?`, [raw.toUpperCase()]);
+  if (byCode.rows.length) return byCode.rows[0];
+
+  // An email address used to resolve to rows[0] of every match -- with the
+  // same address on two accounts (e.g. a ToT and a trainee, which nothing
+  // prevented across role tables) that picked an arbitrary one, so the
+  // reset could target the wrong account. More than one match is now
+  // reported as ambiguous and no code is sent; the person uses their
+  // Member ID instead (always unique).
+  const byEmail = await db.query(`${SELECT} WHERE COALESCE(a.email, sup.email, st.email, d.email) = ? LIMIT 2`, [raw]);
+  if (byEmail.rows.length > 1) return { ambiguous: true };
+  return byEmail.rows[0] || null;
 }
 
 function generateCode() {
@@ -85,6 +96,9 @@ async function requestReset(db, { identifier, ip }) {
   const user = await findUserByIdentifier(db, identifier);
   if (!user) {
     return { message: GENERIC_SENT_MESSAGE };
+  }
+  if (user.ambiguous) {
+    return { status: 409, error: AMBIGUOUS_EMAIL_MESSAGE };
   }
   if (!user.email) {
     return { status: 400, error: NO_EMAIL_MESSAGE };
@@ -165,7 +179,7 @@ async function requestReset(db, { identifier, ip }) {
  */
 async function checkCode(db, { identifier, code }) {
   const user = await findUserByIdentifier(db, identifier);
-  if (!user) return { result: "invalid", userId: null };
+  if (!user || user.ambiguous) return { result: "invalid", userId: null };
 
   const { rows } = await db.query(
     `SELECT id, code_hash, expires_at, attempt_count FROM password_reset_tokens
