@@ -154,6 +154,57 @@ const TEMPLATES = {
   // Deliberately does NOT use wrap() -- its "log in to view details" footer
   // doesn't apply to a pre-authentication email, and a reset code needs to
   // stand out visually rather than read like a routine activity notice.
+  // Sent to the NEW address only (utils/emailChange.js); the change waits
+  // for this link to be opened.
+  emailChangeConfirm({ recipientName, link, expiresInMinutes }) {
+    const subject = "Reframe MHS: confirm your new email address";
+    const text = [
+      `Hello ${recipientName},`,
+      "",
+      "You asked to use this address as the email on your Reframe MHS account.",
+      "Open this link to confirm it:",
+      link,
+      "",
+      `The link expires in ${expiresInMinutes} minutes and works once.`,
+      "",
+      "If you didn't ask for this, ignore this email -- nothing changes on any account.",
+      "",
+      "Regards,",
+      "Training System",
+    ].join("\n");
+    const safeLink = escapeHtml(link).replace(/"/g, "&quot;");
+    const html = `
+      <div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#16211F;line-height:1.6;max-width:480px;">
+        <p>Hello ${escapeHtml(recipientName)},</p>
+        <p style="margin:0 0 8px;">You asked to use this address as the email on your Reframe MHS account.</p>
+        <p style="margin:20px 0;text-align:center;">
+          <a href="${safeLink}" style="display:inline-block;background:#1D7A4C;color:#ffffff;font-weight:700;text-decoration:none;padding:12px 26px;border-radius:10px;">Confirm my new email</a>
+        </p>
+        <p style="margin:0 0 8px;color:#5D6C6A;">The link expires in ${Number(expiresInMinutes)} minutes and works once.</p>
+        <p style="margin:16px 0 0;color:#5D6C6A;">If you didn't ask for this, ignore this email -- nothing changes on any account.</p>
+        <p style="margin-top:24px;color:#5D6C6A;">Regards,<br>Training System</p>
+      </div>
+    `.trim();
+    return { subject, text, html };
+  },
+  // Sent to the OLD address once a change is confirmed.
+  emailChangedNotice({ recipientName, newEmail }) {
+    const subject = "Reframe MHS: the email on your account was changed";
+    const lines = [
+      "The email address on your Reframe MHS account was just changed.",
+      field("New email", newEmail),
+      "If you made this change, no action is needed. If you didn't, contact your administrator right away.",
+    ];
+    const text = [`Hello ${recipientName},`, "", "The email address on your Reframe MHS account was just changed.", `New email: ${newEmail}`, "", "If you made this change, no action is needed. If you didn't, contact your administrator right away.", "", "Regards,", "Training System"].join("\n");
+    const html = `
+      <div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#16211F;line-height:1.6;max-width:480px;">
+        <p>Hello ${escapeHtml(recipientName)},</p>
+        ${lines.map((l) => `<p style="margin:0 0 8px;">${l === lines[0] || l === lines[2] ? escapeHtml(l) : l}</p>`).join("\n")}
+        <p style="margin-top:24px;color:#5D6C6A;">Regards,<br>Training System</p>
+      </div>
+    `.trim();
+    return { subject, text, html };
+  },
   passwordReset({ recipientName, code, expiresInMinutes }) {
     const text = [
       `Hello ${recipientName},`,

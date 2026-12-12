@@ -35,6 +35,8 @@ const { recordSubmission, discard: discardUpload } = require("../utils/assignmen
 const { submissionRateLimited } = require("../utils/assignmentLifecycle");
 const { kickOutbox } = require("../utils/emailOutbox");
 const { ownerOf, syncLinkedProfiles, supervisorEmailSql, memberCodeSql } = require("../utils/masterAccounts");
+const { LIMITS, normalizeEmail, normalizePhone, isValidPhone, isRealDate, firstTooLong } = require("../utils/profileValidation");
+const { requestEmailChange, publicBaseUrl, EmailChangeError } = require("../utils/emailChange");
 const {
   NOTICE,
   BANNER,
@@ -123,6 +125,20 @@ async function attachTraineeSupervisors(db, profile, userId) {
 // are shared by admin.js/supervisor.js/group.js to show OTHER people's
 // profiles, and this data must only ever reach the trainee's own GET/PUT
 // /profile/me (scoped by req.user.id from the JWT), never anyone else's view.
+// Size and last-modified time of the person's CV file, for My Profile's
+// Documents card ("PDF · 1.2 MB · 3 Dec 2026"). Read from disk -- nothing
+// new is stored. Missing file (moved/deleted outside the app) => null.
+function attachCvInfo(profile) {
+  profile.cvInfo = null;
+  if (!profile.cvFile || /[\\/]/.test(profile.cvFile)) return;
+  try {
+    const st = fs.statSync(path.join(config.uploadsDir, "cv", profile.cvFile));
+    profile.cvInfo = { size: st.size, uploadedAt: st.mtime.toISOString() };
+  } catch (err) {
+    profile.cvInfo = null;
+  }
+}
+
 async function attachTraineeHealthInfo(db, profile, userId) {
   const { rows } = await db.query(
     `SELECT medical_conditions, emergency_contact_name, emergency_contact_relationship,
@@ -150,6 +166,7 @@ router.get(
       await attachTraineeSupervisors(db, profile, req.user.id);
       await attachTraineeHealthInfo(db, profile, req.user.id);
     }
+    attachCvInfo(profile);
 
     // Every dashboard (Admin/MT/ToT/Trainee/Designer) already calls this
     // endpoint once on load -- the same hook point must_change_password
@@ -213,9 +230,22 @@ router.post(
 // PUT /api/profile/me — only self-editable fields. member_code, role,
 // status, cohort, currentYear, and supervisor assignments are
 // admin/supervisor-managed, not editable here.
+//
+// Not editable here either (My Profile phase 1):
+//  - Training Information (Start Date / Duration): read-only for the person
+//    themself in every role. A Master Trainer sets it for the ToTs and
+//    trainees of their Group (PATCH /api/master-trainer/{tots|trainees}/
+//    :id/training), Admin for anyone (PUT /api/admin/users/:id). Values
+//    sent here are ignored, never applied -- older pages still send them.
+//  - Email: it is where Forgot Password sends its code, so it changes only
+//    through POST /api/profile/email-change (current password + a link
+//    sent to the new address). Sending the CURRENT email back is fine (every
+//    form does); a different one is refused with code
+//    'email_change_requires_verification' and nothing is saved.
 router.put(
   "/me",
   asyncRoute(async (req, res, db) => {
+    const body = req.body || {};
     const {
       full_name,
       email,
@@ -228,109 +258,101 @@ router.put(
       institution,
       bio,
       specialization,
-      trainingStartDate,
-      trainingDurationYears,
       medicalConditions,
       emergencyContactName,
       emergencyContactRelationship,
       emergencyContactPhone,
       emergencyContactPhone2,
-    } = req.body || {};
+    } = body;
 
     const table = profileTableForRole(req.user.role);
     const isStudent = table === "students";
     const isSupervisor = table === "supervisors";
+    const trimOrNull = (v) => (v === undefined || v === null || String(v).trim() === "" ? null : String(v).trim());
 
-    // My Profile completeness -- checked against the actual required fields
-    // of each role's own My Profile form (not an invented broader set):
-    // Full name (backend-required everywhere), Training Information's
-    // Start Date + Duration (Trainee AND Supervisor -- both have a real
-    // training program with a start date; Admin/Designer don't), plus the
-    // Health & Emergency section's own required subset (Trainee only --
-    // name/relationship/phone; medical conditions and the alternate phone
-    // stay optional). Checked before any write so a rejected save never
-    // partially applies, and reported together in one response so the
-    // person sees every gap at once instead of fixing one field per submit.
-    // A Master Trainer is not in training: their Settings form has no
-    // Training Information, so those two fields are optional for them
-    // (checked and saved when sent, otherwise left as they are). Trainees
-    // and ToTs must still fill them in.
-    let isMasterTrainer = false;
-    if (isSupervisor) {
-      const { rows: typeRows } = await db.query("SELECT supervisor_type FROM supervisors WHERE id = ?", [req.user.id]);
-      isMasterTrainer = !!typeRows[0] && typeRows[0].supervisor_type === "primary";
+    // Required fields, reported together so the person sees every gap at
+    // once: Full name everywhere, plus the trainee's Health & Emergency
+    // subset (name/relationship/phone).
+    const missingFields = [];
+    if (!full_name || !String(full_name).trim()) missingFields.push("Full name");
+    if (isStudent) {
+      if (!trimOrNull(emergencyContactName)) missingFields.push("Emergency contact name");
+      if (!trimOrNull(emergencyContactRelationship)) missingFields.push("Relationship");
+      if (!trimOrNull(emergencyContactPhone)) missingFields.push("Phone number");
     }
-    const hasStart = trainingStartDate !== undefined && trainingStartDate !== null && String(trainingStartDate).trim() !== "";
-    const hasDuration = trainingDurationYears !== undefined && trainingDurationYears !== null && String(trainingDurationYears).trim() !== "";
-    const trainingRequired = isStudent || (isSupervisor && !isMasterTrainer);
-    if (isStudent || isSupervisor) {
-      const missingFields = [];
-      if (!full_name || !String(full_name).trim()) missingFields.push("Full name");
-      if (trainingRequired && !hasStart) missingFields.push("Training Start Date");
-      if (trainingRequired && !hasDuration) missingFields.push("Training Duration");
-      if (isStudent) {
-        if (!emergencyContactName || !String(emergencyContactName).trim()) missingFields.push("Emergency contact name");
-        if (!emergencyContactRelationship || !String(emergencyContactRelationship).trim()) missingFields.push("Relationship");
-        if (!emergencyContactPhone || !String(emergencyContactPhone).trim()) missingFields.push("Phone number");
-      }
-      if (missingFields.length) {
-        return res.status(400).json({
-          error: "Please complete your My Profile information before saving.",
-          missingFields,
-        });
-      }
+    if (missingFields.length) {
+      if (!isStudent && !isSupervisor) return res.status(400).json({ error: "Full name is required", missingFields });
+      return res.status(400).json({ error: "Please complete your My Profile information before saving.", missingFields });
+    }
 
-      // Format/range validation for the two Training Information fields --
-      // present but not well-formed must fail the save just as clearly as
-      // absent. Client-side pre-checks this too, but that can be bypassed
-      // (devtools, a direct API call), so this is the authoritative check.
-      if (hasStart && !/^\d{4}-\d{2}-\d{2}$/.test(String(trainingStartDate).trim())) {
-        return res.status(400).json({ error: "Training Start Date must be a valid date (YYYY-MM-DD)" });
-      }
-      const durationNum = Number(trainingDurationYears);
-      if (hasDuration && (!Number.isInteger(durationNum) || durationNum < 1 || durationNum > 10)) {
-        return res.status(400).json({ error: "Training Duration must be a whole number of years between 1 and 10" });
-      }
-    } else if (!full_name || !String(full_name).trim()) {
-      // Unchanged behavior for Admin/Designer's own My Profile pages --
-      // those have no Health & Emergency or Training Information section,
-      // so the pre-existing single-field check stays exactly as it was.
-      return res.status(400).json({ error: "Full name is required" });
-    }
+    // Format and length -- all checked before any write, so a refused save
+    // never partially applies.
+    const tooLong = firstTooLong([
+      ["Full name", full_name, LIMITS.fullName],
+      ["Phone", phone, LIMITS.phone],
+      ["Specialization", isSupervisor ? specialization : undefined, LIMITS.specialization],
+      ["Professional summary", isSupervisor ? bio : undefined, LIMITS.bio],
+      ["Address", isStudent ? address : undefined, LIMITS.address],
+      ["Highest degree", isStudent ? highestDegree : undefined, LIMITS.highestDegree],
+      ["Institution", isStudent ? institution : undefined, LIMITS.institution],
+      ["Sex", isStudent ? gender : undefined, 20],
+      ["Marital status", isStudent ? maritalStatus : undefined, 30],
+      ["Medical conditions", isStudent ? medicalConditions : undefined, LIMITS.medicalConditions],
+      ["Emergency contact name", isStudent ? emergencyContactName : undefined, LIMITS.emergencyName],
+      ["Relationship", isStudent ? emergencyContactRelationship : undefined, LIMITS.relationship],
+    ]);
+    if (tooLong) return res.status(400).json({ error: tooLong });
 
     // A Master Trainer working in one of their extra Group accounts
     // (migration 044) edits the ONE profile of the person -- their main
     // account -- and every Group account then mirrors it.
     const profileId = isSupervisor ? await ownerOf(db, req.user.id) : req.user.id;
 
-    if (email) {
-      const { rows: existing } = await db.query(`SELECT id FROM ${table} WHERE email = ? AND id != ?`, [
-        email,
-        profileId,
-      ]);
-      if (existing.length) return res.status(409).json({ error: "That email is already in use" });
+    // Phone format is checked only for a value the person actually changed:
+    // numbers saved before this check existed (free text) must not block an
+    // unrelated save. Arabic-Indic digits are accepted and stored as 0-9.
+    const { rows: curRows } = await db.query(`SELECT email, phone FROM ${table} WHERE id = ?`, [profileId]);
+    const current = curRows[0] || {};
+    let currentHealth = {};
+    if (isStudent) {
+      const { rows: h } = await db.query("SELECT emergency_contact_phone, emergency_contact_phone_2 FROM student_health_info WHERE student_id = ?", [req.user.id]);
+      currentHealth = h[0] || {};
+    }
+    const changedPhoneInvalid = (value, stored) =>
+      normalizePhone(value) !== normalizePhone(stored) && !isValidPhone(value);
+    if (changedPhoneInvalid(phone, current.phone)) return res.status(400).json({ error: "Enter a valid phone number (digits, spaces, + - ( ) only)", field: "phone" });
+    if (isStudent) {
+      if (changedPhoneInvalid(emergencyContactPhone, currentHealth.emergency_contact_phone)) return res.status(400).json({ error: "Enter a valid emergency contact phone number", field: "emergencyContactPhone" });
+      if (changedPhoneInvalid(emergencyContactPhone2, currentHealth.emergency_contact_phone_2)) return res.status(400).json({ error: "Enter a valid alternate phone number", field: "emergencyContactPhone2" });
+      if (trimOrNull(dateOfBirth) && !isRealDate(dateOfBirth)) return res.status(400).json({ error: "Date of birth must be a valid date (YYYY-MM-DD)", field: "dateOfBirth" });
     }
 
-    if (table === "students") {
+    if (email !== undefined) {
+      if (normalizeEmail(email) !== normalizeEmail(current.email)) {
+        return res.status(409).json({
+          error: "To change your email, use Change email: it asks for your current password and sends a confirmation link to the new address.",
+          code: "email_change_requires_verification",
+          field: "email",
+        });
+      }
+    }
+
+    if (isStudent) {
       await db.query(
         `UPDATE students SET
-          full_name = ?, email = ?, gender = ?, date_of_birth = ?, marital_status = ?,
+          full_name = ?, gender = ?, date_of_birth = ?, marital_status = ?,
           phone = ?, address = ?, highest_degree = ?, institution = ?,
-          training_start_date = ?, training_duration_years = ?,
           updated_at = NOW()
          WHERE id = ?`,
         [
-          full_name.trim(),
-          email || null,
-          gender || null,
-          dateOfBirth || null,
-          maritalStatus || null,
-          phone || null,
-          address || null,
-          highestDegree || null,
-          institution || null,
-          String(trainingStartDate).trim(),
-          Number(trainingDurationYears),
+          String(full_name).trim(),
+          trimOrNull(gender),
+          trimOrNull(dateOfBirth),
+          trimOrNull(maritalStatus),
+          normalizePhone(phone),
+          trimOrNull(address),
+          trimOrNull(highestDegree),
+          trimOrNull(institution),
           req.user.id,
         ]
       );
@@ -347,50 +369,30 @@ router.put(
            updated_at = NOW()`,
         [
           req.user.id,
-          medicalConditions || null,
-          emergencyContactName.trim(),
-          emergencyContactRelationship.trim(),
-          emergencyContactPhone.trim(),
-          emergencyContactPhone2 || null,
+          trimOrNull(medicalConditions),
+          String(emergencyContactName).trim(),
+          String(emergencyContactRelationship).trim(),
+          normalizePhone(emergencyContactPhone),
+          normalizePhone(emergencyContactPhone2),
         ]
       );
-    } else if (table === "supervisors") {
+    } else if (isSupervisor) {
       await db.query(
-        `UPDATE supervisors SET
-          full_name = ?, email = ?, phone = ?, bio = ?, specialization = ?,
-          training_start_date = COALESCE(?, training_start_date), training_duration_years = COALESCE(?, training_duration_years),
-          updated_at = NOW()
-         WHERE id = ?`,
-        [
-          full_name.trim(),
-          email || null,
-          phone || null,
-          bio || null,
-          specialization || null,
-          // Not sent (a Master Trainer's Settings form): keep the stored values.
-          hasStart ? String(trainingStartDate).trim() : null,
-          hasDuration ? Number(trainingDurationYears) : null,
-          profileId,
-        ]
+        `UPDATE supervisors SET full_name = ?, phone = ?, bio = ?, specialization = ?, updated_at = NOW() WHERE id = ?`,
+        [String(full_name).trim(), normalizePhone(phone), trimOrNull(bio), trimOrNull(specialization), profileId]
       );
       await syncLinkedProfiles(db, profileId);
-    } else if (table === "designers") {
-      await db.query(
-        `UPDATE designers SET full_name = ?, email = ?, phone = ?, updated_at = NOW() WHERE id = ?`,
-        [full_name.trim(), email || null, phone || null, req.user.id]
-      );
     } else {
-      await db.query(`UPDATE admin_users SET full_name = ?, email = ?, phone = ?, updated_at = NOW() WHERE id = ?`, [
-        full_name.trim(),
-        email || null,
-        phone || null,
+      await db.query(`UPDATE ${table} SET full_name = ?, phone = ?, updated_at = NOW() WHERE id = ?`, [
+        String(full_name).trim(),
+        normalizePhone(phone),
         req.user.id,
       ]);
     }
 
     await db.query(
       "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id) VALUES (?, 'profile_updated', ?, ?)",
-      [req.user.id, table, req.user.id]
+      [req.user.id, table, profileId]
     );
 
     const { rows } = await db.query(PROFILE_SELECT, [req.user.id]);
@@ -399,7 +401,33 @@ router.put(
       await attachTraineeSupervisors(db, profile, req.user.id);
       await attachTraineeHealthInfo(db, profile, req.user.id);
     }
+    attachCvInfo(profile);
     res.json(profile);
+  })
+);
+
+// POST /api/profile/email-change  { newEmail, currentPassword }
+// Step 1 of changing your email (see utils/emailChange.js): checks the
+// password and the address, then emails a confirmation link to the NEW
+// address. The account's email is unchanged until that link is opened
+// (POST /api/auth/confirm-email-change).
+router.post(
+  "/email-change",
+  asyncRoute(async (req, res, db) => {
+    const { newEmail, currentPassword } = req.body || {};
+    try {
+      const result = await requestEmailChange(db, {
+        userId: req.user.id,
+        role: req.user.role,
+        newEmail,
+        currentPassword,
+        baseUrl: publicBaseUrl(req),
+      });
+      res.json(result);
+    } catch (err) {
+      if (err instanceof EmailChangeError) return res.status(err.status).json({ error: err.message, code: err.code });
+      throw err;
+    }
   })
 );
 
@@ -436,54 +464,88 @@ router.post(
   })
 );
 
+// A replaced photo/CV file is deleted from disk only once NO profile row of
+// any role points at it any more. A Master Trainer's Group accounts share
+// their owner's file (syncLinkedProfiles), so the name alone never proves a
+// file is unused -- this is checked after the new file is saved and synced.
+const FILE_COLUMNS = {
+  photos: [["students", "photo"], ["supervisors", "photo"], ["admin_users", "photo"], ["designers", "photo"]],
+  cv: [["students", "cv_file"], ["supervisors", "cv_file"]],
+};
+async function profileFileStillUsed(db, subfolder, filename) {
+  for (const [table, column] of FILE_COLUMNS[subfolder]) {
+    const { rows } = await db.query(`SELECT 1 FROM ${table} WHERE ${column} = ? LIMIT 1`, [filename]);
+    if (rows.length) return true;
+  }
+  return false;
+}
+async function removeReplacedProfileFile(db, subfolder, filename) {
+  if (!filename || filename.includes("/") || filename.includes("\\")) return;
+  if (await profileFileStillUsed(db, subfolder, filename)) return;
+  fs.unlink(path.join(config.uploadsDir, subfolder, filename), (err) => {
+    if (err && err.code !== "ENOENT") console.error(`Failed to delete previous ${subfolder} file:`, err);
+  });
+}
+
 // POST /api/profile/photo  (multipart, field "photo") -- any role
-router.post("/photo", requireAuth, (req, res) => {
+// (requireAuth already runs for the whole router.)
+router.post("/photo", (req, res) => {
   photoUpload.single("photo")(req, res, async (err) => {
     if (err) return res.status(400).json({ error: err.message });
     if (!req.file) return res.status(400).json({ error: "No photo uploaded" });
-    const check = checkFileContent(req.file.path, ["image"]);
-    if (!check.safe) {
-      fs.unlink(req.file.path, () => {});
-      return res.status(400).json({ error: check.reason });
+    let saved = false; // once the row points at the new file it must stay on disk
+    // Everything after multer is async work against disk and the database.
+    // It used to run unguarded inside this callback, where Express can't
+    // see a rejected promise -- a DB error left the request hanging with no
+    // response at all. Any failure now answers 500 and removes the new file.
+    try {
+      const check = checkFileContent(req.file.path, ["image"]);
+      if (!check.safe) {
+        fs.unlink(req.file.path, () => {});
+        return res.status(400).json({ error: check.reason });
+      }
+
+      // Same reasoning as CVs (see POST /cv below): the stored extension came
+      // from the client-supplied original filename, not from the content
+      // check above -- a real JPEG uploaded as "photo.jpg.exe" would
+      // otherwise be saved to disk, and served back on download, as a .exe
+      // file. Content is now confirmed to genuinely be an image; force the
+      // extension that actually matches it (jpg/png/gif/webp), independent
+      // of what the client claimed.
+      let photoFilename = req.file.filename;
+      const realExt = detectImageExtension(req.file.path);
+      if (realExt && path.extname(photoFilename).toLowerCase() !== realExt) {
+        const renamed = `${path.basename(photoFilename, path.extname(photoFilename))}${realExt}`;
+        fs.renameSync(req.file.path, path.join(path.dirname(req.file.path), renamed));
+        photoFilename = renamed;
+        req.file.path = path.join(path.dirname(req.file.path), renamed);
+      }
+
+      try {
+        await optimizeImageIfPossible(req.file.path, { maxDimension: 500 });
+      } catch (optErr) {
+        // Nice-to-have only: the validated original is still servable.
+        console.error("[profile] photo optimization failed, keeping original:", optErr.message);
+      }
+
+      const table = profileTableForRole(req.user.role);
+      const { pool } = require("../db");
+      // One photo per person: a Master Trainer Group account sets its owner's
+      // (migration 044), mirrored to every Group account.
+      const photoOwnerId = table === "supervisors" ? await ownerOf(pool, req.user.id) : req.user.id;
+      const { rows: prevRows } = await pool.query(`SELECT photo FROM ${table} WHERE id = ?`, [photoOwnerId]);
+      await pool.query(`UPDATE ${table} SET photo = ?, updated_at = NOW() WHERE id = ?`, [photoFilename, photoOwnerId]);
+      saved = true;
+      if (table === "supervisors") await syncLinkedProfiles(pool, photoOwnerId);
+      const previousPhoto = prevRows[0] && prevRows[0].photo;
+      if (previousPhoto && previousPhoto !== photoFilename) await removeReplacedProfileFile(pool, "photos", previousPhoto);
+
+      res.json({ success: true, photo: photoFilename });
+    } catch (e) {
+      console.error("[profile] photo upload failed:", e);
+      if (!saved && req.file && req.file.path) fs.unlink(req.file.path, () => {});
+      if (!res.headersSent) res.status(500).json({ error: "Could not save your photo. Please try again." });
     }
-
-    // Same reasoning as CVs (see POST /cv below): the stored extension came
-    // from the client-supplied original filename, not from the content
-    // check above -- a real JPEG uploaded as "photo.jpg.exe" would
-    // otherwise be saved to disk, and served back on download, as a .exe
-    // file. Content is now confirmed to genuinely be an image; force the
-    // extension that actually matches it (jpg/png/gif/webp), independent
-    // of what the client claimed.
-    let photoFilename = req.file.filename;
-    const realExt = detectImageExtension(req.file.path);
-    if (realExt && path.extname(photoFilename).toLowerCase() !== realExt) {
-      const renamed = `${path.basename(photoFilename, path.extname(photoFilename))}${realExt}`;
-      fs.renameSync(req.file.path, path.join(path.dirname(req.file.path), renamed));
-      photoFilename = renamed;
-      req.file.path = path.join(path.dirname(req.file.path), renamed);
-    }
-
-    await optimizeImageIfPossible(req.file.path, { maxDimension: 500 });
-
-    const table = profileTableForRole(req.user.role);
-    const { pool } = require("../db");
-    // One photo per person: a Master Trainer Group account sets its owner's
-    // (migration 044), mirrored to every Group account.
-    const photoOwnerId = table === "supervisors" ? await ownerOf(pool, req.user.id) : req.user.id;
-    const { rows: prevRows } = await pool.query(`SELECT photo FROM ${table} WHERE id = ?`, [photoOwnerId]);
-    await pool.query(`UPDATE ${table} SET photo = ?, updated_at = NOW() WHERE id = ?`, [
-      photoFilename,
-      photoOwnerId,
-    ]);
-    if (table === "supervisors") await syncLinkedProfiles(pool, photoOwnerId);
-    const previousPhoto = prevRows[0] && prevRows[0].photo;
-    if (previousPhoto && previousPhoto !== photoFilename) {
-      fs.unlink(path.join(config.uploadsDir, "photos", previousPhoto), (err) => {
-        if (err && err.code !== "ENOENT") console.error("Failed to delete previous photo file:", err);
-      });
-    }
-
-    res.json({ success: true, photo: photoFilename });
   });
 });
 
@@ -498,45 +560,97 @@ router.post("/cv", (req, res, next) => {
   cvUpload.single("cv")(req, res, async (err) => {
     if (err) return res.status(400).json({ error: err.message });
     if (!req.file) return res.status(400).json({ error: "No CV uploaded" });
-    const check = checkFileContent(req.file.path, ["pdf"]);
-    if (!check.safe) {
-      fs.unlink(req.file.path, () => {});
-      return res.status(400).json({ error: check.reason });
-    }
+    let savedPath = req.file.path;
+    let saved = false;
+    try {
+      const check = checkFileContent(req.file.path, ["pdf"]);
+      if (!check.safe) {
+        fs.unlink(req.file.path, () => {});
+        return res.status(400).json({ error: check.reason });
+      }
 
-    // The stored filename's extension came from the client-supplied
-    // original filename (see makeDiskStorage in utils/uploads.js), not from
-    // the content check above -- a real PDF uploaded as "resume.pdf.exe"
-    // would otherwise be saved to disk (and served back) with a ".exe"
-    // name. Content is now confirmed to genuinely be a PDF, so force the
-    // one extension this route ever accepts, independent of what the
-    // client claimed.
-    let cvFilename = req.file.filename;
-    if (path.extname(cvFilename).toLowerCase() !== ".pdf") {
-      const renamed = `${path.basename(cvFilename, path.extname(cvFilename))}.pdf`;
-      fs.renameSync(req.file.path, path.join(path.dirname(req.file.path), renamed));
-      cvFilename = renamed;
-    }
+      // The stored filename's extension came from the client-supplied
+      // original filename (see makeDiskStorage in utils/uploads.js), not from
+      // the content check above -- a real PDF uploaded as "resume.pdf.exe"
+      // would otherwise be saved to disk (and served back) with a ".exe"
+      // name. Content is now confirmed to genuinely be a PDF, so force the
+      // one extension this route ever accepts, independent of what the
+      // client claimed.
+      let cvFilename = req.file.filename;
+      if (path.extname(cvFilename).toLowerCase() !== ".pdf") {
+        const renamed = `${path.basename(cvFilename, path.extname(cvFilename))}.pdf`;
+        savedPath = path.join(path.dirname(req.file.path), renamed);
+        fs.renameSync(req.file.path, savedPath);
+        cvFilename = renamed;
+      }
 
-    const table = req.user.role === "trainee" ? "students" : "supervisors";
-    const { pool } = require("../db");
-    const cvOwnerId = table === "supervisors" ? await ownerOf(pool, req.user.id) : req.user.id;
-    const { rows: prevRows } = await pool.query(`SELECT cv_file FROM ${table} WHERE id = ?`, [cvOwnerId]);
-    await pool.query(`UPDATE ${table} SET cv_file = ?, updated_at = NOW() WHERE id = ?`, [
-      cvFilename,
-      cvOwnerId,
-    ]);
-    if (table === "supervisors") await syncLinkedProfiles(pool, cvOwnerId);
-    const previousCv = prevRows[0] && prevRows[0].cv_file;
-    if (previousCv && previousCv !== cvFilename) {
-      fs.unlink(path.join(config.uploadsDir, "cv", previousCv), (err) => {
-        if (err && err.code !== "ENOENT") console.error("Failed to delete previous CV file:", err);
-      });
-    }
+      const table = req.user.role === "trainee" ? "students" : "supervisors";
+      const { pool } = require("../db");
+      const cvOwnerId = table === "supervisors" ? await ownerOf(pool, req.user.id) : req.user.id;
+      const { rows: prevRows } = await pool.query(`SELECT cv_file FROM ${table} WHERE id = ?`, [cvOwnerId]);
+      await pool.query(`UPDATE ${table} SET cv_file = ?, updated_at = NOW() WHERE id = ?`, [cvFilename, cvOwnerId]);
+      saved = true;
+      if (table === "supervisors") await syncLinkedProfiles(pool, cvOwnerId);
+      const previousCv = prevRows[0] && prevRows[0].cv_file;
+      if (previousCv && previousCv !== cvFilename) await removeReplacedProfileFile(pool, "cv", previousCv);
 
-    res.json({ success: true, cvFile: cvFilename });
+      const info = { cvFile: cvFilename };
+      attachCvInfo(info);
+      res.json({ success: true, cvFile: cvFilename, cvInfo: info.cvInfo });
+    } catch (e) {
+      console.error("[profile] CV upload failed:", e);
+      if (!saved && savedPath) fs.unlink(savedPath, () => {});
+      if (!res.headersSent) res.status(500).json({ error: "Could not save your CV. Please try again." });
+    }
   });
 });
+
+// DELETE /api/profile/photo, DELETE /api/profile/cv -- remove your OWN
+// photo / CV (never anyone else's: the row is always the caller's, or for a
+// Master Trainer Group account its owner's, exactly like the upload routes).
+// The column is cleared (and mirrored to Group accounts) first; the file on
+// disk is then removed only if no other profile row still points at it.
+async function removeOwnProfileFile(req, res, db, { subfolder, column, tables }) {
+  const table = tables[req.user.role];
+  if (!table) return res.status(403).json({ error: "Not available for this account" });
+  const ownerId = table === "supervisors" ? await ownerOf(db, req.user.id) : req.user.id;
+  const { rows } = await db.query(`SELECT ${column} AS f FROM ${table} WHERE id = ?`, [ownerId]);
+  const current = rows[0] && rows[0].f;
+  if (!current) return res.json({ success: true, removed: false });
+  await db.query(`UPDATE ${table} SET ${column} = NULL, updated_at = NOW() WHERE id = ?`, [ownerId]);
+  if (table === "supervisors") await syncLinkedProfiles(db, ownerId);
+  await db.query(
+    "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, old_values) VALUES (?, ?, ?, ?, ?)",
+    [req.user.id, `profile_${column}_removed`, table, ownerId, JSON.stringify({ [column]: current })]
+  );
+  // asyncRoute sends the response only after COMMIT, so on "finish" the
+  // cleared rows are durable; the shared-use check then runs on the pool.
+  // A rolled-back request never reaches this, and its file stays.
+  res.on("finish", () => {
+    if (res.statusCode !== 200) return;
+    const { pool } = require("../db");
+    removeReplacedProfileFile(pool, subfolder, current).catch((e) => console.error("[profile] file cleanup failed:", e));
+  });
+  res.json({ success: true, removed: true });
+}
+
+router.delete(
+  "/photo",
+  asyncRoute((req, res, db) =>
+    removeOwnProfileFile(req, res, db, {
+      subfolder: "photos",
+      column: "photo",
+      tables: { trainee: "students", supervisor: "supervisors", admin: "admin_users", designer: "designers" },
+    })
+  )
+);
+
+router.delete(
+  "/cv",
+  asyncRoute((req, res, db) =>
+    removeOwnProfileFile(req, res, db, { subfolder: "cv", column: "cv_file", tables: { trainee: "students", supervisor: "supervisors" } })
+  )
+);
 
 // ---- Trainee Sub-resources -------------------------------------------
 

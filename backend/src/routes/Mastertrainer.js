@@ -20,6 +20,7 @@ const { buildTotHoursBreakdownQuery, TRAINEE_ACTIVITY_ENTITY_TYPES } = require("
 const { getSessionsInRange, getMaterialsInRange, getDocumentsInRange, getAssignmentsInRange, notifyCalendarNoteRecipients } = require("../utils/calendarQuery");
 const { noticeRequiredForRole, hasAcceptedCurrentVersion } = require("../utils/trainingMaterialsNotice");
 const { TRAINING_DURATION_YEARS, calculateTrainingProgress } = require("../utils/trainingTimeline");
+const { isRealDate, isValidDurationYears } = require("../utils/profileValidation");
 const { sessionAttachmentUpload } = require("../utils/uploads");
 const { checkFileContent } = require("../utils/fileTypeCheck");
 const { optimizeImageIfPossible } = require("../utils/imageOptimize");
@@ -165,9 +166,14 @@ function noGroupResponse(res, shape) {
 // plain snake_case rows, not the camelCase profile shape, so the fields are
 // added directly rather than duplicating the calculation a second way.
 function withTrainingInfo(row) {
-    const progress = calculateTrainingProgress(row.training_start_date, row.training_today);
+    // The person's own stored duration (My Profile / Admin / the routes
+    // below), falling back to the 4-year default exactly like
+    // toProfileResponse() -- this used to always use the default, so the
+    // End Date/Status shown here could disagree with the person's own page.
+    const duration = row.training_duration_years || TRAINING_DURATION_YEARS;
+    const progress = calculateTrainingProgress(row.training_start_date, row.training_today, duration);
     row.trainingStartDate = row.training_start_date || null;
-    row.trainingDurationYears = row.training_start_date ? TRAINING_DURATION_YEARS : null;
+    row.trainingDurationYears = row.training_start_date ? duration : null;
     row.trainingEndDate = progress.endDate;
     row.trainingStatus = progress.status;
     row.trainingYear = progress.trainingYear;
@@ -178,7 +184,7 @@ async function loadGroupTot(db, groupId, totId, res) {
     const { rows } = await db.query(
         `SELECT uc.id, uc.member_code, uc.status, uc.created_at,
             sup.full_name, sup.email, sup.phone, sup.photo, sup.bio, sup.specialization,
-            sup.group_id, sup.supervisor_type, sup.training_start_date, CURDATE() AS training_today
+            sup.group_id, sup.supervisor_type, sup.training_start_date, sup.training_duration_years, CURDATE() AS training_today
      FROM user_credentials uc
      JOIN supervisors sup ON sup.id = uc.id
      WHERE uc.id = ? AND sup.supervisor_type = 'in_training'`, [totId]
@@ -374,7 +380,7 @@ async function loadGroupStudent(db, groupId, studentId, res) {
         `SELECT uc.id, uc.member_code, uc.status, uc.created_at,
             st.full_name, st.email, st.phone, st.photo, st.gender, st.current_year,
             st.highest_degree, st.institution, st.certifications, st.cv_file,
-            st.group_id, c.name AS cohort_name, st.training_start_date, CURDATE() AS training_today
+            st.group_id, c.name AS cohort_name, st.training_start_date, st.training_duration_years, CURDATE() AS training_today
      FROM user_credentials uc
      JOIN students st ON st.id = uc.id
      LEFT JOIN cohorts c ON c.id = st.cohort_id
@@ -1476,6 +1482,84 @@ router.patch(
             [masterTrainerId, studentId, JSON.stringify({ totIds })]
         );
         res.json({ success: true, totIds });
+    })
+);
+
+// ---- Training Information (Start Date + Duration) -------------------------
+// Read-only on the person's own My Profile (ToT and trainee); the Master
+// Trainer sets it for the ToTs and trainees of their own Group, Admin for
+// anyone. Expected End Date / Training Status / Year are never stored --
+// they are derived from these two on every read, so they follow at once.
+//   PATCH /api/master-trainer/trainees/:studentId/training
+//   PATCH /api/master-trainer/tots/:totId/training
+//   { trainingStartDate: 'YYYY-MM-DD', trainingDurationYears: 1-10 }
+function readTrainingBody(body, res) {
+    const { trainingStartDate, trainingDurationYears } = body || {};
+    if (!isRealDate(trainingStartDate)) {
+        res.status(400).json({ error: "Training Start Date must be a valid date (YYYY-MM-DD)", field: "trainingStartDate" });
+        return null;
+    }
+    if (!isValidDurationYears(trainingDurationYears)) {
+        res.status(400).json({ error: "Training Duration must be a whole number of years between 1 and 10", field: "trainingDurationYears" });
+        return null;
+    }
+    return { start: String(trainingStartDate).trim(), years: Number(trainingDurationYears) };
+}
+
+async function saveTraining(db, { table, id, actorId, before, next }) {
+    await db.query(
+        `UPDATE ${table} SET training_start_date = ?, training_duration_years = ?, updated_at = NOW() WHERE id = ?`,
+        [next.start, next.years, id]
+    );
+    await db.query(
+        "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, old_values, new_values) VALUES (?, 'training_info_updated', ?, ?, ?, ?)",
+        [
+            actorId,
+            table,
+            id,
+            JSON.stringify({ trainingStartDate: before.training_start_date ? String(before.training_start_date).slice(0, 10) : null, trainingDurationYears: before.training_duration_years || null }),
+            JSON.stringify({ trainingStartDate: next.start, trainingDurationYears: next.years }),
+        ]
+    );
+}
+
+function trainingResponse(row) {
+    return {
+        trainingStartDate: row.trainingStartDate ? String(row.trainingStartDate).slice(0, 10) : null,
+        trainingDurationYears: row.trainingDurationYears,
+        trainingEndDate: row.trainingEndDate,
+        trainingStatus: row.trainingStatus,
+        trainingYear: row.trainingYear,
+    };
+}
+
+router.patch(
+    "/trainees/:studentId/training",
+    asyncRoute(async(req, res, db) => {
+        const { groupId, id: masterTrainerId } = req.masterTrainer;
+        const studentId = Number(req.params.studentId);
+        const before = await loadGroupStudent(db, groupId, studentId, res);
+        if (!before) return;
+        const next = readTrainingBody(req.body, res);
+        if (!next) return;
+        await saveTraining(db, { table: "students", id: studentId, actorId: masterTrainerId, before, next });
+        const after = await loadGroupStudent(db, groupId, studentId, res);
+        res.json(trainingResponse(after));
+    })
+);
+
+router.patch(
+    "/tots/:totId/training",
+    asyncRoute(async(req, res, db) => {
+        const { groupId, id: masterTrainerId } = req.masterTrainer;
+        const totId = Number(req.params.totId);
+        const before = await loadGroupTot(db, groupId, totId, res);
+        if (!before) return;
+        const next = readTrainingBody(req.body, res);
+        if (!next) return;
+        await saveTraining(db, { table: "supervisors", id: totId, actorId: masterTrainerId, before, next });
+        const after = await loadGroupTot(db, groupId, totId, res);
+        res.json(trainingResponse(after));
     })
 );
 

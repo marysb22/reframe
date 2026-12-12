@@ -7,6 +7,7 @@ const { verifyPassword, hashPassword } = require("../utils/authUtils");
 const { requestReset, checkCode, completeReset } = require("../utils/passwordReset");
 const { checkLoginRateLimit, recordFailedLogin, clearLoginAttempts } = require("../utils/loginRateLimit");
 const { ownerOf, isLinkedAccount, accountsOf } = require("../utils/masterAccounts");
+const { confirmEmailChange, EmailChangeError } = require("../utils/emailChange");
 
 const router = express.Router();
 
@@ -224,6 +225,24 @@ router.post(
     const { message, status, error } = await requestReset(db, { identifier, ip: req.ip });
     if (error) return res.status(status || 400).json({ error });
     res.json({ message });
+  })
+);
+
+// POST /api/auth/confirm-email-change  { token }
+// Step 2 of changing your email: the link emailed to the NEW address by
+// POST /api/profile/email-change opens confirm-email.html, which posts the
+// token here. No session needed -- holding the link proves the person owns
+// the new mailbox, and the current password was already checked in step 1.
+// See utils/emailChange.js for why each link works once.
+router.post(
+  "/confirm-email-change",
+  asyncRoute(async (req, res, db) => {
+    try {
+      res.json(await confirmEmailChange(db, { token: (req.body || {}).token }));
+    } catch (err) {
+      if (err instanceof EmailChangeError) return res.status(err.status).json({ error: err.message, code: err.code });
+      throw err;
+    }
   })
 );
 

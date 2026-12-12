@@ -1,7 +1,9 @@
 // Master Trainer Settings -> Save profile (PUT /api/profile/me).
 // A Master Trainer is not in training: their Settings form has no Training
 // Information, so saving it must work without those two fields and must
-// keep whatever training dates are stored. A ToT must still fill them in.
+// keep whatever training dates are stored. Since My Profile phase 1 the
+// same holds for a ToT: Training Information is read-only on their own
+// profile (the Master Trainer / Admin set it), so values sent are ignored.
 //
 // Run: node tests/master-trainer-settings.test.js (dev server running)
 
@@ -91,18 +93,24 @@ async function main() {
     const r = await request("PUT", "/profile/me", mt, { full_name: "  " });
     assertEqual(r.status, 400, r.raw);
   });
-  await test("A Master Trainer sending a badly formed duration -> 400", async () => {
-    const r = await request("PUT", "/profile/me", mt, { full_name: "ZZMS MT", trainingDurationYears: 40 });
-    assertEqual(r.status, 400, r.raw);
+  await test("A Master Trainer sending training fields -> ignored, stored dates kept", async () => {
+    const r = await request("PUT", "/profile/me", mt, { full_name: "ZZMS MT", trainingStartDate: "2020-01-01", trainingDurationYears: 40 });
+    assertEqual(r.status, 200, r.raw);
+    const { rows } = await pool.query("SELECT training_start_date, training_duration_years FROM supervisors WHERE id = ?", [fx.mt]);
+    assertEqual(String(rows[0].training_start_date).slice(0, 10), "2025-09-01", "start date kept");
+    assertEqual(rows[0].training_duration_years, 3, "duration kept");
   });
-  await test("A ToT must still fill in Training Information -> 400 with both fields missing", async () => {
+  await test("A ToT saves without Training Information -> 200 (read-only now, not required)", async () => {
     const r = await request("PUT", "/profile/me", tot, { full_name: "ZZMS ToT" });
-    assertEqual(r.status, 400, r.raw);
-    assertEqual(JSON.stringify(r.body.missingFields), JSON.stringify(["Training Start Date", "Training Duration"]));
+    assertEqual(r.status, 200, r.raw);
   });
-  await test("A ToT with Training Information -> 200", async () => {
+  await test("A ToT sending Training Information -> 200 but nothing about it is saved", async () => {
+    const before = (await pool.query("SELECT training_start_date, training_duration_years FROM supervisors WHERE id = ?", [fx.tot])).rows[0];
     const r = await request("PUT", "/profile/me", tot, { full_name: "ZZMS ToT", trainingStartDate: "2026-01-10", trainingDurationYears: 2 });
     assertEqual(r.status, 200, r.raw);
+    const { rows } = await pool.query("SELECT training_start_date, training_duration_years FROM supervisors WHERE id = ?", [fx.tot]);
+    assertEqual(rows[0].training_start_date, before.training_start_date, "start date untouched");
+    assertEqual(rows[0].training_duration_years, before.training_duration_years, "duration untouched");
   });
 
   await cleanup();

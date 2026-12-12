@@ -7,6 +7,7 @@ const { generateNextId } = require("../utils/idGenerator");
 const { hashPassword, generateTempPassword } = require("../utils/authUtils");
 const { ownerOf, accountsOf, isLinkedAccount, groupAccountFor, syncLinkedProfiles, syncLinkedStatus, supervisorEmailSql, memberCodeSql, sharedFileStillUsed } = require("../utils/masterAccounts");
 const { hoursByGroupForPerson, parseRange } = require("../utils/personHours");
+const { normalizeEmail, isValidEmail, isRealDate, isValidDurationYears, findEmailOwner, EMAIL_IN_USE } = require("../utils/profileValidation");
 const {
   toArray,
   toPublicUser,
@@ -304,10 +305,11 @@ router.post(
     }
     const finalRole = allowedRoles.includes(role) ? role : "trainee";
 
+    // Checked across every role table, not just the new account's own:
+    // one address on two accounts made Forgot Password ambiguous.
     if (email) {
-      const emailCol = finalRole === "trainee" ? "students" : "supervisors";
-      const existing = await db.query(`SELECT id FROM ${emailCol} WHERE email = ?`, [email]);
-      if (existing.rows.length) return res.status(409).json({ error: "That email is already in use" });
+      if (!isValidEmail(email)) return res.status(400).json({ error: "Enter a valid email address" });
+      if (await findEmailOwner(db, email)) return res.status(409).json({ error: EMAIL_IN_USE });
     }
 
     let memberCode;
@@ -515,19 +517,28 @@ router.put(
       institution,
       certifications,
       trainingStartDate,
+      trainingDurationYears,
     } = req.body || {};
     const allowedStatus = ["active", "suspended"];
 
     if (status !== undefined && !allowedStatus.includes(status)) {
       return res.status(400).json({ error: "Status must be 'active' or 'suspended'" });
     }
-    if (trainingStartDate && !/^\d{4}-\d{2}-\d{2}$/.test(trainingStartDate)) {
+    if (trainingStartDate && !isRealDate(trainingStartDate)) {
       return res.status(400).json({ error: "Training start date must be a valid date (YYYY-MM-DD)" });
+    }
+    if (trainingDurationYears !== undefined && trainingDurationYears !== null && trainingDurationYears !== "" && !isValidDurationYears(trainingDurationYears)) {
+      return res.status(400).json({ error: "Training duration must be a whole number of years between 1 and 10" });
     }
     // Status and profile belong to the PERSON: for a Master Trainer with
     // extra Group accounts (migration 044) they are set on the main account
     // and mirrored to every Group account.
     const personId = existing.role === "supervisor" ? await ownerOf(db, id) : id;
+    // Same cross-role rule as account creation (the person's own row excepted).
+    if (email) {
+      if (!isValidEmail(email)) return res.status(400).json({ error: "Enter a valid email address" });
+      if (await findEmailOwner(db, email, [personId])) return res.status(409).json({ error: EMAIL_IN_USE });
+    }
     if (status !== undefined) {
       await db.query("UPDATE user_credentials SET status = ?, updated_at = NOW() WHERE id = ?", [status, personId]);
       if (existing.role === "supervisor") await syncLinkedStatus(db, personId, status);
@@ -563,7 +574,7 @@ router.put(
       profileUpdates.push(`full_name = ?`);
     }
     if (email !== undefined) {
-      profileParams.push(email || null);
+      profileParams.push(normalizeEmail(email));
       profileUpdates.push(`email = ?`);
     }
     if (phone !== undefined) {
@@ -606,6 +617,11 @@ router.put(
     if ((existing.role === "trainee" || existing.role === "supervisor") && trainingStartDate !== undefined) {
       profileParams.push(trainingStartDate || null);
       profileUpdates.push(`training_start_date = ?`);
+    }
+    // Duration -- the other input of End Date/Status (null = 4-year default).
+    if ((existing.role === "trainee" || existing.role === "supervisor") && trainingDurationYears !== undefined) {
+      profileParams.push(trainingDurationYears === null || trainingDurationYears === "" ? null : Number(trainingDurationYears));
+      profileUpdates.push(`training_duration_years = ?`);
     }
     if (profileUpdates.length) {
       profileParams.push(personId);
@@ -1813,6 +1829,10 @@ router.post(
     const groupId = body.groupId ? Number(body.groupId) : null;
 
     if (!fullName) return res.status(400).json({ error: "Full name is required" });
+    if (body.email) {
+      if (!isValidEmail(body.email)) return res.status(400).json({ error: "Enter a valid email address" });
+      if (await findEmailOwner(db, body.email)) return res.status(409).json({ error: EMAIL_IN_USE });
+    }
 
     if (role === "trainee") {
       if (!groupId) return res.status(400).json({ error: "A Trainee must be assigned to a Group" });
