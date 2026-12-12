@@ -60,7 +60,8 @@ pool.on("error", (err) => {
 // Slow-query log (production diagnostics): any query slower than
 // DB_SLOW_MS (default 700 ms) is logged with its duration and the start of
 // its SQL text -- never its parameters, so no personal data is written.
-const SLOW_MS = Number(process.env.DB_SLOW_MS) || 700;
+// DB_SLOW_MS=0 logs every query (to count them while measuring).
+const SLOW_MS = process.env.DB_SLOW_MS != null && process.env.DB_SLOW_MS !== "" ? Number(process.env.DB_SLOW_MS) : 700;
 const sqlHead = (sql) => String(sql).replace(/\s+/g, " ").trim().slice(0, 180);
 function wrap(connOrPool) {
   return {
