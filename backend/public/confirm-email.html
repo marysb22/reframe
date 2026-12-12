@@ -83,7 +83,11 @@
                         body: JSON.stringify({ token }),
                     });
                     const body = await res.json().catch(() => ({}));
-                    if (!res.ok) throw new Error(body.error || "Could not confirm your email.");
+                    if (!res.ok) {
+                        // A dead link can't succeed on retry -- only offer sign-in.
+                        if (body.code === "invalid_link") btn.style.display = "none";
+                        throw new Error(body.error || "Could not confirm your email.");
+                    }
                     show("Your email is now " + body.email + ".", true);
                     btn.style.display = "none";
                 } catch (err) {
