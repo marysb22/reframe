@@ -329,8 +329,13 @@
     renderList();
     renderHead();
     const t = thread(key);
+    // Online status of this chat's person, asked right away (not only when
+    // the list loads), so the header shows it as soon as the chat opens.
+    const oc = convOf(key);
+    if (oc && oc.type === "direct" && oc.peerId) refreshPresence([oc.peerId]);
     if (!t.loaded) {
-      $("msgs").innerHTML = "";
+      // Never a blank box while the messages load.
+      $("msgs").innerHTML = '<div class="rc-empty rc-loading">Loading messages…</div>';
       $("older").hidden = true;
       const r = await api(`/chat/conversations/${encodeURIComponent(key)}/messages?limit=${PAGE}`);
       if (S.active !== key) return;
@@ -863,12 +868,16 @@
     const names = [...m.keys()].map((id) => nameOf(key, id));
     return names.length > 2 ? "Several people are typing…" : `${names.join(" and ")} ${names.length > 1 ? "are" : "is"} typing…`;
   }
-  function refreshPresence() {
+  // Asks the server who is online. With `only` (ids), updates just those
+  // people; otherwise everyone in my direct chats.
+  function refreshPresence(only) {
     if (!S.socket || !S.connected) return;
-    const ids = [...new Set(S.conversations.filter((c) => c.type === "direct" && c.peerId).map((c) => c.peerId))];
+    const ids = only || [...new Set(S.conversations.filter((c) => c.type === "direct" && c.peerId).map((c) => c.peerId))];
     if (!ids.length) return;
     S.socket.emit("chat:presence", ids, (res) => {
-      S.online = new Set(((res && res.online) || []).map(Number));
+      const on = new Set(((res && res.online) || []).map(Number));
+      if (only) ids.forEach((id) => (on.has(Number(id)) ? S.online.add(Number(id)) : S.online.delete(Number(id))));
+      else S.online = on;
       renderList();
       if (S.active) renderHead();
     });
