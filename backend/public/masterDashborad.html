@@ -8695,7 +8695,7 @@
 
         function connectGcSocket() {
             if (gcSocket) return;
-            gcSocket = io(window.API_BASE, { auth: { token } });
+            gcSocket = io(window.API_BASE, { auth: { token }, transports: ["websocket", "polling"], tryAllTransports: true });
             let connected = false;
             gcSocket.on("connect", () => {
                 connected = true;
@@ -10687,7 +10687,7 @@ async function deleteLibraryBook(id) {
   }
 }
     </script>
-    <script src="scripts/chat.js?v=20261228"></script>
+    <script src="scripts/chat.js?v=20261230"></script>
     <script>
         // Chat 2027: the unified chat replaces this page's previous chat
         // screens. Every place that used to open or count chats (the
