@@ -27,19 +27,31 @@ const PAGE_MAX = 100;
 const CLIENT_ID = /^[A-Za-z0-9-]{8,36}$/;
 
 let featureCache = null;
-/** true when migration 048 is applied (cached per process, like schemaFeatures). */
+/**
+ * Which chat migrations are applied (cached per process, like schemaFeatures):
+ * v048 = Chat 2027, v050 = reply / reactions / seen / voice / files in every
+ * direct chat / forward / pin / mute / last seen.
+ */
 async function chatFeatures(db) {
   if (featureCache) return featureCache;
   const { rows } = await db.query(
-    `SELECT COUNT(*) AS n FROM information_schema.COLUMNS
-      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'chat_room_members' AND COLUMN_NAME = 'history_from_message_id'`
+    `SELECT SUM(TABLE_NAME = 'chat_room_members' AND COLUMN_NAME = 'history_from_message_id') AS v048,
+            SUM(TABLE_NAME = 'messages' AND COLUMN_NAME = 'reply_to_id') AS v050
+       FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME IN ('history_from_message_id', 'reply_to_id')`
   );
-  featureCache = { v048: Number(rows[0].n) > 0 };
+  featureCache = { v048: Number(rows[0].v048) > 0, v050: Number(rows[0].v050) > 0 };
   return featureCache;
 }
 function resetChatFeatures() {
   featureCache = null;
 }
+/** Same answer without waiting (every /api/chat request has loaded it already). */
+const has050 = () => !!(featureCache && featureCache.v050);
+const NEEDS_050 = () => new ChatError(503, "This chat feature is being installed. Please try again later.", "chat_050_missing");
+
+/** The reactions people can pick (one per person per message). */
+const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
 class ChatError extends Error {
   constructor(status, message, code) {
@@ -317,10 +329,14 @@ function toApiMessage(row, conv, userId) {
     senderName: row.sender_name || null,
     senderPhoto: row.sender_photo || null,
     mine,
-    content: unsent ? null : row.content,
+    content: unsent ? null : row.content || null,
     attachment: !unsent && row.attachment_filename
-      ? { filename: row.attachment_filename, originalName: row.attachment_original_name, mime: row.attachment_mime, size: row.attachment_size }
+      ? { filename: row.attachment_filename, originalName: row.attachment_original_name, mime: row.attachment_mime, size: row.attachment_size,
+          duration: row.attachment_duration != null ? Number(row.attachment_duration) : null }
       : null,
+    replyTo: replyOf(row, conv),
+    forwarded: !!row.forwarded,
+    reactions: row.reactions || [],
     clientMsgId: row.client_msg_id || null,
     createdAt: row.created_at,
     editedAt: unsent ? null : row.edited_at || null,
@@ -331,16 +347,71 @@ function toApiMessage(row, conv, userId) {
   };
 }
 
+/** The quoted message of a reply, as the viewer may see it. */
+function replyOf(row, conv) {
+  if (!row.reply_to_id) return null;
+  const id = Number(row.reply_to_id);
+  // Gone, or from before this member joined the group: only "a message".
+  if (row.rp_sender == null || id <= (conv.historyFrom || 0)) return { id, missing: true };
+  const unsent = !!row.rp_deleted;
+  return {
+    id,
+    senderId: Number(row.rp_sender),
+    senderName: row.rp_sender_name || null,
+    text: unsent ? null : String(row.rp_content || "").slice(0, 200) || null,
+    file: unsent ? null : row.rp_file || null,
+    voice: !unsent && /^audio\//.test(row.rp_mime || ""),
+    unsent,
+  };
+}
+
 function messageSelect(conv) {
   const t = T(conv);
-  const att = conv.source === "room"
+  const v050 = has050();
+  const att = conv.source === "room" || v050
     ? "m.attachment_filename, m.attachment_original_name, m.attachment_mime, m.attachment_size,"
     : "NULL AS attachment_filename,";
-  return `SELECT m.id, m.${t.conv} AS conv_id, m.sender_id, m.content, ${att} m.client_msg_id, m.created_at, m.edited_at, m.deleted_at, TIMESTAMPDIFF(SECOND, m.created_at, NOW()) AS age_seconds,
+  // 050: reply quote (same conversation only), forwarded mark, voice length.
+  const extra = v050
+    ? `m.attachment_duration, m.forwarded, m.reply_to_id, rp.sender_id AS rp_sender, rp.content AS rp_content, rp.deleted_at AS rp_deleted,
+       rp.attachment_original_name AS rp_file, rp.attachment_mime AS rp_mime, COALESCE(rps.full_name, rpt.full_name) AS rp_sender_name,`
+    : "";
+  const joins = v050
+    ? `LEFT JOIN ${t.msgs} rp ON rp.id = m.reply_to_id AND rp.${t.conv} = m.${t.conv}
+       LEFT JOIN supervisors rps ON rps.id = rp.sender_id
+       LEFT JOIN students rpt ON rpt.id = rp.sender_id`
+    : "";
+  return `SELECT m.id, m.${t.conv} AS conv_id, m.sender_id, m.content, ${att} ${extra} m.client_msg_id, m.created_at, m.edited_at, m.deleted_at, TIMESTAMPDIFF(SECOND, m.created_at, NOW()) AS age_seconds,
                  COALESCE(sup.full_name, st.full_name) AS sender_name, COALESCE(sup.photo, st.photo) AS sender_photo
             FROM ${t.msgs} m
             LEFT JOIN supervisors sup ON sup.id = m.sender_id
-            LEFT JOIN students st ON st.id = m.sender_id`;
+            LEFT JOIN students st ON st.id = m.sender_id
+            ${joins}`;
+}
+
+/** { messageId -> [{ userId, emoji }] } for these messages (one query). */
+async function reactionsFor(db, source, ids) {
+  const map = new Map();
+  if (!has050() || !ids.length) return map;
+  const { rows } = await db.query(
+    "SELECT message_id, user_id, emoji FROM chat_message_reactions WHERE source = ? AND message_id IN (?) ORDER BY created_at",
+    [source, ids]
+  );
+  rows.forEach((r) => {
+    const k = Number(r.message_id);
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push({ userId: Number(r.user_id), emoji: r.emoji });
+  });
+  return map;
+}
+/** Rows -> API messages, with their reactions. */
+async function toApiMessages(db, rows, conv, userId) {
+  const reactions = await reactionsFor(db, conv.source, rows.filter((r) => !r.deleted_at).map((r) => Number(r.id)));
+  return rows.map((r) => toApiMessage({ ...r, reactions: r.deleted_at ? [] : reactions.get(Number(r.id)) || [] }, conv, userId));
+}
+async function oneMessage(db, conv, id, userId) {
+  const { rows } = await db.query(`${messageSelect(conv)} WHERE m.id = ?`, [id]);
+  return (await toApiMessages(db, rows, conv, userId))[0];
 }
 
 /** Page of messages, oldest first. before/after are message ids (exclusive). */
@@ -358,7 +429,7 @@ async function listMessages(db, conv, userId, { before, after, limit } = {}) {
   const more = rows.length > n;
   const page = rows.slice(0, n);
   if (order === "DESC") page.reverse();
-  return { messages: page.map((r) => toApiMessage(r, conv, userId)), hasMore: more };
+  return { messages: await toApiMessages(db, page, conv, userId), hasMore: more };
 }
 
 /** Where other people have read/received up to (for my message ticks). */
@@ -391,13 +462,24 @@ function readClientId(v) {
  * clientMsgId). Moves the sender's own read pointer to it. Returns
  * { message, duplicate }.
  */
-async function sendMessage(db, conv, userId, { content, clientMsgId, file }) {
+async function sendMessage(db, conv, userId, { content, clientMsgId, file, replyToId, duration, forwarded = false }) {
   const t = T(conv);
   const text = readContent(content);
   const cid = readClientId(clientMsgId);
+  const v050 = has050();
   if (conv.earlier) throw EARLIER_THREAD_ERROR();
   if (!text && !file) throw new ChatError(400, "Write a message or attach a file");
-  if (file && conv.source !== "room") throw new ChatError(400, "Attachments are not available in this conversation");
+  // 050: files and voice notes in every conversation (before: group/room chats only).
+  if (file && conv.source !== "room" && !v050) throw new ChatError(400, "Attachments are not available in this conversation");
+  let replyTo = null;
+  if (replyToId != null && replyToId !== "" && v050) {
+    // Only a message of this same conversation that this person can see.
+    const { rows } = await db.query(`SELECT id FROM ${t.msgs} WHERE id = ? AND ${t.conv} = ? AND id > ?`, [Number(replyToId) || 0, conv.id, conv.historyFrom]);
+    if (!rows.length) throw new ChatError(400, "That message can't be replied to");
+    replyTo = Number(rows[0].id);
+  }
+  const secs = file && /^audio\//.test(file.mimetype || "") && Number.isFinite(Number(duration))
+    ? Math.min(Math.max(Math.round(Number(duration)), 0), 3600) : null;
   if (cid) {
     const { rows } = await db.query(`${messageSelect(conv)} WHERE m.${t.conv} = ? AND m.sender_id = ? AND m.client_msg_id = ?`, [conv.id, userId, cid]);
     if (rows.length) return { message: toApiMessage(rows[0], conv, userId), duplicate: true };
@@ -410,7 +492,15 @@ async function sendMessage(db, conv, userId, { content, clientMsgId, file }) {
   if (conv.source === "dm") await db.query("UPDATE chats SET last_message_at = NOW() WHERE id = ?", [conv.id]);
   let insertId;
   try {
-    const r = conv.source === "dm"
+    const fileVals = [file ? file.filename : null, file ? file.originalname : null, file ? file.mimetype : null, file ? file.size : null];
+    const r = v050
+      ? await db.query(
+        `INSERT INTO ${t.msgs} (${t.conv}, sender_id, content, client_msg_id, attachment_filename, attachment_original_name, attachment_mime, attachment_size,
+                                attachment_duration, reply_to_id, forwarded) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        // messages.content is NOT NULL: a file-only DM stores "" (served as no text).
+        [conv.id, userId, conv.source === "dm" ? text || "" : text, cid, ...fileVals, secs, replyTo, forwarded ? 1 : 0]
+      )
+      : conv.source === "dm"
       ? await db.query("INSERT INTO messages (chat_id, sender_id, content, client_msg_id) VALUES (?, ?, ?, ?)", [conv.id, userId, text, cid])
       : await db.query(
         `INSERT INTO chat_room_messages (room_id, sender_id, content, client_msg_id, attachment_filename, attachment_original_name, attachment_mime, attachment_size)
@@ -430,9 +520,22 @@ async function sendMessage(db, conv, userId, { content, clientMsgId, file }) {
     if (!rows.length) throw new ChatError(409, "Message is still being sent; retry", "retry");
     return { message: toApiMessage(rows[0], conv, userId), duplicate: true };
   }
+  const readBefore = Number(conv.myRead) || 0;
   await advancePointers(db, conv, userId, insertId, { read: true });
-  const { rows } = await db.query(`${messageSelect(conv)} WHERE m.id = ?`, [insertId]);
-  return { message: toApiMessage(rows[0], conv, userId), duplicate: false };
+  // Sending reads everything before it. If that covered someone else's
+  // message, it is a real read: log its time (message info) and tell the
+  // route, so their ticks turn blue now -- the page's own /read call that
+  // follows finds the pointer already there and announces nothing.
+  let readFrom = null;
+  const { rows: covered } = await db.query(
+    `SELECT 1 FROM ${t.msgs} WHERE ${t.conv} = ? AND id > ? AND id < ? AND sender_id <> ? LIMIT 1`,
+    [conv.id, readBefore, insertId, userId]
+  );
+  if (covered.length) {
+    await recordRead(db, conv, userId, insertId);
+    readFrom = readBefore;
+  }
+  return { message: await oneMessage(db, conv, insertId, userId), duplicate: false, readFrom };
 }
 
 /**
@@ -505,11 +608,11 @@ async function unreadIn(db, conv, userId) {
  * (conversation, id) index): joining the message table ON a correlated
  * subquery made MariaDB scan the whole message table once per conversation.
  */
-async function attachLast(db, rows, table, fileCol) {
+async function attachLast(db, rows, table, fileCol, mimeCol = "NULL") {
   const ids = [...new Set(rows.map((r) => Number(r.last_id)).filter(Boolean))];
   if (!ids.length) return;
   const { rows: msgs } = await db.query(
-    `SELECT id, sender_id, content, ${fileCol} AS file, created_at, deleted_at FROM ${table} WHERE id IN (?)`,
+    `SELECT id, sender_id, content, ${fileCol} AS file, ${mimeCol} AS mime, created_at, deleted_at FROM ${table} WHERE id IN (?)`,
     [ids]
   );
   const byId = new Map(msgs.map((m) => [Number(m.id), m]));
@@ -519,6 +622,7 @@ async function attachLast(db, rows, table, fileCol) {
     r.last_sender = m.sender_id;
     r.last_content = m.content;
     r.last_file = m.file;
+    r.last_mime = m.mime;
     r.last_at = m.created_at;
     r.last_deleted = m.deleted_at;
   }
@@ -546,7 +650,7 @@ async function listConversations(db, userId) {
     [mine, mine, mine, mine, mine, mine, mine, Number(userId)]
   );
   const dms = dmRows.filter((r) => Number(r.has_messages));
-  await attachLast(db, dms, "messages", "NULL");
+  await attachLast(db, dms, "messages", has050() ? "attachment_original_name" : "NULL", has050() ? "attachment_mime" : "NULL");
   const { rows: roomRows } = await db.query(
     `SELECT r.id, r.name, r.is_direct, r.created_by, r.group_id, r.created_at, me.user_id AS me_id, me.history_from_message_id AS hist, me.last_read_message_id AS my_read,
             (SELECT COUNT(*) FROM chat_room_members x WHERE x.room_id = r.id) AS member_count,
@@ -570,7 +674,7 @@ async function listConversations(db, userId) {
   const rooms = roomRows
     .filter((r) => !r.is_direct || Number(r.has_messages))
     .filter((r) => (seenRooms.has(Number(r.id)) ? false : seenRooms.add(Number(r.id))));
-  await attachLast(db, rooms, "chat_room_messages", "attachment_original_name");
+  await attachLast(db, rooms, "chat_room_messages", "attachment_original_name", "attachment_mime");
   const myIds = new Set(mine);
   const ids = new Set();
   dms.forEach((r) => ids.add(Number(r.peer_id)));
@@ -584,7 +688,7 @@ async function listConversations(db, userId) {
       senderId: Number(r.last_sender),
       senderName: (people.get(Number(r.last_sender)) || {}).name || null,
       mine: myIds.has(Number(r.last_sender)),
-      text: r.last_deleted ? null : r.last_content || (r.last_file ? `📎 ${r.last_file}` : ""),
+      text: r.last_deleted ? null : r.last_content || (r.last_file ? (/^audio\//.test(r.last_mime || "") ? "🎤 Voice message" : `📎 ${r.last_file}`) : ""),
       unsent: !!r.last_deleted,
       createdAt: r.last_at,
     };
@@ -603,6 +707,22 @@ async function listConversations(db, userId) {
       canManage: !direct && myIds.has(Number(r.created_by)), unread: Number(r.unread), last: preview(r), activityAt: r.last_at || r.created_at,
       ...(direct && Number(r.earlier) ? { earlier: true } : {}) });
   });
+  // 050: my pin / mute per conversation (any of my accounts).
+  if (has050() && list.length) {
+    const { rows: prefs } = await db.query(
+      `SELECT conv_key, MAX(pinned_at) AS pinned_at, MAX(muted_until) AS muted_until, MAX(muted_until > NOW()) AS muted
+         FROM chat_conversation_prefs WHERE user_id IN (?) GROUP BY conv_key`,
+      [mine]
+    );
+    const byKey = new Map(prefs.map((p) => [p.conv_key, p]));
+    list.forEach((c) => {
+      const p = byKey.get(c.key);
+      c.pinned = !!(p && p.pinned_at);
+      c.pinnedAt = p && p.pinned_at ? p.pinned_at : null;
+      c.muted = !!(p && Number(p.muted));
+      c.mutedUntil = c.muted ? p.muted_until : null;
+    });
+  }
   list.sort((a, b) => String(b.activityAt || "").localeCompare(String(a.activityAt || "")));
   return list;
 }
@@ -796,8 +916,7 @@ async function editMessage(db, conv, userId, messageId, content) {
     await db.query(`UPDATE ${t.msgs} SET content = ?, edited_at = NOW() WHERE id = ?`, [text, m.id]);
     await rewriteLegacyNotification(db, conv, m, text.slice(0, 140));
   }
-  const { rows } = await db.query(`${messageSelect(conv)} WHERE m.id = ?`, [m.id]);
-  return { message: toApiMessage(rows[0], conv, userId), changed: text !== m.content };
+  return { message: await oneMessage(db, conv, m.id, userId), changed: text !== m.content };
 }
 
 async function unsendMessage(db, conv, userId, messageId) {
@@ -812,8 +931,7 @@ async function unsendMessage(db, conv, userId, messageId) {
     await rewriteLegacyNotification(db, conv, m, UNSENT_TEXT);
     changed = true;
   }
-  const { rows } = await db.query(`${messageSelect(conv)} WHERE m.id = ?`, [m.id]);
-  return { message: toApiMessage(rows[0], conv, userId), changed };
+  return { message: await oneMessage(db, conv, m.id, userId), changed };
 }
 
 /**
@@ -832,7 +950,160 @@ async function hideMessage(db, conv, userId, messageId) {
   return Number(rows[0].id);
 }
 
+// ---- 050: reactions, message info, search, pin / mute, last seen ---------
+
+/** A message of this conversation the caller can see, or 404. */
+async function visibleMessage(db, conv, userId, messageId) {
+  const t = T(conv);
+  const { rows } = await db.query(
+    `${messageSelect(conv)} WHERE m.id = ? AND m.${t.conv} = ? AND m.id > ?
+        AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id = ? AND h.source = ? AND h.message_id = m.id)`,
+    [Number(messageId) || 0, conv.id, conv.historyFrom, userId, conv.source]
+  );
+  if (!rows[0]) throw new ChatError(404, "Message not found");
+  return rows[0];
+}
+
+/** Sets (or with no emoji removes) my reaction. Returns the message's reactions. */
+async function reactToMessage(db, conv, userId, messageId, emoji) {
+  if (!has050()) throw NEEDS_050();
+  const m = await visibleMessage(db, conv, userId, messageId);
+  if (m.deleted_at) throw new ChatError(409, "This message was unsent", "unsent");
+  if (emoji == null || emoji === "") {
+    await db.query("DELETE FROM chat_message_reactions WHERE source = ? AND message_id = ? AND user_id = ?", [conv.source, m.id, userId]);
+  } else {
+    if (!REACTIONS.includes(String(emoji))) throw new ChatError(400, "Choose one of the reactions");
+    await db.query(
+      `INSERT INTO chat_message_reactions (source, message_id, user_id, emoji) VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE emoji = VALUES(emoji), created_at = NOW()`,
+      [conv.source, m.id, userId, String(emoji)]
+    );
+  }
+  return { id: Number(m.id), reactions: (await reactionsFor(db, conv.source, [Number(m.id)])).get(Number(m.id)) || [] };
+}
+
+/** "Seen" history: I read every message up to upTo, now. */
+async function recordRead(db, conv, userId, upTo) {
+  if (!has050() || !(upTo > 0)) return;
+  await db.query("INSERT INTO chat_read_events (source, conv_id, user_id, up_to_id) VALUES (?, ?, ?, ?)", [conv.source, conv.id, userId, upTo]);
+}
+
+/**
+ * Message info (my own message): who has read it and when. Read = the
+ * person's read pointer is at/after it; the time comes from the first read
+ * event covering it (reads before 050 have no time).
+ */
+async function messageInfo(db, conv, userId, messageId) {
+  if (!has050()) throw NEEDS_050();
+  const m = await visibleMessage(db, conv, userId, messageId);
+  if (Number(m.sender_id) !== Number(userId)) throw new ChatError(403, "Message info is for your own messages", "not_sender");
+  let people;
+  if (conv.source === "dm") {
+    const c = conv.row;
+    const peerIsStudent = Number(c.supervisor_id) === Number(userId);
+    people = [{ id: conv.peerId, readPtr: Number(peerIsStudent ? c.student_last_read_id : c.supervisor_last_read_id) || 0,
+      delPtr: Number(peerIsStudent ? c.student_last_delivered_id : c.supervisor_last_delivered_id) || 0 }];
+  } else {
+    const { rows } = await db.query(
+      `SELECT user_id, COALESCE(last_read_message_id, 0) AS r, COALESCE(last_delivered_message_id, 0) AS d FROM chat_room_members
+        WHERE room_id = ? AND user_id <> ? AND COALESCE(history_from_message_id, 0) < ?`,
+      [conv.id, userId, m.id]
+    );
+    people = rows.map((r) => ({ id: Number(r.user_id), readPtr: Number(r.r), delPtr: Number(r.d) }));
+  }
+  if (!people.length) return { id: Number(m.id), sentAt: m.created_at, people: [] };
+  const { rows: ev } = await db.query(
+    `SELECT user_id, MIN(read_at) AS read_at FROM chat_read_events
+      WHERE source = ? AND conv_id = ? AND user_id IN (?) AND up_to_id >= ? GROUP BY user_id`,
+    [conv.source, conv.id, people.map((p) => p.id), m.id]
+  );
+  const at = new Map(ev.map((e) => [Number(e.user_id), e.read_at]));
+  const names = await loadPeople(db, people.map((p) => p.id));
+  return {
+    id: Number(m.id),
+    sentAt: m.created_at,
+    people: people.map((p) => ({
+      userId: p.id,
+      name: (names.get(p.id) || {}).name || "Someone",
+      read: p.readPtr >= m.id,
+      readAt: p.readPtr >= m.id ? at.get(p.id) || null : null,
+      delivered: Math.max(p.readPtr, p.delPtr) >= m.id,
+    })).sort((a, b) => Number(b.read) - Number(a.read) || String(a.name).localeCompare(String(b.name))),
+  };
+}
+
+/** Messages of this conversation containing q (newest first, max 30). */
+async function searchMessages(db, conv, userId, q) {
+  const text = String(q || "").trim();
+  if (text.length < 2) throw new ChatError(400, "Type at least 2 letters");
+  if (text.length > 100) throw new ChatError(400, "Search is at most 100 characters");
+  const t = T(conv);
+  const like = "%" + text.replace(/[\\%_]/g, (c) => "\\" + c) + "%";
+  const { rows } = await db.query(
+    `SELECT m.id, m.sender_id, m.content, m.created_at, COALESCE(sup.full_name, st.full_name) AS sender_name
+       FROM ${t.msgs} m
+       LEFT JOIN supervisors sup ON sup.id = m.sender_id
+       LEFT JOIN students st ON st.id = m.sender_id
+      WHERE m.${t.conv} = ? AND m.id > ? AND m.deleted_at IS NULL AND m.content LIKE ?
+        AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id = ? AND h.source = ? AND h.message_id = m.id)
+      ORDER BY m.id DESC LIMIT 30`,
+    [conv.id, conv.historyFrom, like, userId, conv.source]
+  );
+  return rows.map((r) => ({ id: Number(r.id), senderId: Number(r.sender_id), senderName: r.sender_name || null, mine: Number(r.sender_id) === Number(userId), text: r.content, createdAt: r.created_at }));
+}
+
+const MAX_PINS = 5;
+const MUTE_FOR = { "8h": "INTERVAL 8 HOUR", "1w": "INTERVAL 7 DAY" };
+/** Pin / unpin and mute / unmute one conversation, for the signed-in person. */
+async function setConversationPrefs(db, conv, userId, { pinned, mute }) {
+  if (!has050()) throw NEEDS_050();
+  const mine = await chatIdentity(db, userId);
+  if (pinned === true) {
+    const { rows } = await db.query(
+      "SELECT COUNT(DISTINCT conv_key) AS n FROM chat_conversation_prefs WHERE user_id IN (?) AND pinned_at IS NOT NULL AND conv_key <> ?",
+      [mine, conv.key]
+    );
+    if (Number(rows[0].n) >= MAX_PINS) throw new ChatError(400, `You can pin up to ${MAX_PINS} chats`, "pin_limit");
+  }
+  await db.query("INSERT IGNORE INTO chat_conversation_prefs (user_id, conv_key) VALUES (?, ?)", [userId, conv.key]);
+  if (pinned === true || pinned === false) {
+    await db.query(`UPDATE chat_conversation_prefs SET pinned_at = ${pinned ? "NOW()" : "NULL"} WHERE user_id IN (?) AND conv_key = ?`, [mine, conv.key]);
+  }
+  if (mute !== undefined) {
+    let until;
+    if (mute === "off" || mute === null || mute === false) until = "NULL";
+    else if (mute === "always") until = "'2099-12-31 00:00:00'";
+    else if (MUTE_FOR[mute]) until = `DATE_ADD(NOW(), ${MUTE_FOR[mute]})`;
+    else throw new ChatError(400, "Choose how long to mute");
+    await db.query(`UPDATE chat_conversation_prefs SET muted_until = ${until} WHERE user_id IN (?) AND conv_key = ?`, [mine, conv.key]);
+  }
+  const { rows } = await db.query(
+    "SELECT MAX(pinned_at) AS pinned_at, MAX(muted_until) AS muted_until, MAX(muted_until > NOW()) AS muted FROM chat_conversation_prefs WHERE user_id IN (?) AND conv_key = ?",
+    [mine, conv.key]
+  );
+  const p = rows[0] || {};
+  return { conversation: conv.key, pinned: !!p.pinned_at, pinnedAt: p.pinned_at || null, muted: !!Number(p.muted), mutedUntil: Number(p.muted) ? p.muted_until : null };
+}
+
+/** Last time these people were online in chat (only for people who have been). */
+async function touchLastSeen(db, userIds) {
+  if (!has050() || !userIds.length) return;
+  await db.query(
+    `INSERT INTO chat_last_seen (user_id, seen_at) VALUES ${userIds.map(() => "(?, NOW())").join(", ")}
+     ON DUPLICATE KEY UPDATE seen_at = NOW()`,
+    userIds.map(Number)
+  );
+}
+async function lastSeenOf(db, userIds) {
+  const map = new Map();
+  if (!has050() || !userIds.length) return map;
+  const { rows } = await db.query("SELECT user_id, seen_at FROM chat_last_seen WHERE user_id IN (?)", [userIds.map(Number)]);
+  rows.forEach((r) => map.set(Number(r.user_id), r.seen_at));
+  return map;
+}
+
 module.exports = {
+  REACTIONS, has050, visibleMessage, reactToMessage, recordRead, messageInfo, searchMessages, setConversationPrefs, touchLastSeen, lastSeenOf, MAX_PINS,
   editMessage, unsendMessage, hideMessage, EDIT_WINDOW_SECONDS, UNSEND_WINDOW_SECONDS, UNSENT_TEXT,
   syncLegacyRead, addRoomMember, removeRoomMember, isEarlierThread,
   ChatError, chatFeatures, resetChatFeatures, loadPerson, roleLabel, canMessage, findOrCreateDmChat, findOrCreateDirectRoom, directKey,

@@ -409,24 +409,46 @@ const AUTHORIZERS = Object.assign(Object.create(null), {
   },
 
   chat: async (user, filename) => {
-    const v048 = (await require("../utils/chatCore").chatFeatures(pool)).v048;
+    const chatCore = require("../utils/chatCore");
+    const { v048, v050 } = await chatCore.chatFeatures(pool);
+    // 050: files / voice notes in a trainer <-> trainee direct chat (messages),
+    // and a forwarded file shared by several messages: allowed if ANY message
+    // carrying this file is one the user may see.
+    if (v050) {
+      const { rows: dm } = await pool.query(
+        "SELECT m.id, m.deleted_at, c.supervisor_id, c.student_id FROM messages m JOIN chats c ON c.id = m.chat_id WHERE m.attachment_filename = ?",
+        [filename]
+      );
+      if (dm.length && user.role === "admin") return true;
+      for (const r of dm) {
+        if (r.deleted_at) continue;
+        const ids = await chatCore.chatIdentity(pool, user.id);
+        const isParty = ids.includes(Number(r.supervisor_id)) || Number(r.student_id) === Number(user.id);
+        if (isParty && (await chatCore.supervisorMayTalk(pool, r.supervisor_id, r.student_id))) return true;
+      }
+    }
     const { rows } = await pool.query(
       `SELECT id, room_id${v048 ? ", deleted_at" : ""} FROM chat_room_messages WHERE attachment_filename = ?`,
       [filename]
     );
     if (!rows.length) return false;
     if (user.role === "admin") return true;
-    // Chat 2027: the file of an unsent message is gone for everyone.
-    if (v048 && rows[0].deleted_at) return false;
-    // Current member only and (048) only for a message inside their current
-    // membership period: a removed/re-added member can't fetch older files.
-    const { rows: memberRows } = await pool.query(
-      v048
-        ? "SELECT 1 FROM chat_room_members WHERE room_id = ? AND user_id = ? AND COALESCE(history_from_message_id, 0) < ?"
-        : "SELECT 1 FROM chat_room_members WHERE room_id = ? AND user_id = ?",
-      v048 ? [rows[0].room_id, user.id, rows[0].id] : [rows[0].room_id, user.id]
-    );
-    return memberRows.length > 0;
+    for (const row of rows) {
+      // Chat 2027: the file of an unsent message is gone for everyone.
+      if (v048 && row.deleted_at) continue;
+      // Current member only and (048) only for a message inside their current
+      // membership period: a removed/re-added member can't fetch older files.
+      // A Master Trainer of several Groups is a member through any of their accounts.
+      const ids = await chatCore.chatIdentity(pool, user.id);
+      const { rows: memberRows } = await pool.query(
+        v048
+          ? "SELECT 1 FROM chat_room_members WHERE room_id = ? AND user_id IN (?) AND COALESCE(history_from_message_id, 0) < ?"
+          : "SELECT 1 FROM chat_room_members WHERE room_id = ? AND user_id IN (?)",
+        v048 ? [row.room_id, ids, row.id] : [row.room_id, ids]
+      );
+      if (memberRows.length) return true;
+    }
+    return false;
   },
 });
 

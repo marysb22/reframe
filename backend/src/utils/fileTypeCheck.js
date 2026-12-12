@@ -34,6 +34,11 @@ const SIGNATURES = {
   // (noted below) -- an ID3v2 tag ("ID3", when present) is the one actual
   // fixed signature real MP3 files carry.
   id3: [[0x49, 0x44, 0x33]], // "ID3"
+  // Chat voice notes as browsers record them: WebM (Chrome/Edge/Android,
+  // an EBML container) and Ogg (Firefox); Safari/iPhone records MP4 audio
+  // (the isoBaseMedia "ftyp" box above).
+  ebml: [[0x1a, 0x45, 0xdf, 0xa3]],
+  ogg: [[0x4f, 0x67, 0x67, 0x53]], // "OggS"
 };
 
 // Signatures that must NEVER be accepted regardless of what the upload
@@ -94,6 +99,8 @@ const CATEGORY_CHECKS = {
     (matchesAny(buf, SIGNATURES.riff) && matchesSignature(buf, [0x57, 0x41, 0x56, 0x45], 8)) || // RIFF....WAVE
     matchesAny(buf, SIGNATURES.id3) || // MP3 with an ID3v2 tag
     (buf.length >= 2 && buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0), // raw MPEG audio frame sync (ID3-less MP3)
+  // Recorded voice notes (chat): WebM, Ogg or MP4 audio.
+  voice: (buf) => matchesAny(buf, SIGNATURES.ebml) || matchesAny(buf, SIGNATURES.ogg) || matchesAny(buf, SIGNATURES.isoBaseMedia, 4),
 };
 
 /**

@@ -8,7 +8,7 @@
 //      MT<->ToT / group route and preview, socket payloads, the attachment
 //      file, and the old 'message' notification text. The database keeps
 //      the original (history is never deleted).
-//  [3] typing indicator, online status (no last seen), presence privacy
+//  [3] typing indicator, online status (last seen only for chat partners), presence privacy
 //  [4] limits: send rate limit (429), typing throttle, suspended account
 //      and foreign-origin sockets refused
 //
@@ -357,10 +357,12 @@ async function run() {
       await wait(500);
       eq(rTot.of("chat:typing").length, 1, "relayed");
     });
-    await test("presence: answered only for people I share a conversation with (no last seen)", async () => {
+    await test("presence: answered only for people I share a conversation with (last seen only for them)", async () => {
       const res = await new Promise((r) => totS.emit("chat:presence", [fx.s1, fx.out, fx.mt], r));
       eq(res.online.sort(), [fx.s1].sort(), "ToT sees trainee S1 online; S-out not a peer; MT offline");
-      ok(!("lastSeen" in res), "no last seen");
+      // 050: last seen for offline chat partners only -- never for an outsider.
+      ok(!res.lastSeen || !(String(fx.out) in res.lastSeen), "no last seen for an outsider");
+      ok(!res.lastSeen || Object.keys(res.lastSeen).every((id) => [fx.s1, fx.mt].map(String).includes(id)), "last seen only for chat partners");
     });
     await test("presence events: MT connects -> ToT told online; disconnects -> offline; outsider told nothing", async () => {
       rTot.clear(); rOut.clear();
@@ -371,7 +373,8 @@ async function run() {
       await until(() => rTot.of("chat:presence").some((e) => e.userId === fx.mt && !e.online));
       ok(rTot.of("chat:presence").some((e) => e.userId === fx.mt && !e.online), "offline event");
       eq(rOut.of("chat:presence").filter((e) => e.userId === fx.mt).length, 0, "outsider");
-      ok(rTot.of("chat:presence").every((e) => Object.keys(e).sort().join() === "online,userId"), "payload is userId + online only");
+      // Online: userId + online. Offline: also lastSeen (050).
+      ok(rTot.of("chat:presence").every((e) => ["online,userId", "lastSeen,online,userId"].includes(Object.keys(e).sort().join()) && (!e.lastSeen || !e.online)), "payload is userId + online (+ lastSeen when offline)");
     });
     await test("two tabs: closing one tab keeps the user online", async () => {
       rTot.clear();

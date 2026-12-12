@@ -14,7 +14,10 @@
 //  - read/delivered pointers move forward only (server enforces it too);
 //  - edit within 15 min and unsend within 24 h, own messages only, timed by
 //    the server clock (editableFor / unsendableFor);
-//  - typing indicator and online dot; no "last seen".
+//  - typing indicator, online dot and "last seen";
+//  - (050) reply, reactions, message info (seen at), voice notes, files and
+//    images (several at once, paste, drag and drop) in every chat, forward,
+//    search in a chat, pin and mute. Hidden until the server has 050.
 (function () {
   "use strict";
 
@@ -104,7 +107,11 @@
     socket: null,
     connected: false,
     editing: null, // message being edited
-    file: null,
+    replyTo: null, // message being replied to
+    files: [], // files chosen to send (each goes as its own message)
+    features: { v050: false, reactions: [], maxPins: 5 },
+    lastSeen: new Map(), // userId -> when they were last online
+    rec: null, // voice recording in progress
     lastTyping: 0,
     pollTimer: null,
   };
@@ -143,16 +150,30 @@
         <div class="rc-empty rc-welcome" data-rc="empty"><span class="rc-welcome-icon"><i class="fa-regular fa-comments"></i></span><strong>Your messages</strong><span>Choose a chat on the left, or start a new one with the pen button.</span></div>
         <div class="rc-conn" data-rc="conn" hidden>Reconnecting… messages will sync automatically.</div>
         <header class="rc-head" data-rc="head" hidden></header>
+        <div class="rc-searchbar" data-rc="searchbar" hidden>
+          <i class="fa-solid fa-magnifying-glass"></i>
+          <input type="search" data-rc="msearch" placeholder="Search in this chat" aria-label="Search in this chat" maxlength="100">
+          <button type="button" class="rc-icon-btn" data-rc="msearch-close" aria-label="Close search"><i class="fa-solid fa-xmark"></i></button>
+          <div class="rc-results" data-rc="results" hidden></div>
+        </div>
         <div class="rc-scroll" data-rc="scroll" hidden><button type="button" class="rc-older" data-rc="older" hidden>Load earlier messages</button><div data-rc="msgs"></div></div>
+        <div class="rc-drop" data-rc="drop" hidden><i class="fa-solid fa-cloud-arrow-up"></i><span>Drop files to send</span></div>
         <div class="rc-typing" data-rc="typing" hidden></div>
         <form class="rc-compose" data-rc="compose" hidden autocomplete="off">
           <div class="rc-editing" data-rc="editing" hidden><i class="fa-solid fa-pen"></i><span></span><button type="button" data-rc="cancel-edit" aria-label="Cancel edit"><i class="fa-solid fa-xmark"></i></button></div>
-          <div class="rc-chip" data-rc="chip" hidden><i class="fa-solid fa-paperclip"></i><span></span><button type="button" data-rc="clear-file" aria-label="Remove file"><i class="fa-solid fa-xmark"></i></button></div>
-          <div class="rc-compose-row">
-            <button type="button" class="rc-icon-btn" data-rc="attach" title="Attach a file" aria-label="Attach a file" hidden><i class="fa-solid fa-paperclip"></i></button>
-            <input type="file" data-rc="file" hidden>
+          <div class="rc-editing rc-replying" data-rc="replying" hidden><i class="fa-solid fa-reply"></i><span></span><button type="button" data-rc="cancel-reply" aria-label="Cancel reply"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="rc-files" data-rc="files" hidden></div>
+          <div class="rc-compose-row" data-rc="row">
+            <button type="button" class="rc-icon-btn" data-rc="attach" title="Attach files or photos" aria-label="Attach files or photos" hidden><i class="fa-solid fa-paperclip"></i></button>
+            <input type="file" data-rc="file" multiple hidden>
             <textarea class="rc-input" data-rc="input" rows="1" maxlength="4000" placeholder="Type a message" aria-label="Message"></textarea>
+            <button type="button" class="rc-send rc-mic" data-rc="mic" title="Record a voice message" aria-label="Record a voice message" hidden><i class="fa-solid fa-microphone"></i></button>
             <button type="submit" class="rc-send" data-rc="send" title="Send" aria-label="Send" disabled><i class="fa-solid fa-paper-plane"></i></button>
+          </div>
+          <div class="rc-rec" data-rc="rec" hidden>
+            <button type="button" class="rc-icon-btn" data-rc="rec-cancel" title="Delete recording" aria-label="Delete recording"><i class="fa-regular fa-trash-can"></i></button>
+            <span class="rc-rec-dot" aria-hidden="true"></span><span class="rc-rec-time" data-rc="rec-time">0:00</span><span class="rc-rec-label">Recording…</span>
+            <button type="button" class="rc-send" data-rc="rec-send" title="Send voice message" aria-label="Send voice message"><i class="fa-solid fa-paper-plane"></i></button>
           </div>
           <div class="rc-hint" data-rc="hint" hidden></div>
         </form>
@@ -208,26 +229,64 @@
         submit();
       } else if (e.key === "Escape" && S.editing) {
         cancelEdit();
+      } else if (e.key === "Escape" && S.replyTo) {
+        cancelReply();
       } else if (e.key === "ArrowUp" && !input.value && !S.editing) {
         const last = [...thread(S.active).messages].reverse().find((m) => m.mine && m.editableFor > 0 && !m.unsent && !m.pending);
         if (last) { e.preventDefault(); startEdit(last.id); }
       }
     });
     input.addEventListener("blur", () => sendTyping(false));
+    // A pasted image / file is added like an attachment.
+    input.addEventListener("paste", (e) => {
+      const files = [...((e.clipboardData && e.clipboardData.files) || [])];
+      if (!files.length || !canAttach()) return;
+      if (!(e.clipboardData.getData("text") || "").trim()) e.preventDefault();
+      addFiles(files);
+    });
     $("compose").addEventListener("submit", (e) => { e.preventDefault(); submit(); });
     $("cancel-edit").addEventListener("click", cancelEdit);
+    $("cancel-reply").addEventListener("click", cancelReply);
     $("attach").addEventListener("click", () => $("file").click());
     $("file").addEventListener("change", () => {
-      const f = $("file").files[0];
-      if (!f) return;
-      if (f.size > 20 * 1024 * 1024) { hint("Files can be at most 20 MB.", true); $("file").value = ""; return; }
-      S.file = f;
-      $("chip").hidden = false;
-      $("chip").querySelector("span").textContent = `${f.name} · ${fileSize(f.size)}`;
-      updateSendState();
+      addFiles([...$("file").files]);
+      $("file").value = "";
     });
-    $("clear-file").addEventListener("click", clearFile);
+    $("files").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-unfile]");
+      if (!b) return;
+      const f = S.files[Number(b.dataset.unfile)];
+      if (f && f.preview) URL.revokeObjectURL(f.preview);
+      S.files.splice(Number(b.dataset.unfile), 1);
+      drawFiles();
+    });
+    // Drag and drop files onto the open chat.
+    const main = S.el.querySelector(".rc-main");
+    let dragDepth = 0;
+    const hasFiles = (e) => e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files");
+    main.addEventListener("dragenter", (e) => { if (!hasFiles(e) || !S.active || !canAttach()) return; e.preventDefault(); dragDepth++; $("drop").hidden = false; });
+    main.addEventListener("dragover", (e) => { if (hasFiles(e) && S.active && canAttach()) e.preventDefault(); });
+    main.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("drop").hidden = true; } });
+    main.addEventListener("drop", (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth = 0;
+      $("drop").hidden = true;
+      if (S.active && canAttach()) addFiles([...e.dataTransfer.files]);
+    });
+    $("mic").addEventListener("click", startRecording);
+    $("rec-cancel").addEventListener("click", () => stopRecording(false));
+    $("rec-send").addEventListener("click", () => stopRecording(true));
+    $("msearch").addEventListener("input", () => { clearTimeout(S.searchTimer); S.searchTimer = setTimeout(runSearch, 300); });
+    $("msearch").addEventListener("keydown", (e) => { if (e.key === "Escape") closeSearch(); });
+    $("msearch-close").addEventListener("click", closeSearch);
+    $("results").addEventListener("click", (e) => {
+      const r = e.target.closest("[data-jump]");
+      if (r) { $("results").hidden = true; jumpTo(Number(r.dataset.jump)); }
+    });
     $("msgs").addEventListener("click", onMessageClick);
+    document.addEventListener("click", (e) => { if (S.pop && !e.target.closest(".rc-pop") && !e.target.closest("[data-menu],[data-act=react],[data-act=more],[data-rc=menu]")) closePop(); });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePop(); });
   }
   function autoGrow() {
     const i = $("input");
@@ -241,20 +300,47 @@
     const top = S.el.getBoundingClientRect().top + window.scrollY;
     S.el.style.height = Math.max(420, Math.round(window.innerHeight - top - 24)) + "px";
   }
+  // Text or files: the send button; nothing yet: the microphone (WhatsApp-like).
   function updateSendState() {
-    $("send").disabled = !($("input").value.trim() || S.file);
+    const has = !!($("input").value.trim() || S.files.length);
+    $("send").disabled = !has;
+    const mic = !has && !S.editing && canAttach() && typeof window.MediaRecorder === "function" && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+    $("mic").hidden = !mic;
+    $("send").hidden = mic;
   }
+  /** Files / voice notes: group chats always; every chat once the server has 050. */
+  const canAttach = () => !!S.active && !((convOf(S.active) || {}).earlier) && (S.active.startsWith("room:") || S.features.v050);
   function hint(text, error) {
     const h = $("hint");
     h.hidden = !text;
     h.textContent = text || "";
     h.classList.toggle("error", !!error);
   }
-  function clearFile() {
-    S.file = null;
-    $("file").value = "";
-    $("chip").hidden = true;
+  const MAX_FILES = 10;
+  function addFiles(list) {
+    for (const f of list) {
+      if (S.files.length >= MAX_FILES) { hint(`You can send up to ${MAX_FILES} files at once.`, true); break; }
+      if (f.size > 20 * 1024 * 1024) { hint(`"${f.name}" is over 20 MB.`, true); continue; }
+      S.files.push({ file: f, preview: /^image\//.test(f.type) ? URL.createObjectURL(f) : null });
+    }
+    if (S.editing) cancelEdit();
+    drawFiles();
+    $("input").focus({ preventScroll: true });
+  }
+  /** The chosen files above the message box: a thumbnail for each photo. */
+  function drawFiles() {
+    const box = $("files");
+    box.hidden = !S.files.length;
+    box.innerHTML = S.files.map((x, i) => `<div class="rc-fprev" title="${esc(x.file.name)}">${x.preview
+      ? `<img src="${x.preview}" alt="">`
+      : `<i class="fa-regular ${/^audio\//.test(x.file.type) ? "fa-file-audio" : "fa-file"}"></i><span>${esc(x.file.name)}</span>`}<small>${esc(fileSize(x.file.size))}</small><button type="button" data-unfile="${i}" aria-label="Remove ${esc(x.file.name)}"><i class="fa-solid fa-xmark"></i></button></div>`).join("");
     updateSendState();
+  }
+  function clearFile() {
+    S.files.forEach((x) => x.preview && URL.revokeObjectURL(x.preview));
+    S.files = [];
+    $("file").value = "";
+    drawFiles();
   }
 
   // ---------- conversation list ----------
@@ -273,6 +359,7 @@
       return;
     }
     const fresh = r.body.conversations || [];
+    if (r.body.features) S.features = { ...S.features, ...r.body.features };
     // A direct chat opened just now with no message yet is not in the
     // server's list (only chats with messages are): keep it while open.
     if (S.active && !fresh.some((c) => c.key === S.active)) {
@@ -285,15 +372,18 @@
     refreshPresence();
     if (S.active) renderHead();
   }
+  // Pinned chats first (most recently pinned on top), then by latest activity.
   function sortConversations() {
-    S.conversations.sort((a, b) => String(b.activityAt || "").localeCompare(String(a.activityAt || "")));
+    S.conversations.sort((a, b) => (Number(!!b.pinned) - Number(!!a.pinned))
+      || (a.pinned ? String(b.pinnedAt || "").localeCompare(String(a.pinnedAt || "")) : 0)
+      || String(b.activityAt || "").localeCompare(String(a.activityAt || "")));
   }
   function renderList() {
     sortConversations();
     const q = S.search;
     const items = S.conversations.filter((c) => (S.filter === "all" || c.type === S.filter) && (!q || String(c.title || "").toLowerCase().includes(q)));
     const counts = { direct: 0, group: 0 };
-    S.conversations.forEach((c) => { counts[c.type] += c.unread; });
+    S.conversations.forEach((c) => { if (!c.muted) counts[c.type] += c.unread; });
     S.el.querySelectorAll(".rc-filter").forEach((b) => {
       const n = b.dataset.filter === "all" ? counts.direct + counts.group : counts[b.dataset.filter];
       b.innerHTML = `${esc(b.textContent.replace(/\s*\d+\+?$/, ""))}${n ? `<span class="rc-count">${n > 99 ? "99+" : n}</span>` : ""}`;
@@ -315,13 +405,14 @@
           ${avatar(c.title, c.photo, { group: c.type === "group", online: c.type === "direct" && S.online.has(c.peerId) })}
           <span class="rc-item-body">
             <span class="rc-item-top"><span class="rc-item-name">${esc(c.title)}${c.earlier ? ' <span class="rc-tag">Earlier</span>' : ""}</span><span class="rc-item-time">${esc(shortTime(last ? last.createdAt : null))}</span></span>
-            <span class="rc-item-bottom"><span class="rc-item-last">${preview || '<span style="opacity:.7">No messages yet</span>'}</span>${c.unread ? `<span class="rc-badge">${c.unread > 99 ? "99+" : c.unread}</span>` : ""}</span>
+            <span class="rc-item-bottom"><span class="rc-item-last">${preview || '<span style="opacity:.7">No messages yet</span>'}</span>${c.muted ? '<i class="fa-solid fa-bell-slash rc-flag" title="Muted"></i>' : ""}${c.pinned ? '<i class="fa-solid fa-thumbtack rc-flag" title="Pinned"></i>' : ""}${c.unread ? `<span class="rc-badge${c.muted ? " muted" : ""}">${c.unread > 99 ? "99+" : c.unread}</span>` : ""}</span>
           </span></button></li>`;
     }).join("");
     loadImages();
   }
+  // Muted chats do not count in the menu badge (their own count stays, grey).
   function totalUnread() {
-    return S.conversations.reduce((n, c) => n + (Number(c.unread) || 0), 0);
+    return S.conversations.reduce((n, c) => n + (c.muted ? 0 : Number(c.unread) || 0), 0);
   }
   function renderBadge() {
     const n = totalUnread();
@@ -339,7 +430,12 @@
   async function openConversation(key) {
     if (!key) return;
     if (S.editing) cancelEdit();
+    if (S.rec) stopRecording(false);
     clearFile();
+    S.replyTo = null;
+    $("replying").hidden = true;
+    closeSearch();
+    closePop();
     S.active = key;
     S.el.classList.add("has-active");
     $("empty").hidden = true;
@@ -348,7 +444,8 @@
     $("compose").hidden = earlier;
     $("readonly").hidden = !earlier;
     fitHeight();
-    $("attach").hidden = !key.startsWith("room:");
+    $("attach").hidden = !canAttach();
+    updateSendState();
     hint("");
     renderList();
     renderHead();
@@ -403,12 +500,15 @@
     else if (c.type === "group") sub = `${c.memberCount} members`;
     else if (c.earlier) sub = `${esc(c.peerRole || "")} · Earlier thread (read only)`;
     else if (S.online.has(c.peerId)) sub = `<span class="rc-on">Online</span>${c.peerRole ? ` · ${esc(c.peerRole)}` : ""}`;
+    else if (S.lastSeen.has(c.peerId)) sub = `${esc(lastSeenText(S.lastSeen.get(c.peerId)))}${c.peerRole ? ` · ${esc(c.peerRole)}` : ""}`;
     else sub = esc(c.peerRole || "");
     $("head").innerHTML = `
       <button type="button" class="rc-icon-btn rc-back" data-rc="back" aria-label="Back"><i class="fa-solid fa-arrow-left"></i></button>
       ${avatar(c.title, c.photo, { group: c.type === "group", online: c.type === "direct" && S.online.has(c.peerId) })}
       <div class="rc-head-text"><div class="rc-head-title">${esc(c.title)}</div><div class="rc-head-sub${typing ? " typing" : ""}">${sub}</div></div>
-      ${c.type === "group" && c.canManage ? '<button type="button" class="rc-icon-btn" data-rc="manage" title="Group settings" aria-label="Group settings"><i class="fa-solid fa-gear"></i></button>' : ""}`;
+      ${S.features.v050 ? '<button type="button" class="rc-icon-btn" data-rc="find" title="Search in this chat" aria-label="Search in this chat"><i class="fa-solid fa-magnifying-glass"></i></button>' : ""}
+      ${c.type === "group" && c.canManage ? '<button type="button" class="rc-icon-btn" data-rc="manage" title="Group settings" aria-label="Group settings"><i class="fa-solid fa-gear"></i></button>' : ""}
+      ${S.features.v050 ? `<button type="button" class="rc-icon-btn" data-rc="menu" title="More" aria-label="More options"><i class="fa-solid fa-ellipsis-vertical"></i></button>` : ""}`;
     $("back").addEventListener("click", () => {
       S.active = null;
       S.el.classList.remove("has-active");
@@ -418,6 +518,75 @@
     });
     loadImages();
     if ($("manage")) $("manage").addEventListener("click", () => openGroupEditor(Number(S.active.split(":")[1])));
+    if ($("find")) $("find").addEventListener("click", openSearch);
+    if ($("menu")) $("menu").addEventListener("click", (e) => openChatMenu(e.currentTarget));
+  }
+  /** "last seen today at 14:05" / "yesterday at" / "on 3 Dec". */
+  function lastSeenText(v) {
+    const d = toDate(v);
+    if (isNaN(d)) return "";
+    const today = new Date();
+    const y = new Date();
+    y.setDate(today.getDate() - 1);
+    if (d.toDateString() === today.toDateString()) return `last seen today at ${timeOf(d)}`;
+    if (d.toDateString() === y.toDateString()) return `last seen yesterday at ${timeOf(d)}`;
+    return `last seen ${d.toLocaleDateString([], { day: "numeric", month: "short", year: d.getFullYear() === today.getFullYear() ? undefined : "numeric" })}`;
+  }
+
+  // ---------- small menus (reactions, message actions, chat options) ----------
+  function closePop() {
+    if (S.pop) { S.pop.remove(); S.pop = null; }
+  }
+  /** A small floating menu next to `anchor`, inside the chat box. */
+  function popAt(anchor, html) {
+    closePop();
+    const pop = document.createElement("div");
+    pop.className = "rc-pop";
+    pop.innerHTML = html;
+    S.el.appendChild(pop);
+    const box = S.el.getBoundingClientRect();
+    let a = anchor.getBoundingClientRect();
+    // A hover-only button that isn't shown has no box: place by its message.
+    if (!a.width && !a.height && anchor.closest(".rc-row")) a = anchor.closest(".rc-row").querySelector(".rc-bubble, .rc-msg")?.getBoundingClientRect() || anchor.closest(".rc-row").getBoundingClientRect();
+    const w = pop.offsetWidth;
+    const h = pop.offsetHeight;
+    let left = Math.min(Math.max(8, a.left - box.left + a.width / 2 - w / 2), box.width - w - 8);
+    let top = a.bottom - box.top + 6;
+    if (top + h > box.height - 8) top = a.top - box.top - h - 6;
+    top = Math.max(8, Math.min(top, box.height - h - 8));
+    pop.style.left = left + "px";
+    pop.style.top = top + "px";
+    S.pop = pop;
+    const first = pop.querySelector("button");
+    if (first) first.focus({ preventScroll: true });
+    return pop;
+  }
+  function openChatMenu(anchor) {
+    const c = convOf(S.active);
+    if (!c) return;
+    const pop = popAt(anchor, `
+      <button type="button" data-do="pin"><i class="fa-solid fa-thumbtack"></i>${c.pinned ? "Unpin chat" : "Pin chat"}</button>
+      ${c.muted
+        ? '<button type="button" data-do="mute" data-v="off"><i class="fa-solid fa-bell"></i>Unmute</button>'
+        : '<div class="rc-pop-label">Mute notifications</div><button type="button" data-do="mute" data-v="8h"><i class="fa-solid fa-bell-slash"></i>For 8 hours</button><button type="button" data-do="mute" data-v="1w"><i class="fa-solid fa-bell-slash"></i>For 1 week</button><button type="button" data-do="mute" data-v="always"><i class="fa-solid fa-bell-slash"></i>Always</button>'}
+      <button type="button" data-do="search"><i class="fa-solid fa-magnifying-glass"></i>Search in chat</button>`);
+    pop.addEventListener("click", async (e) => {
+      const b = e.target.closest("[data-do]");
+      if (!b) return;
+      closePop();
+      if (b.dataset.do === "search") return openSearch();
+      const body = b.dataset.do === "pin" ? { pinned: !c.pinned } : { mute: b.dataset.v };
+      const r = await api(`/chat/conversations/${encodeURIComponent(c.key)}/prefs`, { method: "POST", body });
+      if (!r.ok) return toast("Chat", r.body.error || "Couldn't change this chat.");
+      applyPrefs(r.body);
+    });
+  }
+  function applyPrefs(p) {
+    const c = convOf(p.conversation);
+    if (!c) return;
+    Object.assign(c, { pinned: p.pinned, pinnedAt: p.pinnedAt, muted: p.muted, mutedUntil: p.mutedUntil });
+    renderList();
+    renderBadge();
   }
 
   // ---------- messages ----------
@@ -430,13 +599,53 @@
     if (m.id <= receipts.deliveredUpTo) return '<i class="fa-solid fa-check-double rc-tick" title="Delivered"></i>';
     return '<i class="fa-solid fa-check rc-tick" title="Sent"></i>';
   }
+  const mmss = (secs) => { const n = Math.max(0, Math.round(Number(secs) || 0)); return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`; };
+  /** The quoted message above a reply (click = jump to it). */
+  function quoteOf(q) {
+    if (!q) return "";
+    if (q.missing) return `<div class="rc-quote missing"><span class="rc-quote-text">Original message isn't available</span></div>`;
+    const who = q.senderId === S.me.id ? "You" : q.senderName || "";
+    const text = q.unsent ? "<i>Message unsent</i>" : q.voice ? '<i class="fa-solid fa-microphone"></i> Voice message' : esc(q.text || (q.file ? `📎 ${q.file}` : ""));
+    return `<button type="button" class="rc-quote" data-jump="${q.id}"><span class="rc-quote-who">${esc(who)}</span><span class="rc-quote-text">${text}</span></button>`;
+  }
+  /** One emoji chip per reaction (count; mine highlighted; click = toggle mine). */
+  function reactionsOf(m) {
+    if (!m.reactions || !m.reactions.length || m.unsent) return "";
+    const by = new Map();
+    m.reactions.forEach((r) => { if (!by.has(r.emoji)) by.set(r.emoji, []); by.get(r.emoji).push(r.userId); });
+    return `<div class="rc-reacts">${[...by].map(([emoji, ids]) => {
+      const mine = ids.includes(S.me.id) || ids.some((id) => myIds().includes(id));
+      return `<button type="button" class="rc-react${mine ? " mine" : ""}" data-react="${esc(emoji)}" data-id="${m.id}" title="${esc(ids.map((id) => personName(id)).join(", "))}">${emoji}${ids.length > 1 ? ` <b>${ids.length}</b>` : ""}</button>`;
+    }).join("")}</div>`;
+  }
+  // The ids I act as in this chat (a Master Trainer of several Groups has several).
+  const myIds = () => {
+    const t = S.active ? thread(S.active) : null;
+    const ids = new Set([S.me.id]);
+    if (t) t.messages.forEach((m) => { if (m.mine) ids.add(m.senderId); });
+    return [...ids];
+  };
+  function personName(id) {
+    if (myIds().includes(id)) return "You";
+    const c = convOf(S.active);
+    if (c && c.type === "direct" && c.peerId === id) return c.title;
+    const m = S.active ? thread(S.active).messages.find((x) => x.senderId === id && x.senderName) : null;
+    return m ? m.senderName : "Someone";
+  }
   function bodyOf(m) {
     if (m.unsent) return `<span class="rc-unsent"><i class="fa-solid fa-ban"></i>Message unsent</span>`;
     let html = "";
+    if (m.forwarded) html += '<div class="rc-fwd"><i class="fa-solid fa-share"></i>Forwarded</div>';
+    html += quoteOf(m.replyTo);
     if (m.attachment) {
       const a = m.attachment;
-      if (/^image\//.test(a.mime || "")) html += `<img class="rc-img" data-file="${esc(a.filename)}" alt="${esc(a.originalName)}">`;
+      if (/^audio\//.test(a.mime || "")) html += `<div class="rc-voice"><i class="fa-solid fa-microphone"></i><audio controls preload="metadata" data-audio="${esc(a.filename)}"></audio>${a.duration != null ? `<span class="rc-voice-len">${mmss(a.duration)}</span>` : ""}</div>`;
+      else if (/^image\//.test(a.mime || "")) html += `<img class="rc-img" data-file="${esc(a.filename)}" alt="${esc(a.originalName)}">`;
       else html += `<div class="rc-file"><i class="fa-regular fa-file"></i><div style="min-width:0"><div class="rc-file-name">${esc(a.originalName)}</div><div class="rc-file-size">${fileSize(a.size || 0)} · <button type="button" data-download="${esc(a.filename)}" data-name="${esc(a.originalName)}">Download</button></div></div></div>`;
+    } else if (m.localPreview) {
+      html += `<img class="rc-img" src="${m.localPreview}" alt="">`;
+    } else if (m.localVoice) {
+      html += `<div class="rc-voice"><i class="fa-solid fa-microphone"></i><span class="rc-voice-len">${mmss(m.localVoice)} · Sending…</span></div>`;
     } else if (m.localFile) {
       html += `<div class="rc-file"><i class="fa-regular fa-file"></i><div class="rc-file-name">${esc(m.localFile)}</div></div>`;
     }
@@ -464,17 +673,26 @@
       }
       const first = !prev || prev.senderId !== m.senderId || toDate(m.createdAt) - toDate(prev.createdAt) > 5 * 60000;
       const showName = c.type === "group" && !m.mine && first;
+      // Hover (or tap) actions: react, reply, and a menu with the rest.
+      const v050 = S.features.v050 && !c.earlier;
       const actions = m.id && !m.pending && !m.failed
-        ? `<div class="rc-actions">${m.mine && !m.unsent && m.editableFor > 0 && m.content != null ? `<button type="button" data-act="edit" data-id="${m.id}" title="Edit" aria-label="Edit"><i class="fa-solid fa-pen"></i></button>` : ""}<button type="button" data-act="delete" data-id="${m.id}" title="Delete" aria-label="Delete"><i class="fa-regular fa-trash-can"></i></button></div>`
+        ? `<div class="rc-actions">${v050 && !m.unsent ? `<button type="button" data-act="react" data-id="${m.id}" title="React" aria-label="React"><i class="fa-regular fa-face-smile"></i></button><button type="button" data-act="reply" data-id="${m.id}" title="Reply" aria-label="Reply"><i class="fa-solid fa-reply"></i></button>` : ""}<button type="button" data-act="more" data-id="${m.id}" title="More" aria-label="More actions"><i class="fa-solid fa-chevron-down"></i></button></div>`
         : "";
       html += `<div class="rc-row${m.mine ? " mine" : ""}${first ? " first" : ""}" data-mid="${esc(m.id || m.clientMsgId)}">
         ${!m.mine && c.type === "group" ? `<span class="rc-avatar-slot">${first ? avatar(m.senderName, m.senderPhoto, { sm: true }) : ""}</span>` : ""}
-        <div class="rc-bubble">${actions}${showName ? `<div class="rc-sender">${esc(m.senderName || "")}</div>` : ""}${bodyOf(m)}<span class="rc-meta">${m.editedAt && !m.unsent ? '<span class="rc-edited">edited</span> · ' : ""}${esc(timeOf(m.createdAt))}${tickFor(m, t.receipts)}</span>${m.failed ? `<button type="button" class="rc-retry" data-act="retry" data-cid="${esc(m.clientMsgId)}">${esc(m.failed === true ? "Retry" : m.failed + " · Retry")}</button>` : ""}</div>
+        <div class="rc-bubble">${actions}${showName ? `<div class="rc-sender">${esc(m.senderName || "")}</div>` : ""}${bodyOf(m)}<span class="rc-meta">${m.editedAt && !m.unsent ? '<span class="rc-edited">edited</span> · ' : ""}${esc(timeOf(m.createdAt))}${tickFor(m, t.receipts)}</span>${m.failed ? `<button type="button" class="rc-retry" data-act="retry" data-cid="${esc(m.clientMsgId)}">${esc(m.failed === true ? "Retry" : m.failed + " · Retry")}</button>` : ""}${reactionsOf(m)}</div>
       </div>`;
       prev = m;
     });
+    // A voice note that is playing keeps playing when the list redraws.
+    const playing = [...$("msgs").querySelectorAll("audio[data-audio]")].find((a) => !a.paused);
+    const resume = playing ? { file: playing.dataset.audio, at: playing.currentTime } : null;
     $("msgs").innerHTML = html;
     loadImages();
+    if (resume) {
+      const au = $("msgs").querySelector(`audio[data-audio="${CSS.escape(resume.file)}"]`);
+      if (au) fileBlobUrl(resume.file).then((u) => { au.src = u; au.currentTime = resume.at; au.play().catch(() => {}); });
+    }
     if (toBottom || (nearBottom && !keepAnchor)) sc.scrollTop = sc.scrollHeight;
     else if (keepAnchor) sc.scrollTop = sc.scrollHeight - prevHeight + sc.scrollTop;
   }
@@ -495,12 +713,20 @@
     S.el.querySelectorAll("img[data-photo]:not([src])").forEach((img) => {
       fileBlobUrl(img.dataset.photo, "photos").then((u) => { img.src = u; img.hidden = false; }).catch(() => img.remove());
     });
+    S.el.querySelectorAll("audio[data-audio]:not([src])").forEach((au) => {
+      au.setAttribute("src", "");
+      fileBlobUrl(au.dataset.audio).then((u) => { au.src = u; }).catch(() => au.replaceWith(Object.assign(document.createElement("span"), { className: "rc-unsent", textContent: "Voice message unavailable" })));
+    });
     S.el.querySelectorAll("img.rc-img[data-file]:not([src])").forEach((img) => {
       fileBlobUrl(img.dataset.file).then((u) => (img.src = u)).catch(() => img.replaceWith(Object.assign(document.createElement("span"), { className: "rc-unsent", textContent: "Image unavailable" })));
     });
   }
 
   async function onMessageClick(e) {
+    const jump = e.target.closest("[data-jump]");
+    if (jump) return jumpTo(Number(jump.dataset.jump));
+    const chip = e.target.closest("[data-react]");
+    if (chip) return toggleReaction(Number(chip.dataset.id), chip.dataset.react);
     const btn = e.target.closest("[data-act],[data-download]");
     const img = e.target.closest("img.rc-img");
     if (img && img.src) {
@@ -511,7 +737,15 @@
       document.body.appendChild(v);
       return;
     }
-    if (!btn) return;
+    if (!btn) {
+      // Phones have no hover: a tap on a message shows its actions.
+      const row = e.target.closest(".rc-row");
+      if (row && window.matchMedia && window.matchMedia("(hover: none)").matches && !e.target.closest("audio,a")) {
+        $("msgs").querySelectorAll(".rc-row.tap").forEach((r) => r !== row && r.classList.remove("tap"));
+        row.classList.toggle("tap");
+      }
+      return;
+    }
     if (btn.dataset.download) {
       try {
         const u = await fileBlobUrl(btn.dataset.download);
@@ -530,6 +764,200 @@
     if (act === "edit") startEdit(Number(btn.dataset.id));
     else if (act === "delete") askDelete(Number(btn.dataset.id));
     else if (act === "retry") retry(btn.dataset.cid);
+    else if (act === "reply") startReply(Number(btn.dataset.id));
+    else if (act === "react") openReactionPicker(btn, Number(btn.dataset.id));
+    else if (act === "more") openMessageMenu(btn, Number(btn.dataset.id));
+  }
+
+  // ---------- 050: reply, reactions, message menu, info, forward ----------
+  const msgOf = (id) => thread(S.active).messages.find((x) => x.id === id) || null;
+  function startReply(id) {
+    const m = msgOf(id);
+    if (!m || m.unsent) return;
+    if (S.editing) cancelEdit();
+    S.replyTo = m;
+    const who = m.mine ? "You" : m.senderName || (convOf(S.active) || {}).title || "";
+    const what = m.content || (m.attachment ? (/^audio\//.test(m.attachment.mime || "") ? "Voice message" : `📎 ${m.attachment.originalName}`) : "");
+    $("replying").hidden = false;
+    $("replying").querySelector("span").innerHTML = `<b>Replying to ${esc(who)}</b> ${esc(what)}`;
+    $("input").focus();
+  }
+  function cancelReply() {
+    S.replyTo = null;
+    $("replying").hidden = true;
+  }
+  function openReactionPicker(anchor, id) {
+    const m = msgOf(id);
+    if (!m) return;
+    const mine = (m.reactions || []).find((r) => myIds().includes(r.userId));
+    const pop = popAt(anchor, `<div class="rc-emojis">${S.features.reactions.map((e) => `<button type="button" data-emoji="${esc(e)}" class="${mine && mine.emoji === e ? "on" : ""}" aria-label="React ${esc(e)}">${e}</button>`).join("")}</div>`);
+    pop.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-emoji]");
+      if (!b) return;
+      closePop();
+      toggleReaction(id, b.dataset.emoji);
+    });
+  }
+  /** Same emoji as mine = remove it; another = replace mine. */
+  async function toggleReaction(id, emoji) {
+    const key = S.active;
+    const m = msgOf(id);
+    if (!m) return;
+    const mine = (m.reactions || []).find((r) => myIds().includes(r.userId));
+    const next = mine && mine.emoji === emoji ? null : emoji;
+    const r = await api(`/chat/conversations/${encodeURIComponent(key)}/messages/${id}/react`, { method: "POST", body: { emoji: next } });
+    if (!r.ok) return hint(r.body.error || "Couldn't react.", true);
+    setReactions(key, id, r.body.reactions);
+  }
+  function setReactions(key, id, reactions) {
+    if (!S.threads.has(key)) return;
+    const m = thread(key).messages.find((x) => x.id === id);
+    if (!m) return;
+    m.reactions = reactions;
+    if (S.active === key) renderMessages();
+  }
+  function openMessageMenu(anchor, id) {
+    const m = msgOf(id);
+    if (!m) return;
+    const v050 = S.features.v050 && !(convOf(S.active) || {}).earlier;
+    const items = [];
+    if (v050 && !m.unsent) items.push('<button type="button" data-do="reply"><i class="fa-solid fa-reply"></i>Reply</button>');
+    if (v050 && !m.unsent) items.push('<button type="button" data-do="forward"><i class="fa-solid fa-share"></i>Forward</button>');
+    if (m.content && !m.unsent) items.push('<button type="button" data-do="copy"><i class="fa-regular fa-copy"></i>Copy text</button>');
+    if (S.features.v050 && m.mine && !m.unsent) items.push('<button type="button" data-do="info"><i class="fa-solid fa-circle-info"></i>Message info</button>');
+    if (m.mine && !m.unsent && m.editableFor > 0 && m.content != null) items.push('<button type="button" data-do="edit"><i class="fa-solid fa-pen"></i>Edit</button>');
+    items.push('<button type="button" data-do="delete" class="danger"><i class="fa-regular fa-trash-can"></i>Delete</button>');
+    const pop = popAt(anchor, items.join(""));
+    pop.addEventListener("click", async (e) => {
+      const b = e.target.closest("[data-do]");
+      if (!b) return;
+      closePop();
+      const d = b.dataset.do;
+      if (d === "reply") startReply(id);
+      else if (d === "forward") openForward(id);
+      else if (d === "info") openInfo(id);
+      else if (d === "edit") startEdit(id);
+      else if (d === "delete") askDelete(id);
+      else if (d === "copy") {
+        try { await navigator.clipboard.writeText(m.content); toast("Copied", m.content.slice(0, 60)); } catch (err) { hint("Couldn't copy.", true); }
+      }
+    });
+  }
+  /** Who has read my message, and when. */
+  async function openInfo(id) {
+    const key = S.active;
+    const m = modal("Message info", '<div data-info>Loading…</div>');
+    const r = await api(`/chat/conversations/${encodeURIComponent(key)}/messages/${id}/info`);
+    const box = m.wrap.querySelector("[data-info]");
+    if (!r.ok) { box.textContent = r.body.error || "Couldn't load."; return; }
+    const when = (v) => `${dayLabel(v)} ${timeOf(v)}`;
+    const read = r.body.people.filter((p) => p.read);
+    const delivered = r.body.people.filter((p) => !p.read && p.delivered);
+    const sent = r.body.people.filter((p) => !p.read && !p.delivered);
+    const row = (p, text, icon) => `<div class="rc-pick">${avatar(p.name, null, { sm: true })}<span class="rc-pick-name"><span class="rc-pick-n">${esc(p.name)}</span><span class="rc-pick-role">${icon} ${esc(text)}</span></span></div>`;
+    box.innerHTML = `<p class="rc-confirm-text">Sent ${esc(when(r.body.sentAt))}</p>`
+      + (read.length ? `<div class="rc-section-label">Read by</div>` + read.map((p) => row(p, p.readAt ? when(p.readAt) : "Read", '<i class="fa-solid fa-check-double rc-tick read"></i>')).join("") : "")
+      + (delivered.length ? `<div class="rc-section-label">Delivered to</div>` + delivered.map((p) => row(p, "Not read yet", '<i class="fa-solid fa-check-double rc-tick"></i>')).join("") : "")
+      + (sent.length ? `<div class="rc-section-label">Sent to</div>` + sent.map((p) => row(p, "Not delivered yet", '<i class="fa-solid fa-check rc-tick"></i>')).join("") : "");
+  }
+  /** Forward one message to up to 5 of my chats. */
+  function openForward(id) {
+    const from = S.active;
+    const chosen = new Set();
+    const targets = S.conversations.filter((c) => !c.earlier);
+    const m = modal("Forward to…", '<input class="rc-field" type="search" placeholder="Search chats" data-q><div data-fw></div>',
+      '<button type="button" class="rc-btn" data-close>Cancel</button><button type="button" class="rc-btn primary" data-send disabled>Send</button>');
+    const draw = () => {
+      const q = m.wrap.querySelector("[data-q]").value.trim().toLowerCase();
+      const list = targets.filter((c) => !q || String(c.title).toLowerCase().includes(q));
+      m.wrap.querySelector("[data-fw]").innerHTML = list.length ? list.map((c) => {
+        const on = chosen.has(c.key);
+        return `<div class="rc-pick${on ? " on" : ""}">${avatar(c.title, c.photo, { sm: true, group: c.type === "group" })}<span class="rc-pick-name"><span class="rc-pick-n">${esc(c.title)}</span><span class="rc-pick-role">${c.type === "group" ? "Group" : esc(c.peerRole || "")}</span></span><button type="button" class="rc-addbtn${on ? " on" : ""}" data-fwk="${esc(c.key)}">${on ? '<i class="fa-solid fa-check"></i> Selected' : "Select"}</button></div>`;
+      }).join("") : '<div class="rc-list-empty">No chats.</div>';
+      const send = m.wrap.querySelector("[data-send]");
+      send.disabled = !chosen.size;
+      send.textContent = chosen.size ? `Send (${chosen.size})` : "Send";
+      loadImages();
+    };
+    draw();
+    m.wrap.querySelector("[data-q]").addEventListener("input", draw);
+    m.wrap.addEventListener("click", async (e) => {
+      const b = e.target.closest("[data-fwk]");
+      if (b) {
+        const k = b.dataset.fwk;
+        if (chosen.has(k)) chosen.delete(k);
+        else if (chosen.size >= 5) toast("Forward", "You can forward to up to 5 chats at once.");
+        else chosen.add(k);
+        return draw();
+      }
+      const send = e.target.closest("[data-send]");
+      if (!send) return;
+      send.disabled = true;
+      const r = await api(`/chat/conversations/${encodeURIComponent(from)}/messages/${id}/forward`, { method: "POST", body: { to: [...chosen] } });
+      if (!r.ok) { send.disabled = false; return toast("Forward", r.body.error || "Couldn't forward."); }
+      m.close();
+      r.body.forwarded.forEach(({ conversation, message }) => {
+        if (S.threads.has(conversation)) upsert(conversation, message);
+        bumpConversation(conversation, message);
+      });
+      toast("Forwarded", r.body.forwarded.length > 1 ? `Sent to ${r.body.forwarded.length} chats` : `Sent to ${(convOf(r.body.forwarded[0].conversation) || {}).title || "the chat"}`);
+    });
+  }
+
+  // ---------- 050: search in this chat, jump to a message ----------
+  function openSearch() {
+    $("searchbar").hidden = false;
+    $("msearch").value = "";
+    $("results").hidden = true;
+    $("msearch").focus();
+  }
+  function closeSearch() {
+    if (!S.el) return;
+    $("searchbar").hidden = true;
+    $("results").hidden = true;
+    clearTimeout(S.searchTimer);
+  }
+  async function runSearch() {
+    const key = S.active;
+    const q = $("msearch").value.trim();
+    const box = $("results");
+    if (q.length < 2) { box.hidden = true; return; }
+    const r = await api(`/chat/conversations/${encodeURIComponent(key)}/search?q=${encodeURIComponent(q)}`);
+    if (S.active !== key || $("msearch").value.trim() !== q) return;
+    box.hidden = false;
+    if (!r.ok) { box.innerHTML = `<div class="rc-list-empty">${esc(r.body.error || "Couldn't search.")}</div>`; return; }
+    const mark = (text) => {
+      const t = String(text || "");
+      const i = t.toLowerCase().indexOf(q.toLowerCase());
+      const start = Math.max(0, i - 30);
+      const cut = (start ? "…" : "") + t.slice(start, i + q.length + 60);
+      const j = cut.toLowerCase().indexOf(q.toLowerCase());
+      return j < 0 ? esc(cut) : esc(cut.slice(0, j)) + `<mark>${esc(cut.slice(j, j + q.length))}</mark>` + esc(cut.slice(j + q.length));
+    };
+    box.innerHTML = r.body.results.length
+      ? r.body.results.map((x) => `<button type="button" class="rc-result" data-jump="${x.id}"><span class="rc-result-top"><b>${esc(x.mine ? "You" : x.senderName || "")}</b><span>${esc(shortTime(x.createdAt))}</span></span><span class="rc-result-text">${mark(x.text)}</span></button>`).join("")
+      : '<div class="rc-list-empty">No messages found.</div>';
+  }
+  /** Scrolls to a message (loading older pages if needed) and flashes it. */
+  async function jumpTo(id) {
+    const key = S.active;
+    const t = thread(key);
+    let guard = 0;
+    while (!t.messages.some((m) => m.id === id) && t.hasMore && guard++ < 30) {
+      const oldest = t.messages.find((m) => m.id);
+      if (!oldest) break;
+      const r = await api(`/chat/conversations/${encodeURIComponent(key)}/messages?limit=100&before=${oldest.id}`);
+      if (!r.ok || S.active !== key) return;
+      const have = new Set(t.messages.map((m) => m.id));
+      t.messages = r.body.messages.filter((m) => !have.has(m.id)).concat(t.messages);
+      t.hasMore = r.body.hasMore;
+    }
+    renderMessages({ keepAnchor: true });
+    const row = $("msgs").querySelector(`[data-mid="${id}"]`);
+    if (!row) return toast("Chat", "That message isn't available any more.");
+    row.scrollIntoView({ block: "center", behavior: "smooth" });
+    row.classList.add("rc-flash");
+    setTimeout(() => row.classList.remove("rc-flash"), 1600);
   }
 
   async function loadOlder() {
@@ -562,23 +990,37 @@
   }
 
   // ---------- send / retry ----------
+  /** The reply quote shown on my message while it is being sent. */
+  function localQuote(m) {
+    if (!m) return null;
+    return { id: m.id, senderId: m.senderId, senderName: m.senderName, text: m.content, file: m.attachment ? m.attachment.originalName : null,
+      voice: !!(m.attachment && /^audio\//.test(m.attachment.mime || "")), unsent: false };
+  }
   async function submit() {
     if (S.editing) return saveEdit();
     const key = S.active;
     const text = $("input").value.trim();
-    const file = S.file;
-    if (!key || (!text && !file)) return;
+    const files = S.files;
+    if (!key || (!text && !files.length)) return;
     if (text.length > 4000) return hint("Messages can be at most 4000 characters.", true);
-    const msg = { id: 0, clientMsgId: uuid(), senderId: S.me.id, mine: true, content: text || null, localFile: file ? file.name : null, createdAt: new Date().toISOString(), pending: true, editableFor: 0, unsendableFor: 0 };
-    thread(key).messages.push(msg);
+    const reply = S.replyTo;
+    // Several files go as several messages; the text goes with the first one.
+    const parts = files.length ? files.map((x, i) => ({ file: x.file, preview: x.preview, content: i === 0 ? text || null : null })) : [{ file: null, content: text }];
+    const msgs = parts.map((p, i) => ({
+      id: 0, clientMsgId: uuid(), senderId: S.me.id, mine: true, content: p.content, createdAt: new Date().toISOString(), pending: true, editableFor: 0, unsendableFor: 0,
+      localFile: p.file && !p.preview ? p.file.name : null, localPreview: p.preview, _file: p.file,
+      replyTo: i === 0 && reply ? localQuote(reply) : null, _replyToId: i === 0 && reply ? reply.id : null,
+    }));
+    msgs.forEach((m) => thread(key).messages.push(m));
     $("input").value = "";
     autoGrow();
-    clearFile();
+    S.files = []; // previews stay alive for the bubbles being sent
+    drawFiles();
+    cancelReply();
     hint("");
     sendTyping(false);
     renderMessages({ toBottom: true });
-    msg._file = file;
-    await deliver(key, msg);
+    for (const m of msgs) await deliver(key, m); // in order
   }
   async function deliver(key, msg) {
     let body;
@@ -586,14 +1028,18 @@
       body = new FormData();
       if (msg.content) body.append("content", msg.content);
       body.append("clientMsgId", msg.clientMsgId);
-      body.append("attachment", msg._file);
+      if (msg._replyToId) body.append("replyToId", String(msg._replyToId));
+      if (msg._duration != null) body.append("duration", String(msg._duration));
+      body.append("attachment", msg._file, msg._file.name);
     } else {
-      body = { content: msg.content, clientMsgId: msg.clientMsgId };
+      body = { content: msg.content, clientMsgId: msg.clientMsgId, ...(msg._replyToId ? { replyToId: msg._replyToId } : {}) };
     }
     const r = await api(`/chat/conversations/${encodeURIComponent(key)}/messages`, { method: "POST", body });
     const t = thread(key);
     const local = t.messages.find((m) => m.clientMsgId === msg.clientMsgId && m.mine);
     if (r.ok) {
+      if (local && local.localPreview) URL.revokeObjectURL(local.localPreview);
+      if (local) { delete local.localPreview; delete local.localVoice; delete local.localFile; }
       upsert(key, r.body.message);
       bumpConversation(key, r.body.message);
     } else if (local) {
@@ -617,7 +1063,7 @@
     const c = convOf(key);
     if (!c) { loadConversations(); return; }
     if (!c.last || m.id >= (c.last.id || 0)) {
-      c.last = { id: m.id, senderId: m.senderId, senderName: m.senderName, mine: m.mine, text: m.unsent ? null : m.content || (m.attachment ? `📎 ${m.attachment.originalName}` : ""), unsent: m.unsent, createdAt: m.createdAt };
+      c.last = { id: m.id, senderId: m.senderId, senderName: m.senderName, mine: m.mine, text: m.unsent ? null : m.content || (m.attachment ? (/^audio\//.test(m.attachment.mime || "") ? "🎤 Voice message" : `📎 ${m.attachment.originalName}`) : ""), unsent: m.unsent, createdAt: m.createdAt };
       c.activityAt = m.createdAt;
     }
     renderList();
@@ -627,6 +1073,7 @@
   function startEdit(id) {
     const m = thread(S.active).messages.find((x) => x.id === id);
     if (!m || !m.mine || m.unsent || !(m.editableFor > 0)) return;
+    cancelReply();
     S.editing = m;
     $("editing").hidden = false;
     $("editing").querySelector("span").textContent = "Editing message";
@@ -640,7 +1087,7 @@
   function cancelEdit() {
     S.editing = null;
     $("editing").hidden = true;
-    $("attach").hidden = !(S.active || "").startsWith("room:");
+    $("attach").hidden = !canAttach();
     $("input").value = "";
     autoGrow();
     updateSendState();
@@ -704,6 +1151,68 @@
       c.last.text = m.unsent ? null : m.content;
       renderList();
     }
+  }
+
+  // ---------- 050: voice messages ----------
+  const MAX_RECORD_SECONDS = 5 * 60;
+  async function startRecording() {
+    if (S.rec || !S.active || !canAttach()) return;
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) {
+      return hint("Allow the microphone in your browser to send voice messages.", true);
+    }
+    const type = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"].find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || "";
+    let rec;
+    try {
+      rec = type ? new MediaRecorder(stream, { mimeType: type }) : new MediaRecorder(stream);
+    } catch (e) {
+      stream.getTracks().forEach((t) => t.stop());
+      return hint("Voice messages aren't supported in this browser.", true);
+    }
+    const chunks = [];
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+    S.rec = { rec, stream, chunks, key: S.active, started: Date.now(), send: false, timer: null };
+    rec.onstop = () => finishRecording();
+    rec.start(250);
+    $("row").hidden = true;
+    $("rec").hidden = false;
+    $("rec-time").textContent = "0:00";
+    S.rec.timer = setInterval(() => {
+      const secs = (Date.now() - S.rec.started) / 1000;
+      $("rec-time").textContent = mmss(secs);
+      if (secs >= MAX_RECORD_SECONDS) stopRecording(true);
+    }, 250);
+    sendTyping(false);
+  }
+  function stopRecording(send) {
+    if (!S.rec) return;
+    S.rec.send = send;
+    S.rec.seconds = (Date.now() - S.rec.started) / 1000;
+    clearInterval(S.rec.timer);
+    if (S.rec.rec.state !== "inactive") S.rec.rec.stop();
+    else finishRecording();
+  }
+  function finishRecording() {
+    const r = S.rec;
+    if (!r) return;
+    S.rec = null;
+    r.stream.getTracks().forEach((t) => t.stop());
+    $("rec").hidden = true;
+    $("row").hidden = false;
+    updateSendState();
+    if (!r.send || r.seconds < 0.8 || !r.chunks.length) return; // cancelled / too short
+    const base = (r.rec.mimeType || r.chunks[0].type || "audio/webm").split(";")[0];
+    const ext = base === "audio/ogg" ? "ogg" : base === "audio/mp4" ? "m4a" : "webm";
+    const file = new File(r.chunks, `voice-${new Date().toISOString().replace(/[:.]/g, "-")}.${ext}`, { type: base });
+    const reply = S.replyTo;
+    const msg = { id: 0, clientMsgId: uuid(), senderId: S.me.id, mine: true, content: null, createdAt: new Date().toISOString(), pending: true, editableFor: 0, unsendableFor: 0,
+      localVoice: Math.round(r.seconds), _file: file, _duration: Math.round(r.seconds), replyTo: reply ? localQuote(reply) : null, _replyToId: reply ? reply.id : null };
+    cancelReply();
+    thread(r.key).messages.push(msg);
+    if (S.active === r.key) renderMessages({ toBottom: true });
+    deliver(r.key, msg);
   }
 
   // ---------- read / delivered ----------
@@ -793,6 +1302,8 @@
       if (S.active === conversation) renderMessages();
     });
     socket.on("chat:hidden", ({ conversation, id, unread }) => dropMessage(conversation, Number(id), unread));
+    socket.on("chat:reaction", ({ conversation, id, reactions }) => setReactions(conversation, Number(id), reactions));
+    socket.on("chat:prefs", applyPrefs);
     socket.on("chat:read", ({ conversation, userId, self, upTo, unread }) => {
       const c = convOf(conversation);
       if (self || Number(userId) === S.me.id) {
@@ -810,9 +1321,10 @@
       }
     });
     socket.on("chat:typing", ({ conversation, userId, typing }) => setTyping(conversation, Number(userId), typing));
-    socket.on("chat:presence", ({ userId, online }) => {
+    socket.on("chat:presence", ({ userId, online, lastSeen }) => {
       if (online) S.online.add(Number(userId));
       else S.online.delete(Number(userId));
+      if (lastSeen) S.lastSeen.set(Number(userId), lastSeen);
       renderList();
       if (S.active) renderHead();
     });
@@ -930,6 +1442,7 @@
     if (!ids.length) return;
     S.socket.emit("chat:presence", ids, (res) => {
       const on = new Set(((res && res.online) || []).map(Number));
+      Object.entries((res && res.lastSeen) || {}).forEach(([id, at]) => S.lastSeen.set(Number(id), at));
       if (only) ids.forEach((id) => (on.has(Number(id)) ? S.online.add(Number(id)) : S.online.delete(Number(id))));
       else S.online = on;
       renderList();
@@ -951,8 +1464,9 @@
     toastTimer = setTimeout(() => t.remove(), 5000);
   }
   function notify(c, m) {
+    if (c.muted) return; // muted chat: no pop-up (the unread count still shows)
     const who = c.type === "group" ? `${m.senderName || "Someone"} · ${c.title}` : c.title;
-    const text = m.content || (m.attachment ? `📎 ${m.attachment.originalName}` : "New message");
+    const text = m.content || (m.attachment ? (/^audio\//.test(m.attachment.mime || "") ? "🎤 Voice message" : `📎 ${m.attachment.originalName}`) : "New message");
     toast(who, text, () => {
       if (typeof S.opts.showSection === "function") S.opts.showSection();
       openConversation(c.key);
