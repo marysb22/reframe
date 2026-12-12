@@ -125,6 +125,20 @@ async function attachTraineeSupervisors(db, profile, userId) {
 // are shared by admin.js/supervisor.js/group.js to show OTHER people's
 // profiles, and this data must only ever reach the trainee's own GET/PUT
 // /profile/me (scoped by req.user.id from the JWT), never anyone else's view.
+// Size and last-modified time of the person's CV file, for My Profile's
+// Documents card ("PDF · 1.2 MB · 3 Dec 2026"). Read from disk -- nothing
+// new is stored. Missing file (moved/deleted outside the app) => null.
+function attachCvInfo(profile) {
+  profile.cvInfo = null;
+  if (!profile.cvFile || /[\\/]/.test(profile.cvFile)) return;
+  try {
+    const st = fs.statSync(path.join(config.uploadsDir, "cv", profile.cvFile));
+    profile.cvInfo = { size: st.size, uploadedAt: st.mtime.toISOString() };
+  } catch (err) {
+    profile.cvInfo = null;
+  }
+}
+
 async function attachTraineeHealthInfo(db, profile, userId) {
   const { rows } = await db.query(
     `SELECT medical_conditions, emergency_contact_name, emergency_contact_relationship,
@@ -152,6 +166,7 @@ router.get(
       await attachTraineeSupervisors(db, profile, req.user.id);
       await attachTraineeHealthInfo(db, profile, req.user.id);
     }
+    attachCvInfo(profile);
 
     // Every dashboard (Admin/MT/ToT/Trainee/Designer) already calls this
     // endpoint once on load -- the same hook point must_change_password
@@ -386,6 +401,7 @@ router.put(
       await attachTraineeSupervisors(db, profile, req.user.id);
       await attachTraineeHealthInfo(db, profile, req.user.id);
     }
+    attachCvInfo(profile);
     res.json(profile);
   })
 );
@@ -578,7 +594,9 @@ router.post("/cv", (req, res, next) => {
       const previousCv = prevRows[0] && prevRows[0].cv_file;
       if (previousCv && previousCv !== cvFilename) await removeReplacedProfileFile(pool, "cv", previousCv);
 
-      res.json({ success: true, cvFile: cvFilename });
+      const info = { cvFile: cvFilename };
+      attachCvInfo(info);
+      res.json({ success: true, cvFile: cvFilename, cvInfo: info.cvInfo });
     } catch (e) {
       console.error("[profile] CV upload failed:", e);
       if (!saved && savedPath) fs.unlink(savedPath, () => {});
@@ -586,6 +604,53 @@ router.post("/cv", (req, res, next) => {
     }
   });
 });
+
+// DELETE /api/profile/photo, DELETE /api/profile/cv -- remove your OWN
+// photo / CV (never anyone else's: the row is always the caller's, or for a
+// Master Trainer Group account its owner's, exactly like the upload routes).
+// The column is cleared (and mirrored to Group accounts) first; the file on
+// disk is then removed only if no other profile row still points at it.
+async function removeOwnProfileFile(req, res, db, { subfolder, column, tables }) {
+  const table = tables[req.user.role];
+  if (!table) return res.status(403).json({ error: "Not available for this account" });
+  const ownerId = table === "supervisors" ? await ownerOf(db, req.user.id) : req.user.id;
+  const { rows } = await db.query(`SELECT ${column} AS f FROM ${table} WHERE id = ?`, [ownerId]);
+  const current = rows[0] && rows[0].f;
+  if (!current) return res.json({ success: true, removed: false });
+  await db.query(`UPDATE ${table} SET ${column} = NULL, updated_at = NOW() WHERE id = ?`, [ownerId]);
+  if (table === "supervisors") await syncLinkedProfiles(db, ownerId);
+  await db.query(
+    "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, old_values) VALUES (?, ?, ?, ?, ?)",
+    [req.user.id, `profile_${column}_removed`, table, ownerId, JSON.stringify({ [column]: current })]
+  );
+  // asyncRoute sends the response only after COMMIT, so on "finish" the
+  // cleared rows are durable; the shared-use check then runs on the pool.
+  // A rolled-back request never reaches this, and its file stays.
+  res.on("finish", () => {
+    if (res.statusCode !== 200) return;
+    const { pool } = require("../db");
+    removeReplacedProfileFile(pool, subfolder, current).catch((e) => console.error("[profile] file cleanup failed:", e));
+  });
+  res.json({ success: true, removed: true });
+}
+
+router.delete(
+  "/photo",
+  asyncRoute((req, res, db) =>
+    removeOwnProfileFile(req, res, db, {
+      subfolder: "photos",
+      column: "photo",
+      tables: { trainee: "students", supervisor: "supervisors", admin: "admin_users", designer: "designers" },
+    })
+  )
+);
+
+router.delete(
+  "/cv",
+  asyncRoute((req, res, db) =>
+    removeOwnProfileFile(req, res, db, { subfolder: "cv", column: "cv_file", tables: { trainee: "students", supervisor: "supervisors" } })
+  )
+);
 
 // ---- Trainee Sub-resources -------------------------------------------
 

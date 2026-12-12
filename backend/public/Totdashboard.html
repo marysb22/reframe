@@ -5133,82 +5133,8 @@
             <!-- MY PROFILE                                                     -->
             <!-- ============================================================= -->
             <section class="dash-section" id="section-profile" data-title="My Profile" data-eyebrow="Account">
-
-                <section class="system-card">
-                    <div class="card-title">
-                        <div class="card-title-left"><i class="fa fa-id-badge"></i>
-                            <h2>Profile summary</h2>
-                        </div>
-                    </div>
-                    <div class="avatar-upload-row">
-                        <div class="avatar-circle" id="totProfileAvatarPreview">&mdash;</div>
-                        <div>
-                            <strong id="totProfileFullName" style="font-size:16px;">&mdash;</strong>
-                            <div style="color:var(--muted);font-size:12.5px;margin-top:2px;" id="totProfileSubline">&mdash;</div>
-                        </div>
-                    </div>
-                    <div class="kpi-grid">
-                        <div class="kpi-card"><label>Group</label>
-                            <h2 id="totProfileGroupValue" style="font-size:17px;">&mdash;</h2>
-                        </div>
-                        <div class="kpi-card"><label>Role</label>
-                            <h2 id="totProfileRoleValue" style="font-size:17px;">&mdash;</h2>
-                        </div>
-                        <div class="kpi-card"><label>Status</label>
-                            <h2 id="totProfileStatusValue" style="font-size:17px;">&mdash;</h2>
-                        </div>
-                    </div>
-                </section>
-
-                <section class="system-card" id="totTrainingInfoCard">
-                    <div class="card-title">
-                        <div class="card-title-left"><i class="fa fa-graduation-cap"></i>
-                            <h2>Training Information</h2>
-                        </div>
-                    </div>
-                    <div class="form-grid">
-                        <div><label>Start Date *</label><input type="date" id="totTrainingStartDateInput" class="tot-profile-editable-field" disabled required></div>
-                        <div><label>Duration (years) *</label><input type="number" id="totTrainingDurationInput" class="tot-profile-editable-field" disabled required min="1" max="10" step="1" placeholder="e.g. 4"></div>
-                        <div><label>Expected End Date</label><input id="totTrainingEndDateValue" disabled></div>
-                        <div><label>Training Status</label><input id="totTrainingStatusValue" disabled></div>
-                    </div>
-                </section>
-
-                <section class="system-card">
-                    <div class="card-title">
-                        <div class="card-title-left"><i class="fa fa-user"></i>
-                            <h2>Personal information</h2>
-                        </div>
-                        <button type="button" class="btn btn-secondary" id="totProfileEditBtn" onclick="startTotProfileEdit()"><i class="fa fa-pen"></i> Edit</button>
-                    </div>
-                    <div class="form-grid">
-                        <div><label>Full name *</label><input id="totName" class="tot-profile-editable-field" disabled></div>
-                        <div><label>Phone</label><input id="totPhone" placeholder="+961" class="tot-profile-editable-field" disabled></div>
-                        <div><label>Email</label><input type="email" id="totEmail" class="tot-profile-editable-field" disabled></div>
-                        <div class="full"><label>Specialization</label><input id="totSpecialization" placeholder="e.g. Cognitive Behavioral Therapy" class="tot-profile-editable-field" disabled></div>
-                        <div class="full"><label>Professional Summary</label><textarea id="totBio" class="tot-profile-editable-field" disabled placeholder="A short professional bio -- shown on your CV in the Admin console."></textarea></div>
-                    </div>
-                    <div class="upload-row">
-                        <div class="upload-box">
-                            <i class="fa fa-file-pdf"></i>
-                            <h4>CV / Resume</h4>
-                            <p id="totCvStatus">PDF, maximum 10MB</p>
-                            <input type="file" id="totCvInput" accept=".pdf">
-                        </div>
-                        <div class="upload-box">
-                            <i class="fa fa-image"></i>
-                            <h4>Personal photo</h4>
-                            <p>JPG or PNG</p>
-                            <input type="file" id="totPersonalPhotoInput" accept="image/*">
-                        </div>
-                    </div>
-                </section>
-
-                <div class="profile-edit-actions" id="totProfileSaveActions" style="display:none;">
-                    <button type="button" class="btn" id="totSaveProfileBtn" style="width:auto;">Save changes</button>
-                    <button type="button" class="btn btn-secondary" style="width:auto;" onclick="cancelTotProfileEdit()">Cancel</button>
-                </div>
-
+                <!-- Rendered by scripts/my-profile.js (shared My Profile page). -->
+                <div id="totMyProfileRoot"></div>
             </section>
 
         </main>
@@ -5529,6 +5455,7 @@
     <script src="scripts/guest-providers.js?v=20261208"></script>
     <script src="scripts/trainer-space.js?v=20261208"></script>
     <script src="scripts/weekly-reports.js?v=20261212"></script>
+    <script src="scripts/my-profile.js?v=20261222"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.1/socket.io.min.js"></script>
     <script>
         const API = window.API_BASE + "/api";
@@ -5905,13 +5832,9 @@
                     window.location.href = "change-password.html";
                     return;
                 }
-                document.getElementById("supervisorName").textContent = me.full_name;
-                document.getElementById("supervisorInitials").textContent = initials(me.full_name);
-                if (me.photo) {
-                    document.getElementById("supervisorInitials").innerHTML = `<img src="${UPLOADS}/photos/${me.photo}${TOKEN_Q}" alt="">`;
-                }
                 currentTotProfile = me;
-                populateTotProfileFields(me);
+                renderSidebarIdentity(me);
+                mountTotProfile(me);
                 maybeShowTrainingMaterialsNoticeIfOnLibrary();
             }
         }
@@ -5990,239 +5913,38 @@
             document.getElementById("trainingNoticeAcceptBtn").focus();
         });
 
-        // ---- My Profile (moved here from Settings -- ToT/Master Trainer's own
-        // personal/profile information; Settings now only holds account-level
-        // preferences: password, notifications, hour types, privacy) ---------
+        // ---- My Profile -------------------------------------------------------
+        // The page itself is the shared scripts/my-profile.js component (same
+        // design for every role; only the information and permissions differ).
+        // This dashboard only keeps currentTotProfile and the sidebar in step
+        // with whatever the person changes there.
+        let totProfileView = null;
 
-        function populateTotProfileFields(data) {
-            setText("totProfileFullName", data.full_name);
-            document.getElementById("totProfileSubline").textContent =
-                `${data.memberCode || ""} · ${data.groupName || "No group"}`;
-
-            if (data.photo) {
-                const imgHtml = `<img src="${UPLOADS}/photos/${data.photo}${TOKEN_Q}" alt="">`;
-                document.getElementById("totProfileAvatarPreview").innerHTML = imgHtml + '<button class="photo-btn" id="totPhotoBtn" title="Change photo"><i class="fa fa-camera"></i></button>';
-            } else {
-                document.getElementById("totProfileAvatarPreview").innerHTML = initials(data.full_name) + '<button class="photo-btn" id="totPhotoBtn" title="Change photo"><i class="fa fa-camera"></i></button>';
-            }
-            attachTotPhotoButton();
-
-            setText("totProfileGroupValue", data.groupName || "Unassigned");
-            setText("totProfileRoleValue", data.supervisorType === "primary" ? "Master Trainer" : "Trainer (ToT)");
-            document.getElementById("totProfileStatusValue").innerHTML = `<span class="pill active">Active</span>`;
-
-            // Training Information -- Start Date/Duration are real, required,
-            // editable fields (see TOT_PROFILE_FIELD_LABEL_TO_ID and
-            // totSaveProfileBtn below), exactly like the Trainee's own My
-            // Profile. Expected End Date/Training Status stay fully derived.
-            setValue("totTrainingStartDateInput", data.trainingStartDate ? data.trainingStartDate.slice(0, 10) : "");
-            setValue("totTrainingDurationInput", data.trainingDurationYears || "");
-            // formatTrainingDate/formatTrainingStatus return the literal
-            // "&mdash;" HTML-entity string when there's nothing to show (this
-            // file's other caller, the Trainee Profiles detail view, injects
-            // it via innerHTML) -- an <input>'s .value has no entity decoding,
-            // so that placeholder is swapped for a plain empty field here.
-            const endDateDisplay = formatTrainingDate(data.trainingEndDate);
-            const statusDisplay = formatTrainingStatus(data.trainingStatus, data.trainingYear);
-            setValue("totTrainingEndDateValue", endDateDisplay === "&mdash;" ? "" : endDateDisplay);
-            setValue("totTrainingStatusValue", statusDisplay === "&mdash;" ? "" : statusDisplay);
-
-            setValue("totName", data.full_name);
-            setValue("totPhone", data.phone);
-            setValue("totEmail", data.email);
-            setValue("totSpecialization", data.specialization);
-            setValue("totBio", data.bio);
-
-            const cvStatus = document.getElementById("totCvStatus");
-            if (cvStatus) cvStatus.textContent = data.cvFile ? `Current file: ${data.cvFile}` : "PDF, maximum 10MB";
+        function renderSidebarIdentity(p) {
+            document.getElementById("supervisorName").textContent = p.full_name || "ToT";
+            const box = document.getElementById("supervisorInitials");
+            if (p.photo) box.innerHTML = `<img src="${UPLOADS}/photos/${encodeURIComponent(p.photo)}${TOKEN_Q}" alt="">`;
+            else box.textContent = initials(p.full_name);
         }
 
-        document.getElementById("totCvInput").addEventListener("change", async function() {
-            if (!this.files[0]) return;
-            const form = new FormData();
-            form.append("cv", this.files[0]);
-            try {
-                const response = await fetch(API + "/profile/cv", {
-                    method: "POST",
-                    headers: { Authorization: `Bearer ${token}` },
-                    body: form,
-                });
-                if (!response.ok) {
-                    const body = await response.json().catch(() => null);
-                    throw new Error((body && body.error) || "Upload failed");
-                }
-                const data = await response.json();
-                showSuccessNotification("Profile Updated", "Your CV has been uploaded successfully.");
-                const cvStatus = document.getElementById("totCvStatus");
-                if (cvStatus && data.cvFile) cvStatus.textContent = `Current file: ${data.cvFile}`;
-                if (currentTotProfile) currentTotProfile.cvFile = data.cvFile;
-            } catch (err) {
-                showToast(err.message, "error");
-            }
-        });
-
-        document.getElementById("totPersonalPhotoInput").addEventListener("change", function() {
-            if (this.files[0]) uploadTotProfilePhoto(this.files[0]);
-        });
-
-        function setTotProfileFieldsDisabled(disabled) {
-            document.querySelectorAll(".tot-profile-editable-field").forEach((el) => { el.disabled = disabled; });
-        }
-
-        function startTotProfileEdit() {
-            setTotProfileFieldsDisabled(false);
-            document.getElementById("totProfileEditBtn").style.display = "none";
-            document.getElementById("totProfileSaveActions").style.display = "flex";
-            document.getElementById("totName").focus();
-        }
-
-        function endTotProfileEdit() {
-            setTotProfileFieldsDisabled(true);
-            document.getElementById("totProfileEditBtn").style.display = "";
-            document.getElementById("totProfileSaveActions").style.display = "none";
-        }
-
-        function cancelTotProfileEdit() {
-            if (currentTotProfile) populateTotProfileFields(currentTotProfile);
-            endTotProfileEdit();
-        }
-
-        function attachTotPhotoButton() {
-            const btn = document.getElementById("totPhotoBtn");
-            if (!btn) return;
-            btn.addEventListener("click", () => {
-                const input = document.createElement("input");
-                input.type = "file";
-                input.accept = "image/*";
-                input.style.position = "fixed";
-                input.style.top = "-9999px";
-                input.style.left = "-9999px";
-                document.body.appendChild(input);
-                input.addEventListener("change", async() => {
-                    if (input.files[0]) await uploadTotProfilePhoto(input.files[0]);
-                    input.remove();
-                });
-                input.addEventListener("cancel", () => input.remove());
-                input.click();
+        function mountTotProfile(me) {
+            const rootEl = document.getElementById("totMyProfileRoot");
+            if (!rootEl || !window.MyProfile) return;
+            if (totProfileView) return totProfileView.setProfile(me);
+            totProfileView = window.MyProfile.mount(rootEl, {
+                role: "tot",
+                api: API,
+                uploads: UPLOADS,
+                token,
+                tokenQ: TOKEN_Q,
+                initialProfile: me,
+                onChange: (p) => {
+                    // PUT /profile/me doesn't repeat the notice flag; keep it.
+                    currentTotProfile = Object.assign({}, currentTotProfile || {}, p);
+                    renderSidebarIdentity(currentTotProfile);
+                },
             });
         }
-
-        async function uploadTotProfilePhoto(file) {
-            const form = new FormData();
-            form.append("photo", file);
-            try {
-                const response = await fetch(API + "/profile/photo", {
-                    method: "POST",
-                    headers: { Authorization: `Bearer ${token}` },
-                    body: form,
-                });
-                if (!response.ok) {
-                    const body = await response.json().catch(() => null);
-                    throw new Error((body && body.error) || "Upload failed");
-                }
-                const data = await response.json();
-                showSuccessNotification("Profile Updated", "Your profile photo has been updated successfully.");
-                if (data.photo) {
-                    const imgHtml = `<img src="${UPLOADS}/photos/${data.photo}${TOKEN_Q}" alt="">`;
-                    document.getElementById("supervisorInitials").innerHTML = imgHtml;
-                    document.getElementById("totProfileAvatarPreview").innerHTML = imgHtml + '<button class="photo-btn" id="totPhotoBtn" title="Change photo"><i class="fa fa-camera"></i></button>';
-                    attachTotPhotoButton();
-                    if (currentTotProfile) currentTotProfile.photo = data.photo;
-                }
-            } catch (err) {
-                showToast(err.message, "error");
-            }
-        }
-
-        // The complete set of fields ToT's My Profile requires -- Full name
-        // (backend-required everywhere) plus Training Information's own
-        // Start Date + Duration, exactly like the Trainee My Profile's
-        // equivalent map. No Health & Emergency section here (that's
-        // Trainee-specific -- see below), so nothing else is required.
-        const TOT_PROFILE_FIELD_LABEL_TO_ID = {
-            "Full name": "totName",
-            "Training Start Date": "totTrainingStartDateInput",
-            "Training Duration": "totTrainingDurationInput",
-        };
-
-        function clearTotProfileFieldErrors() {
-            Object.values(TOT_PROFILE_FIELD_LABEL_TO_ID).forEach((id) => {
-                const el = document.getElementById(id);
-                if (el) el.classList.remove("profile-field-error");
-            });
-        }
-
-        function showMissingTotProfileFields(missingLabels) {
-            missingLabels.forEach((label) => {
-                const id = TOT_PROFILE_FIELD_LABEL_TO_ID[label];
-                if (id) document.getElementById(id).classList.add("profile-field-error");
-            });
-            showToast(
-                "Please complete your My Profile information before saving. Missing: " + missingLabels.join(", "),
-                "error"
-            );
-            const firstId = TOT_PROFILE_FIELD_LABEL_TO_ID[missingLabels[0]];
-            if (firstId) document.getElementById(firstId).focus();
-        }
-
-        document.getElementById("totSaveProfileBtn").addEventListener("click", async() => {
-            clearTotProfileFieldErrors();
-
-            // Client-side pre-check for fast feedback -- the backend
-            // independently re-validates the same rule, since this check
-            // alone can be bypassed (devtools, a direct API call).
-            const missing = Object.keys(TOT_PROFILE_FIELD_LABEL_TO_ID).filter((label) => {
-                const el = document.getElementById(TOT_PROFILE_FIELD_LABEL_TO_ID[label]);
-                return !el.value.trim();
-            });
-            if (missing.length) return showMissingTotProfileFields(missing);
-
-            const trainingStartDateVal = document.getElementById("totTrainingStartDateInput").value;
-            const trainingDurationVal = document.getElementById("totTrainingDurationInput").value;
-            const durationNum = Number(trainingDurationVal);
-            if (!Number.isInteger(durationNum) || durationNum < 1 || durationNum > 10) {
-                return showMissingTotProfileFields(["Training Duration"]);
-            }
-
-            const payload = {
-                full_name: document.getElementById("totName").value.trim(),
-                email: document.getElementById("totEmail").value.trim(),
-                phone: document.getElementById("totPhone").value.trim(),
-                specialization: document.getElementById("totSpecialization").value.trim(),
-                bio: document.getElementById("totBio").value.trim(),
-                trainingStartDate: trainingStartDateVal,
-                trainingDurationYears: durationNum,
-            };
-
-            // A direct fetch, not apiRequest() -- this handler needs to read
-            // the response body on a non-2xx status (missingFields), which
-            // apiRequest() intentionally doesn't expose to its callers.
-            let response, body;
-            try {
-                response = await fetch(`${API}/profile/me`, {
-                    method: "PUT",
-                    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-                    body: JSON.stringify(payload),
-                });
-                body = await response.json().catch(() => null);
-            } catch (err) {
-                showToast(err.message || "Connection error", "error");
-                return;
-            }
-
-            if (!response.ok) {
-                if (body && Array.isArray(body.missingFields)) showMissingTotProfileFields(body.missingFields);
-                else showToast((body && body.error) || "Failed to save profile", "error");
-                return;
-            }
-
-            currentTotProfile = body;
-            document.getElementById("supervisorName").textContent = body.full_name || "ToT";
-            showSuccessNotification("Profile Updated", "Your profile information has been saved successfully.");
-            clearTotProfileFieldErrors();
-            endTotProfileEdit();
-            populateTotProfileFields(body);
-        });
 
         document.addEventListener("DOMContentLoaded", async() => {
             await loadMe();

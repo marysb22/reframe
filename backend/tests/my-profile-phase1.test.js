@@ -112,6 +112,7 @@ const PASS = "ZZP1-Pass-123";
 const CODES = "SELECT id FROM user_credentials WHERE member_code LIKE 'ZZP1%'";
 async function cleanup() {
   for (const f of fx.files) fs.rmSync(photoPath(f), { force: true });
+  for (const f of fx.cvFiles || []) fs.rmSync(path.join(cfg.uploadsDir, "cv", f), { force: true });
   await pool.query(`DELETE FROM audit_logs WHERE actor_id IN (${CODES}) OR (entity_type IN ('students','supervisors','admin_users') AND entity_id IN (${CODES}))`);
   await pool.query(`DELETE FROM password_reset_tokens WHERE user_id IN (${CODES})`);
   await pool.query(`DELETE FROM student_health_info WHERE student_id IN (${CODES})`);
@@ -440,6 +441,49 @@ async function main() {
   await test("Not an image -> 400 and the file is not kept", async () => {
     const r = await upload("/profile/photo", T.tot, "photo", "x.png", Buffer.from("not an image at all"), "image/png");
     assertEqual(r.status, 400, r.raw);
+  });
+
+  console.log("\nF. Removing your own photo / CV (phase 2)");
+  const cvPath = (f) => path.join(cfg.uploadsDir, "cv", f);
+  const PDF = Buffer.from("%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n");
+  await test("GET /profile/me reports the CV's size and date", async () => {
+    const up = await upload("/profile/cv", T.tot, "cv", "cv.pdf", PDF, "application/pdf");
+    assertEqual(up.status, 200, up.raw);
+    fx.cvFiles = [up.body.cvFile];
+    assert(up.body.cvInfo && up.body.cvInfo.size > 0, "upload response has cvInfo");
+    const me = await request("GET", "/profile/me", T.tot);
+    assert(me.body.cvInfo && me.body.cvInfo.size === up.body.cvInfo.size, JSON.stringify(me.body.cvInfo));
+  });
+  await test("DELETE /profile/cv clears your own CV and removes the file", async () => {
+    const f = fx.cvFiles[0];
+    const r = await request("DELETE", "/profile/cv", T.tot);
+    assertEqual(r.status, 200, r.raw);
+    assertEqual((await row("supervisors", fx.tot, "cv_file")).cv_file, null);
+    await new Promise((res) => setTimeout(res, 300));
+    assert(!fs.existsSync(cvPath(f)), "file removed");
+    const again = await request("DELETE", "/profile/cv", T.tot);
+    assertEqual(again.body.removed, false, "second delete is a no-op");
+  });
+  await test("DELETE /profile/photo keeps a file another profile still uses", async () => {
+    const cur = (await row("supervisors", fx.tot, "photo")).photo;
+    assert(cur, "ToT has a photo from section E");
+    await pool.query("UPDATE students SET photo = ? WHERE id = ?", [cur, fx.tr2]);
+    const r = await request("DELETE", "/profile/photo", T.tot);
+    assertEqual(r.status, 200, r.raw);
+    assertEqual((await row("supervisors", fx.tot, "photo")).photo, null, "own row cleared");
+    assertEqual((await row("students", fx.tr2, "photo")).photo, cur, "other row untouched");
+    await new Promise((res) => setTimeout(res, 300));
+    assert(fs.existsSync(photoPath(cur)), "shared file kept");
+    await pool.query("UPDATE students SET photo = NULL WHERE id = ?", [fx.tr2]);
+  });
+  await test("DELETE only ever touches the caller: an id in the body/query is ignored", async () => {
+    const up = await upload("/profile/photo", T.tr, "photo", "t.png", PNG, "image/png");
+    fx.files.push(up.body.photo);
+    await request("DELETE", `/profile/photo?id=${fx.tr}`, T.tot);
+    assertEqual((await row("students", fx.tr, "photo")).photo, up.body.photo, "trainee's photo untouched");
+  });
+  await test("Admin has no CV -> DELETE /profile/cv 403", async () => {
+    assertEqual((await request("DELETE", "/profile/cv", T.admin)).status, 403);
   });
 
   await cleanup();
