@@ -294,7 +294,15 @@ async function main() {
   await test("Dashboard card = this Group's line of the person's own statement (one calculation)", async () => {
     const s = (await get("/master-trainer/my-hours-by-group", P1)).body;
     const p = s.groups.find((g) => g.groupId === fx.gP);
-    assertEqual(d1.myTrainingSupervisionHours, r2((p.byType.training || 0) + (p.byType.supervision || 0)), "card = statement line");
+    assertEqual(d1.myTrainingSupervisionHours, r2((p.byType.training || 0) + (p.byType.supervision || 0)), "training + supervision = statement line");
+    // The card shows ALL of the person's hours in the Group: every hour type
+    // + ToT training -- the statement line's total, not only training +
+    // supervision (which hid ToT training and other hour types).
+    assertEqual(d1.myHoursTotal, p.total, "card total = statement line total");
+    assertEqual(d1.myHoursTotal, 6, "4.5 trainee hours + 1.5 ToT training");
+    assertEqual(d1.myTotTrainingHours, 1.5, "ToT training");
+    const sorted = (o) => JSON.stringify(Object.entries(o).sort());
+    assertEqual(sorted(d1.myHoursByType), sorted(p.byType), "per type = statement line");
   });
 
   console.log("\n5, 7, 8. Membership: nothing inferred, history stays where it happened");

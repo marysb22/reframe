@@ -498,6 +498,12 @@ router.get(
         // by Provider"), never their hours in another Group ("My Hours by
         // Group" lists each Group separately). The same single calculation as
         // this Group's line of their statement (utils/personHours.js).
+        // The dashboard card shows ALL of them (`myHours*` below): every hour
+        // type (training, supervision, application, any type the Admin adds)
+        // plus the ToT training they delivered -- the same number as this
+        // Group's line of "My Hours by Group" (all time). Showing only
+        // training + supervision hid every other hour the Master Trainer
+        // added. The training/supervision fields stay for older callers.
         const mine = await individualHours(db, req.user.id, groupId);
         const trainingHours = mine.byType.training || 0;
         const supervisionHours = mine.byType.supervision || 0;
@@ -518,6 +524,9 @@ router.get(
             myTrainingHours: round2(trainingHours),
             mySupervisionHours: round2(supervisionHours),
             myTrainingSupervisionHours: round2(trainingHours + supervisionHours),
+            myHoursTotal: mine.total,
+            myHoursByType: mine.byType,
+            myTotTrainingHours: mine.totTrainingHours,
             // Every activity of the Group's trainees (a Group Session day
             // once), whatever its status -- completed + upcoming + not marked
             // + cancelled below always add up to it.
