@@ -153,8 +153,6 @@
       missing_address: "address",
       missing_highestDegree: "education",
       missing_emergencyContactName: "emergency contact",
-      myTrainers: "My trainers",
-      noTrainers: "No trainer has been assigned to you yet.",
       confirmRemoveCvBodyTrainee: "Your trainers and the administration will no longer see it. You can upload a new one at any time.",
       editSection: "Edit",
       e_date: "Enter a real date in the past.",
@@ -292,8 +290,6 @@
       missing_address: "العنوان",
       missing_highestDegree: "التعليم",
       missing_emergencyContactName: "جهة اتصال للطوارئ",
-      myTrainers: "مدرّبيّ",
-      noTrainers: "لم يُكلَّف أي مدرّب بك بعد.",
       confirmRemoveCvBodyTrainee: "لن يتمكّن مدرّبوك والإدارة من رؤيتها. يمكنك رفع واحدة جديدة في أي وقت.",
       editSection: "تعديل",
       e_date: "أدخل تاريخاً صحيحاً في الماضي.",
@@ -575,13 +571,6 @@ textarea.mp-input{min-height:120px;resize:vertical;line-height:1.55}
 .mp-warn .mp-link{color:inherit;text-decoration:underline;margin-inline-start:4px}
 select.mp-input{appearance:auto;cursor:pointer}
 input[type="date"].mp-input{min-height:42px}
-.mp-people{list-style:none;margin:0;padding:0;display:grid;gap:4px}
-.mp-people li{display:flex;align-items:center;gap:12px;padding:8px 0}
-.mp-people li + li{border-top:1px solid var(--mp-border-soft)}
-.mp-people .pic{width:38px;height:38px;border-radius:50%;flex:none;overflow:hidden;display:grid;place-items:center;background:var(--mp-primary-soft);color:var(--mp-primary);font-size:15px}
-.mp-people .pic img{width:100%;height:100%;object-fit:cover}
-.mp-people strong{display:block;font-size:13.5px;overflow-wrap:anywhere}
-.mp-people span{display:block;font-size:12px;color:var(--mp-muted)}
 /* dialog + toast */
 .mp.mp-modal,.mp.mp-toasts{max-width:none}
 .mp-modal{position:fixed;inset:0;z-index:2000;display:grid;place-items:center;padding:20px;background:rgba(15,27,30,.45)}
@@ -823,7 +812,7 @@ input[type="date"].mp-input{min-height:42px}
       }
       const p = state.profile;
       const main = cards.map((c, i) => cardHtml(c, p, i === cards.length - 1)).join("");
-      root.innerHTML = heroHtml(p) + `<div class="mp-grid"><div class="mp-main">${main}</div><aside class="mp-side">${isTraining ? trainingHtml(p) : ""}${o.role === "trainee" ? trainersHtml(p) : ""}${documentsHtml(p)}</aside></div>`;
+      root.innerHTML = heroHtml(p) + `<div class="mp-grid"><div class="mp-main">${main}</div><aside class="mp-side">${isTraining ? trainingHtml(p) : ""}${documentsHtml(p)}</aside></div>`;
     }
 
     function heroHtml(p) {
@@ -983,20 +972,6 @@ input[type="date"].mp-input{min-height:42px}
         ${head(card.id === "personal" ? "fa-user-pen" : card.icon)}
         <form class="mp-form" novalidate data-form="${card.id}">${fields}</form>
         ${actions}
-      </section>`;
-    }
-
-    function trainersHtml(p) {
-      const list = (p.supervisors || []).slice().sort((a, b) => (a.supervisorType === "primary" ? 0 : 1) - (b.supervisorType === "primary" ? 0 : 1));
-      const body = list.length
-        ? `<ul class="mp-people">${list
-            .map((s) => `<li><span class="pic">${s.photo ? `<img src="${esc(photoUrl(s.photo))}" alt="">` : '<i class="fa fa-user" aria-hidden="true"></i>'}</span><div><strong dir="auto">${esc(s.full_name)}</strong><span>${esc(s.supervisorType === "primary" ? t("roleMt") : t("roleTot"))}</span></div></li>`)
-            .join("")}</ul>`
-        : `<div class="mp-empty"><i class="fa fa-user-clock"></i><span>${esc(t("noTrainers"))}</span></div>`;
-      return `
-      <section class="mp-card" id="mp-trainers">
-        <div class="mp-card-head"><h3 class="mp-card-title"><i class="fa fa-people-group"></i>${esc(t("myTrainers"))}</h3></div>
-        ${body}
       </section>`;
     }
 
