@@ -139,7 +139,16 @@ app.use("/api/chat", require("./routes/chat"));
 app.use("/api/ai", require("./routes/ai"));
 app.use("/api", require("./routes/public"));
 
-app.get("/api/health", (req, res) => res.json({ ok: true }));
+// Which copy of the server answered (diagnostics): if the host runs more
+// than one, live chat (online, typing, instant messages) only reaches people
+// connected to the same copy. "instance" is random per process, no user data.
+const INSTANCE = require("crypto").randomBytes(3).toString("hex");
+const STARTED_AT = new Date().toISOString();
+app.get("/api/health", (req, res) => {
+  const io = req.app.get("io");
+  res.set("Cache-Control", "no-store");
+  res.json({ ok: true, instance: INSTANCE, startedAt: STARTED_AT, liveConnections: io ? io.engine.clientsCount : null });
+});
 
 // Centralized error handler -- every asyncRoute() failure lands here.
 // Full error detail (including raw DB errors) is logged server-side only;
