@@ -140,10 +140,12 @@ async function setup() {
   fx.t1 = await stu(`${PREFIX}T1`, `${PREFIX} Trainee 1`, fx.gA);
   fx.t2 = await stu(`${PREFIX}T2`, `${PREFIX} Trainee 2`, fx.gA);
   fx.b1 = await stu(`${PREFIX}B1`, `${PREFIX} Trainee B1`, fx.gB);
+  fx.t3 = await stu(`${PREFIX}T3`, `${PREFIX} Trainee 3`, fx.gA);
+  await pool.query("INSERT INTO supervisor_students (supervisor_id, student_id) VALUES (?, ?)", [fx.tot, fx.t3]);
   await pool.query("INSERT INTO supervisor_students (supervisor_id, student_id) VALUES (?, ?), (?, ?), (?, ?), (?, ?)", [fx.mt, fx.t1, fx.tot, fx.t1, fx.tot, fx.t2, fx.totB, fx.b1]);
   fx.tok = {
     mt: tokenFor(fx.mt, "supervisor"), tot: tokenFor(fx.tot, "supervisor"), totB: tokenFor(fx.totB, "supervisor"),
-    t1: tokenFor(fx.t1, "trainee"), t2: tokenFor(fx.t2, "trainee"), b1: tokenFor(fx.b1, "trainee"),
+    t1: tokenFor(fx.t1, "trainee"), t2: tokenFor(fx.t2, "trainee"), b1: tokenFor(fx.b1, "trainee"), t3: tokenFor(fx.t3, "trainee"),
   };
   // The account id each person shows up as for the other side.
   fx.as = { mt: fx.mt, tot: fx.tot, totB: fx.totB, t1: fx.t1, t2: fx.t2, b1: fx.b1 };
@@ -171,6 +173,7 @@ async function run() {
     const s = await connect(fx.tok[who], HOST_B && ["t1", "t2", "b1", "totB"].includes(who) ? HOST_B : HOST);
     events[who] = events[who] || [];
     s.on("chat:typing", (e) => events[who].push({ type: "typing", at: Date.now(), ...e }));
+    s.on("chat:conversations", () => events[who].push({ type: "list", at: Date.now() }));
     s.on("chat:message", (e) => events[who].push({ type: "message", at: Date.now(), ...e }));
     s.on("chat:presence", (e) => events[who].push({ type: "presence", at: Date.now(), ...e }));
     sockets[who] = s;
@@ -180,6 +183,20 @@ async function run() {
   try {
     for (const who of Object.keys(fx.tok)) await connectAs(who);
     await wait(300);
+
+    console.log("\nDirect list: only chats with a message");
+    await test("opening a direct chat and writing nothing: in NOBODY's list; after one message: in both", async () => {
+      const o = await api("POST", "/chat/open", fx.tok.tot, { userId: fx.t3 });
+      eq(o.status, 200, "open");
+      const key = o.body.key;
+      ok(!(await convs(fx.tok.tot)).conversations.some((c) => c.key === key), "empty chat listed for the ToT");
+      ok(!(await convs(fx.tok.t3)).conversations.some((c) => c.key === key), "empty chat listed for the trainee");
+      // the chat itself still opens (the person can write the first message)
+      eq((await api("GET", `/chat/conversations/${key}/messages?limit=30`, fx.tok.tot)).status, 200, "open thread");
+      eq((await send(fx.tok.tot, key, `${PREFIX} first`)).status, 201, "send");
+      ok((await convs(fx.tok.tot)).conversations.some((c) => c.key === key), "not listed for the ToT after a message");
+      ok((await convs(fx.tok.t3)).conversations.some((c) => c.key === key), "not listed for the trainee after a message");
+    });
 
     for (const [from, to, label, senderAs] of PAIRS) {
       console.log(`\n${label}`);
@@ -311,6 +328,29 @@ async function run() {
           ok(await until(() => events[w].slice(marks[w]).some((e) => e.type === "typing" && e.conversation === gkey && e.userId === fx.as[from] && !e.typing), 2000), `${w}: no stop`);
       });
     }
+    await test("group: everyone in it got the list refresh live when it was created", async () => {
+      // created above by the Master Trainer; each member was told at once
+      for (const who of members) ok(events[who].some((e) => e.type === "list"), `${who}: no live list refresh`);
+    });
+    await test("group created by a ToT: shows up live for its trainees + the Master Trainer", async () => {
+      const marks = Object.fromEntries(["mt", "t1", "t2", "t3"].map((w) => [w, events[w].length]));
+      const c = await api("POST", "/chat-rooms", fx.tok.tot, { name: `${PREFIX} ToT Group`, memberIds: [fx.mt, fx.t1, fx.t3] });
+      eq(c.status, 201, `create ${JSON.stringify(c.body)}`);
+      const k = `room:${c.body.id}`;
+      for (const w of ["mt", "t1", "t3"]) {
+        ok(await until(() => events[w].slice(marks[w]).some((e) => e.type === "list"), 3000), `${w}: not told live`);
+        ok((await convs(fx.tok[w])).conversations.some((x) => x.key === k && x.type === "group"), `${w}: group not in list`);
+      }
+      ok(!(await convs(fx.tok.t2)).conversations.some((x) => x.key === k), "t2 (not a member) sees it");
+      ok(!events.t2.slice(marks.t2).some((e) => e.type === "list"), "t2 told about a group they are not in");
+      // a group with no message yet is still listed (groups always are)
+      ok((await convs(fx.tok.tot)).conversations.some((x) => x.key === k), "creator does not see the empty group");
+      // add t2 -> t2 told live + sees it
+      const m2 = events.t2.length;
+      eq((await api("POST", `/chat-rooms/${c.body.id}/members`, fx.tok.tot, { userId: fx.t2 })).status, 201, "add t2");
+      ok(await until(() => events.t2.slice(m2).some((e) => e.type === "list"), 3000), "t2 not told when added");
+      ok((await convs(fx.tok.t2)).conversations.some((x) => x.key === k), "t2 does not see it after being added");
+    });
     await test("group: every member sees every other member Online", async () => {
       for (const who of members) {
         const others = members.filter((x) => x !== who).map((x) => fx.as[x]);

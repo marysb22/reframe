@@ -526,10 +526,14 @@ async function attachLast(db, rows, table, fileCol) {
 
 async function listConversations(db, userId) {
   const mine = await chatIdentity(db, userId);
-  const { rows: dms } = await db.query(
+  // Direct chats are listed only once a message was sent in them (opening a
+  // chat with someone and writing nothing does not add it to the list).
+  // Group chats are always listed.
+  const { rows: dmRows } = await db.query(
     `SELECT c.id, c.supervisor_id, c.student_id, c.created_at,
             IF(c.supervisor_id IN (?), c.supervisor_last_read_id, c.student_last_read_id) AS my_read,
             IF(c.supervisor_id IN (?), c.student_id, c.supervisor_id) AS peer_id,
+            EXISTS (SELECT 1 FROM messages x WHERE x.chat_id = c.id) AS has_messages,
             (SELECT MAX(x.id) FROM messages x WHERE x.chat_id = c.id
                 AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id IN (?) AND h.source = 'dm' AND h.message_id = x.id)) AS last_id,
             (SELECT COUNT(*) FROM messages u
@@ -541,6 +545,7 @@ async function listConversations(db, userId) {
         AND ${DM_ALLOWED_SQL}`,
     [mine, mine, mine, mine, mine, mine, mine, Number(userId)]
   );
+  const dms = dmRows.filter((r) => Number(r.has_messages));
   await attachLast(db, dms, "messages", "NULL");
   const { rows: roomRows } = await db.query(
     `SELECT r.id, r.name, r.is_direct, r.created_by, r.group_id, r.created_at, me.user_id AS me_id, me.history_from_message_id AS hist, me.last_read_message_id AS my_read,
@@ -548,6 +553,7 @@ async function listConversations(db, userId) {
             (SELECT x.user_id FROM chat_room_members x WHERE x.room_id = r.id AND x.user_id NOT IN (?) ORDER BY x.user_id LIMIT 1) AS other_id,
             (r.is_direct AND EXISTS (SELECT 1 FROM chat_room_members x JOIN supervisors s ON s.id = x.user_id WHERE x.room_id = r.id)
                          AND EXISTS (SELECT 1 FROM chat_room_members x JOIN students st ON st.id = x.user_id WHERE x.room_id = r.id)) AS earlier,
+            EXISTS (SELECT 1 FROM chat_room_messages x WHERE x.room_id = r.id) AS has_messages,
             (SELECT MAX(x.id) FROM chat_room_messages x WHERE x.room_id = r.id AND x.id > COALESCE(me.history_from_message_id, 0)
                 AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id = me.user_id AND h.source = 'room' AND h.message_id = x.id)) AS last_id,
             (SELECT COUNT(*) FROM chat_room_messages u
@@ -561,7 +567,9 @@ async function listConversations(db, userId) {
   );
   // A room two of my accounts are in is listed once.
   const seenRooms = new Set();
-  const rooms = roomRows.filter((r) => (seenRooms.has(Number(r.id)) ? false : seenRooms.add(Number(r.id))));
+  const rooms = roomRows
+    .filter((r) => !r.is_direct || Number(r.has_messages))
+    .filter((r) => (seenRooms.has(Number(r.id)) ? false : seenRooms.add(Number(r.id))));
   await attachLast(db, rooms, "chat_room_messages", "attachment_original_name");
   const myIds = new Set(mine);
   const ids = new Set();
