@@ -19,7 +19,7 @@ const crypto = require("crypto");
 const { pool } = require("../db");
 
 const ORIGIN = crypto.randomBytes(6).toString("hex"); // this copy
-const POLL_MS = 350;
+const POLL_MS = 250;
 const HEARTBEAT_MS = 20 * 1000;
 const STALE_SECONDS = 60;
 const KEEP_EVENTS_SECONDS = 120;
