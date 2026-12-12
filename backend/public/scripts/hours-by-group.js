@@ -47,6 +47,8 @@
       .hbg-note { font-size: 12.5px; color: var(--muted); margin-top: 10px; line-height: 1.5; }
       .hbg-alert { background: var(--danger-bg, #fbeae8); color: var(--danger, #b3372e); border-radius: 10px; padding: 10px 12px; font-size: 13px; margin-bottom: 12px; font-weight: 600; }
       .hbg-empty { color: var(--muted); padding: 18px 0; text-align: center; }
+      .hbg-warn { color: var(--danger, #b3372e); font-weight: 600; }
+      .hbg-busy { opacity: .5; pointer-events: none; transition: opacity .15s; }
     `;
     document.head.appendChild(st);
   }
@@ -102,14 +104,34 @@
     const from = container.querySelector(".hbg-from");
     const to = container.querySelector(".hbg-to");
     let seq = 0;
+    let timer = null;
+    // A typed date is "complete" only with a 4-digit year from 1900: while
+    // the year is being typed the field briefly holds 0002, 0020, 0202...
+    // and each of those used to fire its own request.
+    const typing = (v) => v && Number(v.slice(0, 4)) < 1900;
+    // Same order as the date fields (the browser's own date format).
+    const shown = (v) => { const [y, m, d] = v.split("-").map(Number); return new Date(y, m - 1, d).toLocaleDateString(); };
     async function load() {
+      clearTimeout(timer);
       const mine = ++seq;
-      body.innerHTML = `<div class="hbg-empty">Loading…</div>`;
+      if (typing(from.value) || typing(to.value)) return; // wait for the full date
+      // From after To: say so here and don't ask the server (it would only
+      // answer with an error, which left "Couldn't load the hours").
+      if (from.value && to.value && from.value > to.value) {
+        body.classList.remove("hbg-busy");
+        body.innerHTML = `<div class="hbg-empty hbg-warn" role="alert">“From” (${esc(shown(from.value))}) is after “To” (${esc(shown(to.value))}). Pick a “To” date on or after “From”, or use a button above.</div>`;
+        return;
+      }
+      // Keep the current figures on screen (dimmed) while the new period
+      // loads, instead of blanking the card.
+      if (body.querySelector(".hbg-cards")) body.classList.add("hbg-busy");
+      else body.innerHTML = `<div class="hbg-empty">Loading…</div>`;
       const q = new URLSearchParams();
       if (from.value) q.set("from", from.value);
       if (to.value) q.set("to", to.value);
       const data = await request(`${url}${q.toString() ? "?" + q : ""}`);
       if (mine !== seq) return; // a newer request superseded this one
+      body.classList.remove("hbg-busy");
       if (!data) {
         body.innerHTML = `<div class="hbg-empty">Couldn't load the hours.</div>`;
         return;
@@ -128,7 +150,9 @@
     [from, to].forEach((i) =>
       i.addEventListener("change", () => {
         container.querySelectorAll("[data-preset]").forEach((x) => x.setAttribute("aria-pressed", "false"));
-        load();
+        // Typing a date fires a change per keystroke: load once it settles.
+        clearTimeout(timer);
+        timer = setTimeout(load, 450);
       })
     );
     load();
