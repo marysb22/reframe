@@ -498,48 +498,71 @@ async function unreadIn(db, conv, userId) {
  * I'm a member of) with last visible message and unread count -- one query
  * per store. Sorted by latest activity.
  */
+/**
+ * Adds the last message's fields (last_sender, last_content, last_file,
+ * last_at, last_deleted) to each row that has a last_id, with ONE query by
+ * primary key. The list queries only pick the id (a scalar subquery on the
+ * (conversation, id) index): joining the message table ON a correlated
+ * subquery made MariaDB scan the whole message table once per conversation.
+ */
+async function attachLast(db, rows, table, fileCol) {
+  const ids = [...new Set(rows.map((r) => Number(r.last_id)).filter(Boolean))];
+  if (!ids.length) return;
+  const { rows: msgs } = await db.query(
+    `SELECT id, sender_id, content, ${fileCol} AS file, created_at, deleted_at FROM ${table} WHERE id IN (?)`,
+    [ids]
+  );
+  const byId = new Map(msgs.map((m) => [Number(m.id), m]));
+  for (const r of rows) {
+    const m = byId.get(Number(r.last_id));
+    if (!m) { r.last_id = null; continue; }
+    r.last_sender = m.sender_id;
+    r.last_content = m.content;
+    r.last_file = m.file;
+    r.last_at = m.created_at;
+    r.last_deleted = m.deleted_at;
+  }
+}
+
 async function listConversations(db, userId) {
   const mine = await chatIdentity(db, userId);
   const { rows: dms } = await db.query(
     `SELECT c.id, c.supervisor_id, c.student_id, c.created_at,
             IF(c.supervisor_id IN (?), c.supervisor_last_read_id, c.student_last_read_id) AS my_read,
             IF(c.supervisor_id IN (?), c.student_id, c.supervisor_id) AS peer_id,
-            lm.id AS last_id, lm.sender_id AS last_sender, lm.content AS last_content, lm.created_at AS last_at, lm.deleted_at AS last_deleted,
+            (SELECT MAX(x.id) FROM messages x WHERE x.chat_id = c.id
+                AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id IN (?) AND h.source = 'dm' AND h.message_id = x.id)) AS last_id,
             (SELECT COUNT(*) FROM messages u
               WHERE u.chat_id = c.id AND u.sender_id NOT IN (?) AND u.deleted_at IS NULL
                 AND u.id > COALESCE(IF(c.supervisor_id IN (?), c.supervisor_last_read_id, c.student_last_read_id), 0)
                 AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id IN (?) AND h.source = 'dm' AND h.message_id = u.id)) AS unread
        FROM chats c
-       LEFT JOIN messages lm ON lm.id = (
-         SELECT MAX(x.id) FROM messages x WHERE x.chat_id = c.id
-            AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id IN (?) AND h.source = 'dm' AND h.message_id = x.id))
       WHERE (c.supervisor_id IN (?) OR c.student_id = ?) AND c.student_id IS NOT NULL
         AND ${DM_ALLOWED_SQL}`,
     [mine, mine, mine, mine, mine, mine, mine, Number(userId)]
   );
+  await attachLast(db, dms, "messages", "NULL");
   const { rows: roomRows } = await db.query(
     `SELECT r.id, r.name, r.is_direct, r.created_by, r.group_id, r.created_at, me.user_id AS me_id, me.history_from_message_id AS hist, me.last_read_message_id AS my_read,
             (SELECT COUNT(*) FROM chat_room_members x WHERE x.room_id = r.id) AS member_count,
             (SELECT x.user_id FROM chat_room_members x WHERE x.room_id = r.id AND x.user_id NOT IN (?) ORDER BY x.user_id LIMIT 1) AS other_id,
             (r.is_direct AND EXISTS (SELECT 1 FROM chat_room_members x JOIN supervisors s ON s.id = x.user_id WHERE x.room_id = r.id)
                          AND EXISTS (SELECT 1 FROM chat_room_members x JOIN students st ON st.id = x.user_id WHERE x.room_id = r.id)) AS earlier,
-            lm.id AS last_id, lm.sender_id AS last_sender, lm.content AS last_content, lm.attachment_original_name AS last_file,
-            lm.created_at AS last_at, lm.deleted_at AS last_deleted,
+            (SELECT MAX(x.id) FROM chat_room_messages x WHERE x.room_id = r.id AND x.id > COALESCE(me.history_from_message_id, 0)
+                AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id = me.user_id AND h.source = 'room' AND h.message_id = x.id)) AS last_id,
             (SELECT COUNT(*) FROM chat_room_messages u
               WHERE u.room_id = r.id AND u.sender_id NOT IN (?) AND u.deleted_at IS NULL
                 AND u.id > GREATEST(COALESCE(me.last_read_message_id, 0), COALESCE(me.history_from_message_id, 0))
                 AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id = me.user_id AND h.source = 'room' AND h.message_id = u.id)) AS unread
        FROM chat_rooms r
        JOIN chat_room_members me ON me.room_id = r.id AND me.user_id IN (?)
-       LEFT JOIN chat_room_messages lm ON lm.id = (
-         SELECT MAX(x.id) FROM chat_room_messages x WHERE x.room_id = r.id AND x.id > COALESCE(me.history_from_message_id, 0)
-            AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id = me.user_id AND h.source = 'room' AND h.message_id = x.id))
       ORDER BY r.id, (me.user_id = ?) DESC`,
     [mine, mine, mine, Number(userId)]
   );
   // A room two of my accounts are in is listed once.
   const seenRooms = new Set();
   const rooms = roomRows.filter((r) => (seenRooms.has(Number(r.id)) ? false : seenRooms.add(Number(r.id))));
+  await attachLast(db, rooms, "chat_room_messages", "attachment_original_name");
   const myIds = new Set(mine);
   const ids = new Set();
   dms.forEach((r) => ids.add(Number(r.peer_id)));
