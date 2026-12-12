@@ -2350,7 +2350,9 @@ router.get(
                    FROM sessions s
                   WHERE s.student_id IN (?) AND s.session_date >= ? AND s.status <> 'cancelled'
                   GROUP BY COALESCE(s.occasion_id, -s.id)
-                  ORDER BY d ASC, (t IS NULL), t ASC, id ASC
+                  -- Aggregates, not their aliases: MariaDB (production) refuses an
+                  -- alias of a group function inside an expression like (t IS NULL).
+                  ORDER BY MIN(s.session_date) ASC, (MIN(s.session_time) IS NULL), MIN(s.session_time) ASC, MIN(s.id) ASC
                   LIMIT 100`,
                 [traineeIds, todayStr]
             )
