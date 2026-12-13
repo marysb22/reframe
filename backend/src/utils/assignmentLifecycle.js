@@ -86,9 +86,11 @@ async function schemaFeatures(db) {
   const { rows } = await db.query(
     `SELECT
        (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'assignment_batches' AND COLUMN_NAME = 'request_key') AS request_key,
-       (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'email_outbox') AS outbox`
+       (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'email_outbox') AS outbox,
+       (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'assignments' AND COLUMN_NAME = 'trainer_note_at') AS note`
   );
-  features = { requestKey: Number(rows[0].request_key) > 0, outbox: Number(rows[0].outbox) > 0 };
+  // note: migration 052 (a note sent with the assignment).
+  features = { requestKey: Number(rows[0].request_key) > 0, outbox: Number(rows[0].outbox) > 0, note: Number(rows[0].note) > 0 };
   return features;
 }
 

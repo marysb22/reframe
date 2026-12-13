@@ -2247,7 +2247,7 @@ router.get(
     const me = await whoAmI(db, req.user.id);
     if (!me) return res.status(403).json({ error: "Supervisor profile not found" });
     const allowed = await allowedRecipients(db, me);
-    res.json({ role: me.isMaster ? "master_trainer" : "tot", ...allowed });
+    res.json({ role: me.isMaster ? "master_trainer" : "tot", ...allowed, noteSupported: (await schemaFeatures(db)).note });
   })
 );
 
@@ -2329,11 +2329,16 @@ router.post("/assignments", async (req, res) => {
         ...target.studentIds.map((id) => ({ studentId: id, supervisorId: null })),
         ...target.supervisorIds.map((id) => ({ studentId: null, supervisorId: id })),
       ];
+      // The note (migration 052) is stored only when the column exists.
+      const note = features.note ? text.note : null;
       for (const r of rows) {
         const ins = await db.query(
-          `INSERT INTO assignments (student_id, recipient_supervisor_id, supervisor_id, batch_id, title, title_ar, description, description_ar, content_url, due_date, status, max_score)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
-          [r.studentId, r.supervisorId, me.id, batchId, text.title, text.titleAr, text.description, text.descriptionAr, contentUrl, text.dueDate, maxScore]
+          features.note
+            ? `INSERT INTO assignments (student_id, recipient_supervisor_id, supervisor_id, batch_id, title, title_ar, description, description_ar, content_url, due_date, status, max_score, trainer_note, trainer_note_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, IF(? IS NULL, NULL, NOW()))`
+            : `INSERT INTO assignments (student_id, recipient_supervisor_id, supervisor_id, batch_id, title, title_ar, description, description_ar, content_url, due_date, status, max_score)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+          [r.studentId, r.supervisorId, me.id, batchId, text.title, text.titleAr, text.description, text.descriptionAr, contentUrl, text.dueDate, maxScore, ...(features.note ? [note, note] : [])]
         );
         created.push(ins.insertId);
         // In-app row inside the transaction; the email only after commit
@@ -2355,7 +2360,7 @@ router.post("/assignments", async (req, res) => {
       }
       await db.query(
         "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, new_values) VALUES (?, 'assignment created', 'assignment_batches', ?, ?)",
-        [me.id, batchId, JSON.stringify({ ...text, maxScore, recipientKind: target.kind, studentIds: target.studentIds, supervisorIds: target.supervisorIds, attachments: files.map((f) => f.originalname) })]
+        [me.id, batchId, JSON.stringify({ ...text, note, maxScore, recipientKind: target.kind, studentIds: target.studentIds, supervisorIds: target.supervisorIds, attachments: files.map((f) => f.originalname) })]
       );
       return { status: 201, body: { batchId, createdIds: created, recipientKind: target.kind } };
     });
@@ -2469,6 +2474,11 @@ router.put("/assignments/:id", async (req, res) => {
         dueDate: before.due_date ? String(before.due_date).slice(0, 10) : null,
       };
       const changed = Object.keys(next).filter((k) => (k === "maxScore" ? next[k] !== prev[k] : (next[k] || null) !== (prev[k] || null)));
+      // The note (migration 052): same for every recipient; its time moves
+      // only when the text really changes.
+      const noteOn = (await schemaFeatures(db)).note;
+      const prevNote = noteOn ? row.trainer_note || null : null;
+      const noteChanged = noteOn && text.note !== undefined && (text.note || null) !== prevNote;
       if (changed.includes("maxScore") && next.maxScore > 0) {
         const { rows: [top] } = await db.query(
           `SELECT MAX(s.score) AS top FROM assignment_submissions s JOIN assignments a ON a.id = s.assignment_id
@@ -2488,6 +2498,12 @@ router.put("/assignments/:id", async (req, res) => {
         "UPDATE assignments SET title = ?, title_ar = ?, description = ?, description_ar = ?, due_date = ?, max_score = ?, updated_at = NOW() WHERE batch_id = ? AND supervisor_id = ?",
         [next.title, next.titleAr, next.description, next.descriptionAr, next.dueDate, next.maxScore, batchId, row.supervisor_id]
       );
+      if (noteChanged) {
+        await db.query(
+          "UPDATE assignments SET trainer_note = ?, trainer_note_at = IF(? IS NULL, NULL, NOW()) WHERE batch_id = ? AND supervisor_id = ?",
+          [text.note, text.note, batchId, row.supervisor_id]
+        );
+      }
       for (const rid of removeIds) {
         const { rows: f } = await db.query("SELECT filename FROM assignment_attachments WHERE id = ? AND batch_id = ?", [rid, batchId]);
         await db.query("DELETE FROM assignment_attachments WHERE id = ? AND batch_id = ?", [rid, batchId]);
@@ -2505,8 +2521,8 @@ router.put("/assignments/:id", async (req, res) => {
         [
           req.user.id,
           batchId,
-          JSON.stringify({ ...prev, attachments: current.map((c) => c.original_name) }),
-          JSON.stringify({ ...next, removedAttachmentIds: removeIds, addedAttachments: files.map((f) => f.originalname) }),
+          JSON.stringify({ ...prev, ...(noteChanged ? { note: prevNote } : {}), attachments: current.map((c) => c.original_name) }),
+          JSON.stringify({ ...next, ...(noteChanged ? { note: text.note } : {}), removedAttachmentIds: removeIds, addedAttachments: files.map((f) => f.originalname) }),
         ]
       );
 
@@ -2515,6 +2531,7 @@ router.put("/assignments/:id", async (req, res) => {
       // grading, files). The email goes through the same tracked outbox as
       // "New Assignment Added" (migration 047; without it, sent after commit).
       const changes = describeAssignmentChanges({ changed, prev, next, added: files.map((f) => f.originalname), removed: current.filter((c) => removeIds.includes(Number(c.id))).map((c) => c.original_name) });
+      if (noteChanged) changes.push(text.note ? "Note: updated" : "Note removed");
       if (changes.length) {
         const { rows: recips } = await db.query(
           "SELECT id, student_id, recipient_supervisor_id FROM assignments WHERE batch_id = ? AND supervisor_id = ?",

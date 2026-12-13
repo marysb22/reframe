@@ -50,6 +50,7 @@
     revision: ["fa-rotate-left", "Changes requested"],
     feedback: ["fa-comment-dots", "Feedback"],
     message: ["fa-message", "Message"],
+    sent: ["fa-note-sticky", "Note"],
   };
   /** A note box: kind = revision | feedback | message. */
   function noteHtml(kind, text, heading, opts = {}) {
@@ -79,6 +80,11 @@
     }
     if (s.status === "graded") return noteHtml("feedback", s.feedback, `Feedback${by}`, { lead: true });
     return "";
+  }
+
+  /** The note the trainer sent WITH the assignment (migration 052). */
+  function sentNoteHtml(a, fromName) {
+    return noteHtml("sent", a && a.trainerNote, fromName ? `Note from ${fromName}` : "Note from your trainer", { lead: true });
   }
 
   /** Only http(s) links are ever put in an href (never javascript:, data:). */
@@ -122,6 +128,8 @@
       .av2-note-revision .av2-note-h { color: #9a5f0c; }
       .av2-note-feedback { border-left-color: #1D7A4C; background: rgba(29, 122, 76, .06); }
       .av2-note-feedback .av2-note-h { color: #1D7A4C; }
+      .av2-note-sent { border-left-color: var(--primary, #2e7d78); background: rgba(46, 125, 120, .07); }
+      .av2-note-sent .av2-note-h { color: var(--primary-dark, var(--primary, #2e7d78)); }
       .av2-note.is-lead { margin: 4px 0 14px; padding: 12px 14px; font-size: 13.5px; }
       .av2-pick.is-all { max-height: none; overflow: visible; padding: 12px 14px; background: var(--surface-2, #fafbfa); }
       .av2-all-h { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text); }
@@ -225,6 +233,7 @@
             <div><label for="av2DescEn">Instructions</label><textarea id="av2DescEn" dir="auto"></textarea></div>
             <div><label for="av2DescAr">Arabic instructions <span class="av2-hint">(optional)</span></label><textarea id="av2DescAr" dir="rtl" lang="ar"></textarea></div>
           </div>
+          <div id="av2NoteWrap" style="display:none;"><label for="av2Note">Note to recipients <span class="av2-hint">(optional)</span></label><textarea id="av2Note" dir="auto" maxlength="2000" placeholder="e.g. focus on part 2, or anything they should know before starting"></textarea></div>
           <div class="av2-two">
             <div><label for="av2Due">Deadline</label><input type="date" id="av2Due"></div>
             <div id="av2LinkWrap"><label for="av2Link">Video / resource link <span class="av2-hint">(optional)</span></label><input type="url" id="av2Link" placeholder="https://..."></div>
@@ -329,6 +338,8 @@
     document.getElementById("av2RecipientsBlock").style.display = "";
     document.getElementById("av2RecipientsFixed").style.display = "none";
     document.getElementById("av2LinkWrap").style.display = "";
+    // Shown once the site has migration 052.
+    document.getElementById("av2NoteWrap").style.display = recipients.noteSupported ? "" : "none";
     document.getElementById("av2Existing").innerHTML = "";
     setGrading("points", 100);
     // Same picker as Learning Materials: "Add files", add more in several
@@ -368,6 +379,8 @@
     document.getElementById("av2TitleAr").value = a.titleAr || "";
     document.getElementById("av2DescEn").value = a.description || "";
     document.getElementById("av2DescAr").value = a.descriptionAr || "";
+    document.getElementById("av2NoteWrap").style.display = "trainerNote" in a ? "" : "none";
+    document.getElementById("av2Note").value = a.trainerNote || "";
     document.getElementById("av2Due").value = day(a.dueDate);
     // Older assignments (maxScore null) keep their mode unless changed here.
     if (isUngraded(a.maxScore)) setGrading("none", 100);
@@ -399,6 +412,7 @@
     form.append("description", document.getElementById("av2DescEn").value);
     form.append("descriptionAr", document.getElementById("av2DescAr").value);
     form.append("dueDate", document.getElementById("av2Due").value);
+    if (document.getElementById("av2NoteWrap").style.display !== "none") form.append("note", document.getElementById("av2Note").value);
     const legacyUntouched = state.mode === "edit" && state.editing.maxScore == null && !state.gradingTouched;
     if (!legacyUntouched) {
       const mode = currentGrading();
@@ -859,6 +873,7 @@
     document.getElementById("av2RecInfo").innerHTML = `
       <div class="av2-sub" style="margin-bottom:10px;">From ${esc(a.trainerName)} · due ${esc(day(a.dueDate)) || "no deadline"} · <span class="pill ${STATUS_PILL[s] || "pending"}">${esc(stateLabel(s, a.maxScore))}</span></div>
       ${leadNoteHtml(a, a.trainerName)}
+      ${sentNoteHtml(a, a.trainerName)}
       ${textHtml(a)}
       ${safeUrl(a.contentUrl) ? `<p style="margin:10px 0 0;"><a href="${esc(safeUrl(a.contentUrl))}" target="_blank" rel="noopener noreferrer"><i class="fa fa-play-circle"></i> Open resource link</a></p>` : ""}
       ${(a.attachments || []).length ? `<h5 style="margin:14px 0 4px;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;">Attachments</h5>${attachmentsHtml(a)}` : ""}
@@ -894,5 +909,5 @@
     openModal("av2Rec");
   }
 
-  window.AssignmentsV2 = { noteHtml, attemptLabel, leadNoteHtml, openCreate, openEdit, mountSent, mountReceived, attachmentsHtml, textHtml, safeUrl, loadOverviewTable, progressHtml, totalsHtml, toggleButtonHtml, recipientsLabel, STATE_FILTERS, STATUS_LABEL, STATUS_PILL, isUngraded, stateLabel, gradingText, openReceivedById: (id) => { const a = receivedItems.find((x) => x.id === Number(id)); if (a) openReceived(a); }, reloadReceived: loadReceived };
+  window.AssignmentsV2 = { noteHtml, attemptLabel, leadNoteHtml, sentNoteHtml, openCreate, openEdit, mountSent, mountReceived, attachmentsHtml, textHtml, safeUrl, loadOverviewTable, progressHtml, totalsHtml, toggleButtonHtml, recipientsLabel, STATE_FILTERS, STATUS_LABEL, STATUS_PILL, isUngraded, stateLabel, gradingText, openReceivedById: (id) => { const a = receivedItems.find((x) => x.id === Number(id)); if (a) openReceived(a); }, reloadReceived: loadReceived };
 })();

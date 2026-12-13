@@ -172,6 +172,12 @@ function readText(body, { partial } = {}) {
     if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) return { error: "dueDate must be YYYY-MM-DD" };
     out.dueDate = d || null;
   }
+  // "Note to recipients" (migration 052), optional.
+  if (!partial || b.note !== undefined) {
+    const n = str(b.note);
+    if (n && n.length > 2000) return { error: "The note must be 2000 characters or fewer" };
+    out.note = n || null;
+  }
   return out;
 }
 

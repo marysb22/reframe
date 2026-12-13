@@ -769,6 +769,7 @@ router.get(
 // Assignment notes = "changes requested" on a returned attempt and feedback
 // on a graded one (assignment_submissions, by graded_at). Read-only;
 // nothing is deleted when a week ends -- an older week is one ?week= away.
+// Plus the note sent WITH an assignment (migration 052, by trainer_note_at).
 // Any date is snapped back to its own week's Friday.
 router.get(
   "/weekly-notes",
@@ -807,7 +808,28 @@ router.get(
       [req.user.id, weekStart, weekEnd]
     );
 
+    const { schemaFeatures } = require("../utils/assignmentLifecycle");
+    const { rows: sentRows } = (await schemaFeatures(db)).note
+      ? await db.query(
+          `SELECT a.id, a.title, a.trainer_note, a.trainer_note_at, sup.full_name AS by_name
+             FROM assignments a LEFT JOIN supervisors sup ON sup.id = a.supervisor_id
+            WHERE ${isTrainee ? "a.student_id" : "a.recipient_supervisor_id"} = ?
+              AND a.trainer_note IS NOT NULL AND TRIM(a.trainer_note) <> ''
+              AND a.trainer_note_at >= ? AND a.trainer_note_at < ?`,
+          [req.user.id, weekStart, weekEnd]
+        )
+      : { rows: [] };
+
     const notes = [
+      ...sentRows.map((r) => ({
+        kind: "assignment",
+        id: r.id,
+        by: r.by_name || null,
+        text: r.trainer_note,
+        at: r.trainer_note_at,
+        assignmentId: r.id,
+        assignmentTitle: r.title || null,
+      })),
       ...trainerRows.map((r) => ({
         kind: "trainer",
         id: r.id,

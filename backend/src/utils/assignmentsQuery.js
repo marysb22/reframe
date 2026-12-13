@@ -57,6 +57,9 @@ function assignmentRowToApi(r, todayStr) {
     batchId: r.batch_id ?? null,
     titleAr: r.title_ar ?? null,
     descriptionAr: r.description_ar ?? null,
+    // Migration 052: the note sent with the assignment. Left out entirely
+    // without the migration, so the edit form knows not to offer it.
+    ...(r.trainer_note !== undefined ? { trainerNote: r.trainer_note, trainerNoteAt: r.trainer_note_at } : {}),
     recipientKind: r.recipient_supervisor_id != null ? (r.recipient_supervisor_type === "primary" ? "master_trainer" : "tot") : "trainee",
     recipientId: r.recipient_supervisor_id != null ? r.recipient_supervisor_id : r.student_id,
     recipientName: r.student_name,
