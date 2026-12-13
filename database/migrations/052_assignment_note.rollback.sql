@@ -1,0 +1,3 @@
+-- Rollback of 052. WARNING: deletes every note sent with an assignment.
+-- Run only if really needed.
+ALTER TABLE assignments DROP COLUMN trainer_note, DROP COLUMN trainer_note_at;

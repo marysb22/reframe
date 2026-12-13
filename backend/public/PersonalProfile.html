@@ -4154,8 +4154,8 @@
     <script src="scripts/api-config.js?v=20261104"></script>
     <script src="scripts/activity-log.js?v=20270116"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
-    <script src="scripts/assignments-v2.js?v=20270118"></script>
-    <script src="scripts/weekly-notes.js?v=20270117"></script>
+    <script src="scripts/assignments-v2.js?v=20270119"></script>
+    <script src="scripts/weekly-notes.js?v=20270119"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
     <script src="scripts/my-profile.js?v=20261225"></script>
@@ -5698,6 +5698,7 @@ function openAssignmentDetail(id) {
         <span class="pill ${ASSIGNMENT_STATUS_PILL[displayStatus] || "pending"}">${escapeHtml(asgStatusLabel(a))}</span>
       </div>
     </div>
+    ${a.trainerNote ? `<div class="assignment-detail-section">${AssignmentsV2.sentNoteHtml(a, a.trainerName)}</div>` : ""}
     ${a.description || a.titleAr || a.descriptionAr ? `<div class="assignment-detail-section">${AssignmentsV2.textHtml(a)}</div>` : ""}
     ${contentSection ? `<div class="assignment-detail-section"><h5>Video / Content</h5>${contentSection}</div>` : ""}
     ${attachmentSection ? `<div class="assignment-detail-section"><h5>Attachments</h5>${attachmentSection}</div>` : ""}

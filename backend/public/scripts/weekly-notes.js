@@ -17,6 +17,7 @@
     trainer: { label: "Trainer note", icon: "fa-comment-dots" },
     revision: { label: "Changes requested", icon: "fa-pen-to-square" },
     feedback: { label: "Feedback", icon: "fa-circle-check" },
+    assignment: { label: "Assignment note", icon: "fa-note-sticky" },
   };
   const PAGE = 3;
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -54,6 +55,8 @@
       .wn-k-trainer .wn-kind { color: var(--primary-dark, var(--primary)); }
       .wn-k-revision .wn-kind { color: var(--warning, #B5730F); }
       .wn-k-feedback .wn-kind { color: var(--success, #1D7A4C); }
+      .wn-k-assignment .wn-ico { background: rgba(46,125,120,.1); color: var(--primary); }
+      .wn-k-assignment .wn-kind { color: var(--primary-dark, var(--primary)); }
       .wn-src { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
       .wn-time { margin-left: auto; white-space: nowrap; }
       .wn-text { margin-top: 4px; font-size: 13px; line-height: 1.55; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -133,7 +136,7 @@
       const data = st.data;
       if (!data) return;
       const notes = data.notes || [];
-      const counts = { trainer: 0, revision: 0, feedback: 0 };
+      const counts = { assignment: 0, trainer: 0, revision: 0, feedback: 0 };
       notes.forEach((n) => { if (counts[n.kind] != null) counts[n.kind]++; });
       const kinds = Object.keys(counts).filter((k) => counts[k]);
       if (st.filter !== "all" && !counts[st.filter]) st.filter = "all";
