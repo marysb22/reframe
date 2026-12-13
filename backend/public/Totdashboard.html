@@ -6259,6 +6259,19 @@
         // and endpoint to masterDashborad.html's own copy, so a ToT sees
         // exactly the same Group-wide numbers her Master Trainer does,
         // Guest Trainers (migration 038) included.
+        // Names only (no "· External Trainer" etc.), one row per name: the
+        // same person recorded twice (e.g. a Group account and an older one)
+        // shows once with their hours added up. The total is unchanged.
+        function byName(list) {
+            const rows = new Map();
+            for (const p of list) {
+                const k = String(p.name || "").normalize("NFC").replace(/\s+/g, " ").trim().toLocaleLowerCase();
+                const r = rows.get(k);
+                if (r) r.hours += Number(p.hours) || 0;
+                else rows.set(k, { name: p.name, hours: Number(p.hours) || 0 });
+            }
+            return [...rows.values()];
+        }
         async function loadProviderBreakdown() {
             const wrap = document.getElementById("providerBreakdownList");
             const data = await apiRequest("/supervisor/me/group-training-breakdown");
@@ -6269,9 +6282,9 @@
             }
             wrap.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:2px;">
-          ${data.breakdown.map((p) => `
+          ${byName(data.breakdown).map((p) => `
             <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 2px;border-bottom:1px solid var(--border-soft);">
-              <span dir="auto">${escapeHtml(p.name)}${p.role && !/^(Master Trainer|ToT)$/.test(p.role) ? " &middot; " + escapeHtml(p.role) : ""}</span>
+              <span dir="auto">${escapeHtml(p.name)}</span>
               <strong>${(Math.round(p.hours * 100) / 100)}h</strong>
             </div>`).join("")}
           <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 2px 2px;font-weight:700;">
