@@ -27,7 +27,7 @@ async function test(name, fn) {
   }
 }
 function assert(c, m) { if (!c) throw new Error(m || "assertion failed"); }
-function eq(a, b, m) { if (a !== b) throw new Error(`${m}: expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); }
+function eq(a, b, m) { if (Array.isArray(b) ? JSON.stringify(a) !== JSON.stringify(b) : a !== b) throw new Error(`${m}: expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); }
 const tok = (id, role) => jwt.sign({ id, role }, cfg.jwtSecret, { expiresIn: "1h" });
 
 function raw(method, urlPath, { token, body, headers } = {}) {
@@ -260,6 +260,34 @@ async function main() {
     const rows = await rowsOf(L);
     assert(o.batch_id && o.batch_id !== rows[0].batch_id, "its own batch");
     rows.forEach((row) => eq(row.title, "ZZAE Old Report (edited)", "the other group untouched"));
+  });
+  await test("an old assignment sent TWICE to one trainee (double click) can still be edited -- was 'Duplicate entry ... uniq_assignments_batch_student'", async () => {
+    const created = "2026-05-03 09:30:00";
+    const ins = (st) => pool.query(
+      "INSERT INTO assignments (student_id, supervisor_id, title, description, due_date, status, created_at) VALUES (?, ?, 'ZZAE Dup', 'Dup text', '2026-06-05', 'pending', ?)",
+      [st, fx.tot, created]
+    ).then((r) => r.insertId);
+    const a1 = await ins(fx.tr1), a1dup = await ins(fx.tr1), a2 = await ins(fx.tr2);
+    const n0 = await countMine();
+    const r = await editForm({ __id: a2, title: "ZZAE Dup (edited)" });
+    eq(r.status, 200, "status " + JSON.stringify(r.body));
+    eq(await countMine(), n0, "no rows created or deleted");
+    const [x1, xdup, x2] = await rowsOf([a1, a1dup, a2]);
+    assert(x2.batch_id && x1.batch_id === x2.batch_id, "each trainee once in the edited assignment");
+    eq([x1.title, x2.title], ["ZZAE Dup (edited)", "ZZAE Dup (edited)"], "both trainees get the new title");
+    eq([xdup.batch_id, xdup.title, xdup.description], [null, "ZZAE Dup", "Dup text"], "the extra duplicate copy is kept exactly as it was");
+  });
+  await test("editing the duplicate copy itself works too (it becomes that trainee's row)", async () => {
+    const created = "2026-05-04 11:00:00";
+    const ins = (st) => pool.query(
+      "INSERT INTO assignments (student_id, supervisor_id, title, description, due_date, status, created_at) VALUES (?, ?, 'ZZAE Dup2', 'x', '2026-06-06', 'pending', ?)",
+      [st, fx.tot, created]
+    ).then((r) => r.insertId);
+    const b1 = await ins(fx.tr1), b1dup = await ins(fx.tr1);
+    const r = await editForm({ __id: b1dup, title: "ZZAE Dup2 (edited)" });
+    eq(r.status, 200, "status " + JSON.stringify(r.body));
+    const [y1, ydup] = await rowsOf([b1, b1dup]);
+    eq([ydup.title, y1.batch_id, y1.title], ["ZZAE Dup2 (edited)", null, "ZZAE Dup2"], "the edited copy changes, the other copy is kept");
   });
   await test("the trainee sees the edited title on their own assignment", async () => {
     const r = await api("GET", "/profile/assignments", T.tr1);
