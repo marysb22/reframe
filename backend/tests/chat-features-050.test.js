@@ -173,8 +173,12 @@ async function run() {
       const before = ev.tot.length;
       const r = await api("POST", `/chat/conversations/${dm}/messages/${m2.id}/react`, fx.tok.t1, { emoji: "👍" });
       eq(r.status, 200, JSON.stringify(r.body));
-      eq(r.body.reactions, [{ userId: fx.t1, emoji: "👍" }], "reactions");
+      eq(r.body.reactions.map((x) => ({ userId: x.userId, emoji: x.emoji })), [{ userId: fx.t1, emoji: "👍" }], "reactions");
+      ok(typeof r.body.reactions[0].name === "string" && r.body.reactions[0].name.startsWith(PREFIX), "reactor name");
       ok(await until(() => ev.tot.slice(before).some((e) => e.e === "chat:reaction" && e.id === m2.id && e.reactions.length === 1)), "no live reaction");
+      // WhatsApp-style notice data: who, which emoji, whose message, a preview.
+      const live = ev.tot.slice(before).find((e) => e.e === "chat:reaction" && e.id === m2.id);
+      eq([live.by, live.emoji, live.senderId, live.preview], [fx.t1, "👍", fx.tot, "Well done today"], "notice data");
     });
     await test("changing it to ❤️ replaces it (one per person); the ToT adds 😂", async () => {
       await api("POST", `/chat/conversations/${dm}/messages/${m2.id}/react`, fx.tok.t1, { emoji: "❤️" });
@@ -184,8 +188,11 @@ async function run() {
       eq(page.find((m) => m.id === m2.id).reactions.length, 2, "in history");
     });
     await test("removing my reaction; an emoji outside the list is refused; an outsider can't react", async () => {
-      eq((await api("POST", `/chat/conversations/${dm}/messages/${m2.id}/react`, fx.tok.t1, { emoji: null })).body.reactions, [{ userId: fx.tot, emoji: "😂" }], "removed");
-      eq((await api("POST", `/chat/conversations/${dm}/messages/${m2.id}/react`, fx.tok.t1, { emoji: "💩" })).status, 400, "bad emoji");
+      eq((await api("POST", `/chat/conversations/${dm}/messages/${m2.id}/react`, fx.tok.t1, { emoji: null })).body.reactions.map((x) => ({ userId: x.userId, emoji: x.emoji })), [{ userId: fx.tot, emoji: "😂" }], "removed");
+      // Any single emoji (the "+" panel), like WhatsApp -- not text, not two emojis.
+      for (const e of ["🔥", "👍🏽", "🇱🇧", "👨‍👩‍👧"]) eq((await api("POST", `/chat/conversations/${dm}/messages/${m2.id}/react`, fx.tok.t1, { emoji: e })).status, 200, "emoji " + e);
+      for (const e of ["ok", "👍👍", "#", "<b>x</b>", "1"]) eq((await api("POST", `/chat/conversations/${dm}/messages/${m2.id}/react`, fx.tok.t1, { emoji: e })).status, 400, "not one emoji: " + e);
+      await api("POST", `/chat/conversations/${dm}/messages/${m2.id}/react`, fx.tok.t1, { emoji: null });
       eq((await api("POST", `/chat/conversations/${dm}/messages/${m2.id}/react`, fx.tok.t2, { emoji: "👍" })).status, 404, "outsider");
     });
     await test("group: reactions reach every member live", async () => {

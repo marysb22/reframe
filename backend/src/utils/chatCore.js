@@ -27,13 +27,20 @@ const PAGE_MAX = 100;
 const CLIENT_ID = /^[A-Za-z0-9-]{8,36}$/;
 
 let featureCache = null;
+let featureCheckedAt = 0;
+const FEATURE_RECHECK_MS = 30 * 1000;
 /**
  * Which chat migrations are applied (cached per process, like schemaFeatures):
  * v048 = Chat 2027, v050 = reply / reactions / seen / voice / files in every
  * direct chat / forward / pin / mute / last seen.
  */
 async function chatFeatures(db) {
-  if (featureCache) return featureCache;
+  // "Installed" is kept for good. "Not installed" is asked again every 30 s:
+  // the host runs several server copies, and a copy that started before the
+  // migration was run must not hide the features for the people it serves
+  // until it happens to restart (one person saw them, another did not).
+  if (featureCache && (featureCache.v050 || Date.now() - featureCheckedAt < FEATURE_RECHECK_MS)) return featureCache;
+  featureCheckedAt = Date.now();
   const { rows } = await db.query(
     `SELECT SUM(TABLE_NAME = 'chat_room_members' AND COLUMN_NAME = 'history_from_message_id') AS v048,
             SUM(TABLE_NAME = 'messages' AND COLUMN_NAME = 'reply_to_id') AS v050
@@ -394,13 +401,17 @@ async function reactionsFor(db, source, ids) {
   const map = new Map();
   if (!has050() || !ids.length) return map;
   const { rows } = await db.query(
-    "SELECT message_id, user_id, emoji FROM chat_message_reactions WHERE source = ? AND message_id IN (?) ORDER BY created_at",
+    `SELECT r.message_id, r.user_id, r.emoji, COALESCE(sup.full_name, st.full_name) AS name, COALESCE(sup.photo, st.photo) AS photo
+       FROM chat_message_reactions r
+       LEFT JOIN supervisors sup ON sup.id = r.user_id
+       LEFT JOIN students st ON st.id = r.user_id
+      WHERE r.source = ? AND r.message_id IN (?) ORDER BY r.created_at, r.user_id`,
     [source, ids]
   );
   rows.forEach((r) => {
     const k = Number(r.message_id);
     if (!map.has(k)) map.set(k, []);
-    map.get(k).push({ userId: Number(r.user_id), emoji: r.emoji });
+    map.get(k).push({ userId: Number(r.user_id), emoji: r.emoji, name: r.name || null, photo: r.photo || null });
   });
   return map;
 }
@@ -964,6 +975,21 @@ async function visibleMessage(db, conv, userId, messageId) {
   return rows[0];
 }
 
+/**
+ * Any single emoji, like WhatsApp: one grapheme made only of emoji code
+ * points (skin tones, ZWJ sequences, flags and keycaps included), at most
+ * 16 code points (the column size). Plain text / several emojis: refused.
+ */
+const EMOJI_ONLY = /^(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|\p{Emoji_Component}|‍|️|⃣)+$/u;
+const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
+function isOneEmoji(v) {
+  if (typeof v !== "string" || !v || [...v].length > 16) return false;
+  if (!EMOJI_ONLY.test(v)) return false;
+  // Needs a real emoji (not just "#" or a digit, which are Emoji_Component).
+  if (!/\p{Extended_Pictographic}|\p{Regional_Indicator}|⃣/u.test(v)) return false;
+  return [...graphemes.segment(v)].length === 1;
+}
+
 /** Sets (or with no emoji removes) my reaction. Returns the message's reactions. */
 async function reactToMessage(db, conv, userId, messageId, emoji) {
   if (!has050()) throw NEEDS_050();
@@ -972,14 +998,19 @@ async function reactToMessage(db, conv, userId, messageId, emoji) {
   if (emoji == null || emoji === "") {
     await db.query("DELETE FROM chat_message_reactions WHERE source = ? AND message_id = ? AND user_id = ?", [conv.source, m.id, userId]);
   } else {
-    if (!REACTIONS.includes(String(emoji))) throw new ChatError(400, "Choose one of the reactions");
+    if (!isOneEmoji(emoji)) throw new ChatError(400, "A reaction must be one emoji");
     await db.query(
       `INSERT INTO chat_message_reactions (source, message_id, user_id, emoji) VALUES (?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE emoji = VALUES(emoji), created_at = NOW()`,
       [conv.source, m.id, userId, String(emoji)]
     );
   }
-  return { id: Number(m.id), reactions: (await reactionsFor(db, conv.source, [Number(m.id)])).get(Number(m.id)) || [] };
+  // senderId + preview: the author gets "X reacted 👍 to: …" even when that chat isn't open.
+  const preview = m.content ? String(m.content).slice(0, 80)
+    : m.attachment_mime && /^audio\//.test(m.attachment_mime) ? "🎤 Voice message"
+    : m.attachment_mime && /^image\//.test(m.attachment_mime) ? "📷 Photo"
+    : m.attachment_original_name ? `📎 ${m.attachment_original_name}` : "";
+  return { id: Number(m.id), reactions: (await reactionsFor(db, conv.source, [Number(m.id)])).get(Number(m.id)) || [], senderId: Number(m.sender_id), preview };
 }
 
 /** "Seen" history: I read every message up to upTo, now. */
@@ -1103,7 +1134,7 @@ async function lastSeenOf(db, userIds) {
 }
 
 module.exports = {
-  REACTIONS, has050, visibleMessage, reactToMessage, recordRead, messageInfo, searchMessages, setConversationPrefs, touchLastSeen, lastSeenOf, MAX_PINS,
+  REACTIONS, isOneEmoji, has050, visibleMessage, reactToMessage, recordRead, messageInfo, searchMessages, setConversationPrefs, touchLastSeen, lastSeenOf, MAX_PINS,
   editMessage, unsendMessage, hideMessage, EDIT_WINDOW_SECONDS, UNSEND_WINDOW_SECONDS, UNSENT_TEXT,
   syncLegacyRead, addRoomMember, removeRoomMember, isEarlierThread,
   ChatError, chatFeatures, resetChatFeatures, loadPerson, roleLabel, canMessage, findOrCreateDmChat, findOrCreateDirectRoom, directKey,

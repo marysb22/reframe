@@ -285,8 +285,42 @@
       if (r) { $("results").hidden = true; jumpTo(Number(r.dataset.jump)); }
     });
     $("msgs").addEventListener("click", onMessageClick);
+    bindLongPress();
     document.addEventListener("click", (e) => { if (S.pop && !e.target.closest(".rc-pop") && !e.target.closest("[data-menu],[data-act=react],[data-act=more],[data-rc=menu]")) closePop(); });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePop(); });
+  }
+  /** Phones: hold a message ~half a second = reaction bar (WhatsApp). */
+  function bindLongPress() {
+    const box = $("msgs");
+    let timer = null;
+    let start = null;
+    const cancel = () => { clearTimeout(timer); timer = null; };
+    box.addEventListener("touchstart", (e) => {
+      const bubble = e.target.closest(".rc-bubble");
+      if (!bubble || e.touches.length !== 1 || e.target.closest("audio,a,button,img")) return;
+      const row = bubble.closest(".rc-row");
+      const act = row && row.querySelector('[data-act="react"]');
+      if (!act) return;
+      start = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+      timer = setTimeout(() => {
+        timer = null;
+        S.longPressed = true;
+        if (navigator.vibrate) navigator.vibrate(15);
+        box.querySelectorAll(".rc-row.tap").forEach((r) => r.classList.remove("tap"));
+        row.classList.add("tap");
+        openReactionPicker(act, Number(act.dataset.id));
+      }, 450);
+    }, { passive: true });
+    box.addEventListener("touchmove", (e) => {
+      if (timer && start && Math.hypot(e.touches[0].clientX - start.x, e.touches[0].clientY - start.y) > 10) cancel();
+    }, { passive: true });
+    box.addEventListener("touchend", cancel);
+    box.addEventListener("touchcancel", cancel);
+    // The click that ends a long-press must not close the bar or toggle the row.
+    box.addEventListener("click", (e) => {
+      if (S.longPressed) { S.longPressed = false; e.stopPropagation(); e.preventDefault(); }
+    }, true);
+    box.addEventListener("contextmenu", (e) => { if (S.longPressed || timer) e.preventDefault(); });
   }
   function autoGrow() {
     const i = $("input");
@@ -399,6 +433,7 @@
         const who = c.type === "group" && !last.mine && last.senderName ? `${String(last.senderName).split(" ")[0]}: ` : last.mine ? "You: " : "";
         preview = last.unsent ? `${who}<i>Message unsent</i>` : esc(who + (last.text || ""));
       }
+      if (c.reacted && (!last || (last.id || 0) <= c.reacted.afterId)) preview = esc(c.reacted.text);
       const t = typingNames(c.key);
       if (t) preview = `<span style="color:var(--rc-accent)">${esc(t)}</span>`;
       return `<li><button type="button" class="rc-item${c.key === S.active ? " active" : ""}${c.unread ? " unread" : ""}" data-key="${esc(c.key)}">
@@ -538,12 +573,20 @@
     if (S.pop) { S.pop.remove(); S.pop = null; }
   }
   /** A small floating menu next to `anchor`, inside the chat box. */
-  function popAt(anchor, html) {
+  function popAt(anchor, html, opts = {}) {
     closePop();
     const pop = document.createElement("div");
-    pop.className = "rc-pop";
+    pop.className = "rc-pop" + (opts.cls ? " " + opts.cls : "");
     pop.innerHTML = html;
     S.el.appendChild(pop);
+    placePop(pop, anchor, opts);
+    S.pop = pop;
+    const first = pop.querySelector("button");
+    if (first) first.focus({ preventScroll: true });
+    return pop;
+  }
+  /** Next to the anchor (above it with opts.above, like WhatsApp's reaction bar), inside the chat. */
+  function placePop(pop, anchor, opts = {}) {
     const box = S.el.getBoundingClientRect();
     let a = anchor.getBoundingClientRect();
     // A hover-only button that isn't shown has no box: place by its message.
@@ -551,15 +594,19 @@
     const w = pop.offsetWidth;
     const h = pop.offsetHeight;
     let left = Math.min(Math.max(8, a.left - box.left + a.width / 2 - w / 2), box.width - w - 8);
-    let top = a.bottom - box.top + 6;
-    if (top + h > box.height - 8) top = a.top - box.top - h - 6;
+    if (opts.align === "start") left = Math.min(Math.max(8, a.left - box.left), box.width - w - 8);
+    if (opts.align === "end") left = Math.min(Math.max(8, a.right - box.left - w), box.width - w - 8);
+    let top;
+    if (opts.above) {
+      top = a.top - box.top - h - 8;
+      if (top < 8) top = a.bottom - box.top + 8;
+    } else {
+      top = a.bottom - box.top + 6;
+      if (top + h > box.height - 8) top = a.top - box.top - h - 6;
+    }
     top = Math.max(8, Math.min(top, box.height - h - 8));
     pop.style.left = left + "px";
     pop.style.top = top + "px";
-    S.pop = pop;
-    const first = pop.querySelector("button");
-    if (first) first.focus({ preventScroll: true });
-    return pop;
   }
   function openChatMenu(anchor) {
     const c = convOf(S.active);
@@ -608,15 +655,26 @@
     const text = q.unsent ? "<i>Message unsent</i>" : q.voice ? '<i class="fa-solid fa-microphone"></i> Voice message' : esc(q.text || (q.file ? `📎 ${q.file}` : ""));
     return `<button type="button" class="rc-quote" data-jump="${q.id}"><span class="rc-quote-who">${esc(who)}</span><span class="rc-quote-text">${text}</span></button>`;
   }
-  /** One emoji chip per reaction (count; mine highlighted; click = toggle mine). */
+  /** Reactions grouped by emoji, most used first (ties: first used first). */
+  function reactionGroups(list) {
+    const by = new Map();
+    (list || []).forEach((r, i) => { if (!by.has(r.emoji)) by.set(r.emoji, { emoji: r.emoji, people: [], first: i }); by.get(r.emoji).people.push(r); });
+    return [...by.values()].sort((a, b) => b.people.length - a.people.length || a.first - b.first);
+  }
+  /**
+   * WhatsApp-style: one pill hanging off the bubble's bottom edge with up to
+   * three emojis and the total; click = who reacted (and remove mine).
+   */
   function reactionsOf(m) {
     if (!m.reactions || !m.reactions.length || m.unsent) return "";
-    const by = new Map();
-    m.reactions.forEach((r) => { if (!by.has(r.emoji)) by.set(r.emoji, []); by.get(r.emoji).push(r.userId); });
-    return `<div class="rc-reacts">${[...by].map(([emoji, ids]) => {
-      const mine = ids.includes(S.me.id) || ids.some((id) => myIds().includes(id));
-      return `<button type="button" class="rc-react${mine ? " mine" : ""}" data-react="${esc(emoji)}" data-id="${m.id}" title="${esc(ids.map((id) => personName(id)).join(", "))}">${emoji}${ids.length > 1 ? ` <b>${ids.length}</b>` : ""}</button>`;
-    }).join("")}</div>`;
+    const groups = reactionGroups(m.reactions);
+    const n = m.reactions.length;
+    const names = groups.map((g) => `${g.emoji} ${g.people.map((r) => reactorName(r)).join(", ")}`).join("\n");
+    return `<button type="button" class="rc-reacts${m._pop ? " pop" : ""}" data-reacts="${m.id}" title="${esc(names)}" aria-label="${n} reaction${n > 1 ? "s" : ""}, see who reacted">${groups.slice(0, 3).map((g) => `<span class="rc-re">${g.emoji}</span>`).join("")}${n > 1 ? `<b>${n}</b>` : ""}</button>`;
+  }
+  function reactorName(r) {
+    if (myIds().includes(r.userId)) return "You";
+    return r.name || personName(r.userId);
   }
   // The ids I act as in this chat (a Master Trainer of several Groups has several).
   const myIds = () => {
@@ -680,7 +738,7 @@
         : "";
       html += `<div class="rc-row${m.mine ? " mine" : ""}${first ? " first" : ""}" data-mid="${esc(m.id || m.clientMsgId)}">
         ${!m.mine && c.type === "group" ? `<span class="rc-avatar-slot">${first ? avatar(m.senderName, m.senderPhoto, { sm: true }) : ""}</span>` : ""}
-        <div class="rc-bubble">${actions}${showName ? `<div class="rc-sender">${esc(m.senderName || "")}</div>` : ""}${bodyOf(m)}<span class="rc-meta">${m.editedAt && !m.unsent ? '<span class="rc-edited">edited</span> · ' : ""}${esc(timeOf(m.createdAt))}${tickFor(m, t.receipts)}</span>${m.failed ? `<button type="button" class="rc-retry" data-act="retry" data-cid="${esc(m.clientMsgId)}">${esc(m.failed === true ? "Retry" : m.failed + " · Retry")}</button>` : ""}${reactionsOf(m)}</div>
+        <div class="rc-bubble${m.reactions && m.reactions.length && !m.unsent ? " has-reacts" : ""}">${actions}${showName ? `<div class="rc-sender">${esc(m.senderName || "")}</div>` : ""}${bodyOf(m)}<span class="rc-meta">${m.editedAt && !m.unsent ? '<span class="rc-edited">edited</span> · ' : ""}${esc(timeOf(m.createdAt))}${tickFor(m, t.receipts)}</span>${m.failed ? `<button type="button" class="rc-retry" data-act="retry" data-cid="${esc(m.clientMsgId)}">${esc(m.failed === true ? "Retry" : m.failed + " · Retry")}</button>` : ""}${reactionsOf(m)}</div>
       </div>`;
       prev = m;
     });
@@ -725,8 +783,8 @@
   async function onMessageClick(e) {
     const jump = e.target.closest("[data-jump]");
     if (jump) return jumpTo(Number(jump.dataset.jump));
-    const chip = e.target.closest("[data-react]");
-    if (chip) return toggleReaction(Number(chip.dataset.id), chip.dataset.react);
+    const pill = e.target.closest("[data-reacts]");
+    if (pill) return openReactionDetails(Number(pill.dataset.reacts));
     const btn = e.target.closest("[data-act],[data-download]");
     const img = e.target.closest("img.rc-img");
     if (img && img.src) {
@@ -786,17 +844,98 @@
     S.replyTo = null;
     $("replying").hidden = true;
   }
+  // Full emoji panel ("+" in the reaction bar), by category like WhatsApp.
+  const EMOJI_SETS = [
+    ["Smileys & people", "😀 😃 😄 😁 😆 😅 🤣 😂 🙂 🙃 🫠 😉 😊 😇 🥰 😍 🤩 😘 😗 😚 😙 🥲 😋 😛 😜 🤪 😝 🤑 🤗 🤭 🫢 🤫 🤔 🫡 🤐 🤨 😐 😑 😶 🫥 😏 😒 🙄 😬 😮‍💨 🤥 😌 😔 😪 🤤 😴 😷 🤒 🤕 🤢 🤮 🤧 🥵 🥶 🥴 😵 🤯 🤠 🥳 🥸 😎 🤓 🧐 😕 🫤 😟 🙁 😮 😯 😲 😳 🥺 🥹 😦 😧 😨 😰 😥 😢 😭 😱 😖 😣 😞 😓 😩 😫 🥱 😤 😡 😠 🤬 😈 💀 💩 🤡 👻 👽 🤖 😺 😸 😹 😻 😼 😽 🙀 😿 😾 👋 🤚 🖐️ ✋ 🖖 👌 🤌 🤏 ✌️ 🤞 🫰 🤟 🤘 🤙 👈 👉 👆 👇 ☝️ 🫵 👍 👎 ✊ 👊 🤛 🤜 👏 🙌 🫶 👐 🤲 🤝 🙏 ✍️ 💅 💪 🧠 👀 👁️ 👄 🫦 👶 🧒 👦 👧 🧑 👨 👩 🧓 👴 👵 🙋 🙇 🤦 🤷 🧑‍🎓 🧑‍🏫 🧑‍⚕️ 🧑‍💻 🧑‍💼 🕺 💃 👪"],
+    ["Animals & nature", "🐶 🐱 🐭 🐹 🐰 🦊 🐻 🐼 🐨 🐯 🦁 🐮 🐷 🐸 🐵 🙈 🙉 🙊 🐔 🐧 🐦 🐤 🦆 🦅 🦉 🦋 🐌 🐞 🐝 🐢 🐍 🐙 🐬 🐳 🐟 🐠 🦈 🐘 🦒 🐪 🐎 🦄 🐑 🐐 🐈 🐕 🌵 🎄 🌲 🌳 🌴 🌱 🌿 ☘️ 🍀 🍁 🍂 🍃 🌷 🌹 🥀 🌺 🌸 🌼 🌻 🌞 🌝 🌚 🌙 ⭐ 🌟 ✨ ⚡ 🔥 🌈 ☀️ ⛅ ☁️ 🌧️ ⛈️ ❄️ ☃️ 💧 🌊"],
+    ["Food & drink", "🍏 🍎 🍐 🍊 🍋 🍌 🍉 🍇 🍓 🫐 🍒 🍑 🥭 🍍 🥥 🥝 🍅 🥑 🥦 🥒 🌶️ 🌽 🥕 🥔 🥐 🍞 🥖 🧀 🥚 🍳 🥞 🥓 🍗 🍖 🌭 🍔 🍟 🍕 🥪 🌮 🌯 🥙 🧆 🥗 🍝 🍜 🍲 🍣 🍱 🍚 🍰 🎂 🧁 🍩 🍪 🍫 🍬 🍭 🍯 🍦 ☕ 🍵 🧃 🥤 🧋 🍺 🥂 🍷 🧉 🧊"],
+    ["Activity", "⚽ 🏀 🏈 ⚾ 🎾 🏐 🏉 🎱 🏓 🏸 🥅 🏒 ⛳ 🏹 🎣 🥊 🥋 ⛸️ 🎿 🏂 🏋️ 🤸 ⛹️ 🤺 🏇 🧘 🏄 🏊 🚴 🏆 🥇 🥈 🥉 🏅 🎖️ 🎗️ 🎫 🎟️ 🎪 🎭 🎨 🎬 🎤 🎧 🎼 🎹 🥁 🎷 🎺 🎸 🎻 🎲 ♟️ 🎯 🎳 🎮 🧩"],
+    ["Travel & places", "🚗 🚕 🚙 🚌 🚎 🏎️ 🚓 🚑 🚒 🚐 🛻 🚚 🚲 🛵 🏍️ ✈️ 🛫 🛬 🚀 🛸 🚁 ⛵ 🚤 🚢 ⚓ 🚦 🗺️ 🗽 🗼 🏰 🏯 🏟️ 🎡 🎢 ⛲ 🏖️ 🏝️ 🏜️ 🌋 ⛰️ 🏔️ 🏕️ 🏠 🏡 🏢 🏥 🏦 🏨 🏫 🏛️ ⛪ 🕌 🕍 🌅 🌄 🌠 🎆 🎇 🌃 🏙️ 🌉"],
+    ["Objects", "⌚ 📱 💻 ⌨️ 🖥️ 🖨️ 🖱️ 💾 💿 📷 📸 📹 🎥 📞 ☎️ 📺 📻 ⏰ ⏳ 🔋 🔌 💡 🔦 🕯️ 💸 💵 💰 💳 💎 ⚖️ 🔧 🔨 🛠️ ⚙️ 🔫 💣 🔪 🛡️ 🔮 💊 💉 🩺 🧬 🔬 🔭 🧹 🧺 🧻 🚿 🛁 🔑 🗝️ 🚪 🛋️ 🛏️ 🎁 🎈 🎉 🎊 ✉️ 📩 📦 📝 📁 📂 📅 📆 📌 📍 📎 🖇️ ✂️ 🖊️ ✏️ 🔍 🔒 🔓 📚 📖 🔖 🏷️ 📣 📢 🔔 🔕"],
+    ["Symbols", "❤️ 🧡 💛 💚 💙 💜 🖤 🤍 🤎 💔 ❤️‍🔥 ❤️‍🩹 ❣️ 💕 💞 💓 💗 💖 💘 💝 💟 ☮️ ✝️ ☪️ 🕉️ ☯️ 🔯 ♈ ♉ ♊ ♋ ♌ ♍ ♎ ♏ ♐ ♑ ♒ ♓ 🆔 ⚛️ ✅ ☑️ ✔️ ❌ ❎ ➕ ➖ ➗ ✖️ 💯 ‼️ ⁉️ ❓ ❔ ❗ ❕ ⚠️ 🚫 ⛔ 🔞 📵 🔴 🟠 🟡 🟢 🔵 🟣 ⚫ ⚪ 🟤 🔺 🔻 🔸 🔹 🔶 🔷 💠 🔘 🏁 🚩 💤 💢 💬 💭 🗯️ ♻️ 🔝 🆗 🆕 🆒 🆓 🆙 🔟 #️⃣ *️⃣ 0️⃣ 1️⃣ 2️⃣ 3️⃣ 4️⃣ 5️⃣ 6️⃣ 7️⃣ 8️⃣ 9️⃣"],
+    ["Flags", "🏳️ 🏴 🏳️‍🌈 🇱🇧 🇸🇾 🇵🇸 🇯🇴 🇪🇬 🇸🇦 🇦🇪 🇶🇦 🇰🇼 🇧🇭 🇴🇲 🇮🇶 🇲🇦 🇩🇿 🇹🇳 🇱🇾 🇸🇩 🇾🇪 🇹🇷 🇫🇷 🇬🇧 🇺🇸 🇨🇦 🇩🇪 🇮🇹 🇪🇸 🇧🇷 🇦🇺 🇸🇪 🇳🇱 🇧🇪 🇨🇭 🇬🇷 🇨🇾 🇦🇲 🇯🇵 🇨🇳 🇮🇳 🇺🇳 🇪🇺"],
+  ].map(([name, list]) => ({ name, list: list.split(" ") }));
+  const RECENT_KEY = "reframe_chat_recent_emojis";
+  const recentEmojis = () => { try { return JSON.parse(localStorage.getItem(RECENT_KEY) || "[]").filter((e) => typeof e === "string").slice(0, 24); } catch (e) { return []; } };
+  function rememberEmoji(e) {
+    if (S.features.reactions.includes(e)) return; // the quick bar already has it
+    try { localStorage.setItem(RECENT_KEY, JSON.stringify([e, ...recentEmojis().filter((x) => x !== e)].slice(0, 24))); } catch (err) { /* private mode */ }
+  }
+  /** WhatsApp's reaction bar: 6 quick emojis + "+" (any emoji), above the message. */
   function openReactionPicker(anchor, id) {
     const m = msgOf(id);
-    if (!m) return;
+    if (!m || m.unsent) return;
+    const bubble = (anchor.closest(".rc-row") || anchor).querySelector(".rc-bubble") || anchor;
     const mine = (m.reactions || []).find((r) => myIds().includes(r.userId));
-    const pop = popAt(anchor, `<div class="rc-emojis">${S.features.reactions.map((e) => `<button type="button" data-emoji="${esc(e)}" class="${mine && mine.emoji === e ? "on" : ""}" aria-label="React ${esc(e)}">${e}</button>`).join("")}</div>`);
+    const quick = S.features.reactions.slice();
+    if (mine && !quick.includes(mine.emoji)) quick.push(mine.emoji); // my other emoji shows, selected
+    const opts = { above: true, cls: "rc-pop-react", align: m.mine ? "end" : "start" };
+    const pop = popAt(bubble, `<div class="rc-emojis" role="toolbar" aria-label="React">${quick.map((e) => `<button type="button" data-emoji="${esc(e)}" class="${mine && mine.emoji === e ? "on" : ""}" aria-label="React ${esc(e)}" aria-pressed="${mine && mine.emoji === e ? "true" : "false"}">${e}</button>`).join("")}<button type="button" class="rc-emoji-more" data-more aria-label="More emojis"><i class="fa-solid fa-plus"></i></button></div>`, opts);
     pop.addEventListener("click", (e) => {
+      if (e.target.closest("[data-more]")) {
+        // The bar is replaced: the page click handler would see a detached button and close it.
+        e.stopPropagation();
+        const recent = recentEmojis();
+        const sets = recent.length ? [{ name: "Recent", list: recent }, ...EMOJI_SETS] : EMOJI_SETS;
+        pop.classList.add("full");
+        pop.innerHTML = `<div class="rc-emoji-panel"><div class="rc-emoji-tabs">${sets.map((g, i) => `<button type="button" data-tab="${i}" title="${esc(g.name)}" aria-label="${esc(g.name)}">${g.name === "Recent" ? '<i class="fa-regular fa-clock"></i>' : g.list[0]}</button>`).join("")}</div><div class="rc-emoji-scroll">${sets.map((g, i) => `<div class="rc-emoji-sec" data-sec="${i}"><div class="rc-emoji-title">${esc(g.name)}</div><div class="rc-emoji-grid">${g.list.map((x) => `<button type="button" data-emoji="${esc(x)}" class="${mine && mine.emoji === x ? "on" : ""}" aria-label="${esc(x)}">${x}</button>`).join("")}</div></div>`).join("")}</div></div>`;
+        placePop(pop, bubble, opts);
+        pop.querySelector("[data-tab]").classList.add("on");
+        const sc = pop.querySelector(".rc-emoji-scroll");
+        sc.addEventListener("scroll", () => {
+          let cur = 0;
+          pop.querySelectorAll("[data-sec]").forEach((sec) => { if (sec.offsetTop - sc.offsetTop <= sc.scrollTop + 4) cur = Number(sec.dataset.sec); });
+          pop.querySelectorAll("[data-tab]").forEach((t) => t.classList.toggle("on", Number(t.dataset.tab) === cur));
+        });
+        return;
+      }
+      const tab = e.target.closest("[data-tab]");
+      if (tab) {
+        const sc = pop.querySelector(".rc-emoji-scroll");
+        sc.scrollTop = pop.querySelector(`[data-sec="${tab.dataset.tab}"]`).offsetTop - sc.offsetTop;
+        return;
+      }
       const b = e.target.closest("[data-emoji]");
       if (!b) return;
       closePop();
+      rememberEmoji(b.dataset.emoji);
       toggleReaction(id, b.dataset.emoji);
     });
+  }
+  /** Who reacted: "All n" + one tab per emoji; my own row removes my reaction. */
+  function openReactionDetails(id) {
+    const key = S.active;
+    const m = msgOf(id);
+    if (!m || !m.reactions || !m.reactions.length) return;
+    let tab = "all";
+    const md = modal("Reactions", '<div class="rc-rtabs" data-rtabs></div><div data-rlist></div>');
+    md.wrap.querySelector(".rc-modal").classList.add("rc-reactions-modal");
+    const draw = () => {
+      const cur = msgOf(id);
+      const list = cur && !cur.unsent ? cur.reactions || [] : [];
+      if (!list.length) return md.close();
+      const groups = reactionGroups(list);
+      if (tab !== "all" && !groups.some((g) => g.emoji === tab)) tab = "all";
+      md.wrap.querySelector("[data-rtabs]").innerHTML = `<button type="button" data-rtab="all" class="${tab === "all" ? "on" : ""}">All ${list.length}</button>` + groups.map((g) => `<button type="button" data-rtab="${esc(g.emoji)}" class="${tab === g.emoji ? "on" : ""}">${g.emoji} ${g.people.length}</button>`).join("");
+      const rows = (tab === "all" ? list : list.filter((r) => r.emoji === tab)).slice().sort((a, b) => (myIds().includes(b.userId) ? 1 : 0) - (myIds().includes(a.userId) ? 1 : 0));
+      md.wrap.querySelector("[data-rlist]").innerHTML = rows.map((r) => {
+        const me = myIds().includes(r.userId);
+        return `<${me ? 'button type="button" data-unreact' : "div"} class="rc-pick rc-reactor">${avatar(r.name || reactorName(r), r.photo, { sm: true })}<span class="rc-pick-name"><span class="rc-pick-n">${esc(reactorName(r))}</span>${me ? '<span class="rc-pick-role">Click to remove</span>' : ""}</span><span class="rc-reactor-emoji">${r.emoji}</span></${me ? "button" : "div"}>`;
+      }).join("");
+      loadImages();
+    };
+    draw();
+    md.wrap.addEventListener("click", async (e) => {
+      const t = e.target.closest("[data-rtab]");
+      if (t) { tab = t.dataset.rtab; return draw(); }
+      if (e.target.closest("[data-unreact]")) {
+        const r = await api(`/chat/conversations/${encodeURIComponent(key)}/messages/${id}/react`, { method: "POST", body: { emoji: null } });
+        if (!r.ok) return hint(r.body.error || "Couldn't remove it.", true);
+        setReactions(key, id, r.body.reactions);
+        draw();
+      }
+    });
+    S.reactionSheet = { id, key, draw };
   }
   /** Same emoji as mine = remove it; another = replace mine. */
   async function toggleReaction(id, emoji) {
@@ -813,8 +952,46 @@
     if (!S.threads.has(key)) return;
     const m = thread(key).messages.find((x) => x.id === id);
     if (!m) return;
+    const sig = (l) => (l || []).map((r) => r.userId + r.emoji).sort().join();
+    if (sig(m.reactions) === sig(reactions)) return;
     m.reactions = reactions;
+    // Pop the pill once (WhatsApp's little bounce), not on every redraw.
+    m._pop = true;
+    setTimeout(() => { m._pop = false; }, 400);
     if (S.active === key) renderMessages();
+    if (S.reactionSheet && S.reactionSheet.id === id && S.reactionSheet.key === key && document.contains(S.el.querySelector(".rc-reactions-modal"))) S.reactionSheet.draw();
+  }
+  /**
+   * Live reaction from the server. Like WhatsApp: when someone reacts to MY
+   * message, the chat list says "Ali reacted 👍 to: …" and (chat not on
+   * screen, not muted) a notice pops up.
+   */
+  function onReaction({ conversation, id, reactions, by, emoji, senderId, preview }) {
+    id = Number(id);
+    setReactions(conversation, id, reactions);
+    const c = convOf(conversation);
+    if (!c) return;
+    const t = S.threads.has(conversation) ? thread(conversation) : null;
+    const msg = t ? t.messages.find((x) => x.id === id) : null;
+    const meIds = new Set([S.me.id]);
+    if (t) t.messages.forEach((x) => { if (x.mine) meIds.add(x.senderId); });
+    const byMe = meIds.has(Number(by));
+    const toMine = (msg && msg.mine) || meIds.has(Number(senderId));
+    if (!emoji) {
+      if (c.reacted && c.reacted.by === Number(by) && c.reacted.id === id) { c.reacted = null; renderList(); }
+      return;
+    }
+    if (!byMe && !toMine) return; // WhatsApp only tells you about reactions to your own messages
+    const r = (reactions || []).find((x) => x.userId === Number(by));
+    const name = byMe ? "You" : (r && r.name) || "Someone";
+    c.reacted = { id, by: Number(by), afterId: (c.last && c.last.id) || 0, text: `${byMe ? "You" : String(name).split(" ")[0]} reacted ${emoji} to ${preview ? `"${preview}"` : "a message"}` };
+    renderList();
+    if (!byMe && !c.muted && !viewing(conversation)) {
+      toast(c.type === "group" ? `${name} · ${c.title}` : name, `Reacted ${emoji} to: ${preview || "your message"}`, () => {
+        if (typeof S.opts.showSection === "function") S.opts.showSection();
+        openConversation(c.key).then(() => jumpTo(id));
+      });
+    }
   }
   function openMessageMenu(anchor, id) {
     const m = msgOf(id);
@@ -1063,6 +1240,7 @@
     const c = convOf(key);
     if (!c) { loadConversations(); return; }
     if (!c.last || m.id >= (c.last.id || 0)) {
+      c.reacted = null;
       c.last = { id: m.id, senderId: m.senderId, senderName: m.senderName, mine: m.mine, text: m.unsent ? null : m.content || (m.attachment ? (/^audio\//.test(m.attachment.mime || "") ? "🎤 Voice message" : `📎 ${m.attachment.originalName}`) : ""), unsent: m.unsent, createdAt: m.createdAt };
       c.activityAt = m.createdAt;
     }
@@ -1302,7 +1480,7 @@
       if (S.active === conversation) renderMessages();
     });
     socket.on("chat:hidden", ({ conversation, id, unread }) => dropMessage(conversation, Number(id), unread));
-    socket.on("chat:reaction", ({ conversation, id, reactions }) => setReactions(conversation, Number(id), reactions));
+    socket.on("chat:reaction", onReaction);
     socket.on("chat:prefs", applyPrefs);
     socket.on("chat:read", ({ conversation, userId, self, upTo, unread }) => {
       const c = convOf(conversation);
