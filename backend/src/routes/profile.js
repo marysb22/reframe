@@ -758,18 +758,25 @@ router.get(
   })
 );
 
-// GET /api/profile/weekly-notes?week=YYYY-MM-DD -- the trainee dashboard's
-// "Notes this week" box: every note written TO this trainee during one
-// Friday->Thursday week (see weekPeriod.js), newest first --
-//   * trainer notes (supervisor_notes, by when the trainer posted them)
-//   * assignment notes: "changes requested" on a returned attempt, and
-//     feedback on a graded one (assignment_submissions, by graded_at).
-// Read-only; nothing is deleted when a week ends -- an older week is one
-// ?week= away. Any date is snapped back to its own week's Friday.
+// GET /api/profile/weekly-notes?week=YYYY-MM-DD -- the dashboards' "Notes
+// this week" box (public/scripts/weekly-notes.js): every note written TO
+// this person during one Friday->Thursday week (see weekPeriod.js), newest
+// first --
+//   * trainee: trainer notes (supervisor_notes, by when they were posted)
+//     + notes on their assignments;
+//   * ToT / Master Trainer: notes on the assignments sent TO them
+//     (recipient_supervisor_id).
+// Assignment notes = "changes requested" on a returned attempt and feedback
+// on a graded one (assignment_submissions, by graded_at). Read-only;
+// nothing is deleted when a week ends -- an older week is one ?week= away.
+// Any date is snapped back to its own week's Friday.
 router.get(
   "/weekly-notes",
-  requireStudent,
   asyncRoute(async (req, res, db) => {
+    const isTrainee = req.user.role === "trainee";
+    if (!isTrainee && req.user.role !== "supervisor") {
+      return res.status(403).json({ error: "Notes are only available to trainees and trainers" });
+    }
     const current = await getCurrentWeekRange(db);
     let { weekStart } = await resolveWeekRange(db, req.query.week);
     const wd = new Date(weekStart + "T00:00:00Z").getUTCDay(); // Fri = 5
@@ -777,19 +784,23 @@ router.get(
     if (weekStart > current.weekStart) weekStart = current.weekStart;
     const weekEnd = shiftDate(weekStart, 7);
 
-    const { rows: trainerRows } = await db.query(
-      `SELECT n.id, n.content, n.created_at, n.attachment_original_name, sup.full_name AS by_name
-         FROM supervisor_notes n LEFT JOIN supervisors sup ON sup.id = n.supervisor_id
-        WHERE n.student_id = ? AND n.created_at >= ? AND n.created_at < ?`,
-      [req.user.id, weekStart, weekEnd]
-    );
+    const { rows: trainerRows } = isTrainee
+      ? await db.query(
+          `SELECT n.id, n.content, n.created_at, n.attachment_original_name, sup.full_name AS by_name
+             FROM supervisor_notes n LEFT JOIN supervisors sup ON sup.id = n.supervisor_id
+            WHERE n.student_id = ? AND n.created_at >= ? AND n.created_at < ?`,
+          [req.user.id, weekStart, weekEnd]
+        )
+      : { rows: [] };
+    // By the assignment's own recipient (not the attempt's submitter
+    // column), the same rule the assignment lists use.
     const { rows: asgRows } = await db.query(
       `SELECT sub.id, sub.assignment_id, sub.status, sub.feedback, sub.score, sub.graded_at,
               a.title, a.max_score, sup.full_name AS by_name
          FROM assignment_submissions sub
          JOIN assignments a ON a.id = sub.assignment_id
          LEFT JOIN supervisors sup ON sup.id = sub.graded_by
-        WHERE sub.student_id = ? AND a.student_id = sub.student_id
+        WHERE ${isTrainee ? "a.student_id" : "a.recipient_supervisor_id"} = ?
           AND sub.status IN ('returned', 'graded')
           AND sub.feedback IS NOT NULL AND TRIM(sub.feedback) <> ''
           AND sub.graded_at >= ? AND sub.graded_at < ?`,

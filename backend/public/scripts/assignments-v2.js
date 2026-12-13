@@ -45,6 +45,42 @@
   const esc = (s) => escapeHtml(s == null ? "" : String(s));
   const day = (d) => (d ? String(d).slice(0, 10) : "");
   const displayStatus = (a) => a.state || (a.submission && a.submission.status === "graded" ? "graded" : a.submission && a.submission.status === "returned" ? "returned" : a.status || "pending");
+  // ---- Notes on an assignment: one look everywhere ----------------------
+  const NOTE_KIND = {
+    revision: ["fa-rotate-left", "Changes requested"],
+    feedback: ["fa-comment-dots", "Feedback"],
+    message: ["fa-message", "Message"],
+  };
+  /** A note box: kind = revision | feedback | message. */
+  function noteHtml(kind, text, heading, opts = {}) {
+    if (!text || !String(text).trim()) return "";
+    injectCss();
+    const [icon, label] = NOTE_KIND[kind] || NOTE_KIND.message;
+    return `<div class="av2-note av2-note-${kind}${opts.lead ? " is-lead" : ""}"><div class="av2-note-h"><i class="fa ${icon}" aria-hidden="true"></i> ${esc(heading || label)}</div><div class="av2-note-b" dir="auto">${esc(text)}</div></div>`;
+  }
+  /** "Original submission" / "Resubmission 1, 2..." by place in the history. */
+  function attemptLabel(a, s) {
+    const i = (a.submissions || []).findIndex((x) => x.id === s.id);
+    return i <= 0 ? "Original submission" : `Resubmission ${i}`;
+  }
+  /**
+   * The one note that matters most right now, for whoever RECEIVED the
+   * assignment: changes to make (returned), the changes asked for last time
+   * (while a resubmission waits), or the feedback on the approved version.
+   */
+  function leadNoteHtml(a, fromName) {
+    const s = a.submission;
+    if (!s) return "";
+    const by = fromName ? ` by ${fromName}` : "";
+    if (s.status === "returned") return noteHtml("revision", s.feedback, `Changes requested${by}: make these changes, then resubmit`, { lead: true });
+    if (s.status === "submitted") {
+      const last = (a.submissions || []).filter((x) => !x.isCurrent && x.status === "returned" && x.feedback).pop();
+      return last ? noteHtml("revision", last.feedback, `Changes you were asked to make (${attemptLabel(a, last).toLowerCase()})`, { lead: true }) : "";
+    }
+    if (s.status === "graded") return noteHtml("feedback", s.feedback, `Feedback${by}`, { lead: true });
+    return "";
+  }
+
   /** Only http(s) links are ever put in an href (never javascript:, data:). */
   function safeUrl(u) {
     if (!u) return null;
@@ -76,6 +112,17 @@
       .av2-pick label { display: flex; align-items: center; gap: 9px; padding: 8px 12px; margin: 0; font-weight: 500; font-size: 13px; cursor: pointer; }
       .av2-pick label:hover { background: var(--surface-2, #fafbfa); }
       .av2-pick input[type=checkbox] { width: 16px; height: 16px; margin: 0; flex: none; }
+      /* One look for every note on an assignment, on every dashboard:
+         changes requested (amber), feedback (green), a submitter's own
+         message (neutral). */
+      .av2-note { border-left: 3px solid var(--border); background: var(--surface-2, #fafbfa); border-radius: 0 10px 10px 0; padding: 9px 12px; margin: 8px 0; font-size: 13px; line-height: 1.55; text-align: start; }
+      .av2-note-h { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 700; color: var(--muted); margin-bottom: 3px; }
+      .av2-note-b { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+      .av2-note-revision { border-left-color: #c27a14; background: rgba(194, 122, 20, .07); }
+      .av2-note-revision .av2-note-h { color: #9a5f0c; }
+      .av2-note-feedback { border-left-color: #1D7A4C; background: rgba(29, 122, 76, .06); }
+      .av2-note-feedback .av2-note-h { color: #1D7A4C; }
+      .av2-note.is-lead { margin: 4px 0 14px; padding: 12px 14px; font-size: 13.5px; }
       .av2-pick.is-all { max-height: none; overflow: visible; padding: 12px 14px; background: var(--surface-2, #fafbfa); }
       .av2-all-h { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text); }
       .av2-all-h i { color: var(--primary); }
@@ -679,15 +726,17 @@
 
   // ------------------------------------------------------------------ review
 
-  function submissionHtml(s, maxScore) {
+  // opts.a: the assignment (for "Original submission" / "Resubmission N");
+  // opts.messageHeading: whose message s.notes is ("Your message"...).
+  function submissionHtml(s, maxScore, opts = {}) {
     return `
       <div class="record-item" style="margin-bottom:6px;">
-        <div style="min-width:0;">
+        <div style="min-width:0;flex:1;">
           <a href="${UPLOADS}/submissions/${encodeURIComponent(s.filename)}${TOKEN_Q}" target="_blank" rel="noopener"><i class="fa fa-file-arrow-down"></i> ${esc(s.originalName)}</a>
-          <div class="av2-sub">Submitted ${esc(new Date(s.submittedAt).toLocaleString())}</div>
-          ${s.notes ? `<div class="av2-body" dir="auto" style="margin-top:4px;">${esc(s.notes)}</div>` : ""}
-          ${s.status === "graded" ? `<div class="av2-sub">${isUngraded(maxScore) ? "Reviewed" : `Grade: ${s.score != null ? esc(s.score) : "&mdash;"}${maxScore ? ` / ${esc(maxScore)}` : ""}`}${s.feedback ? ` · ${esc(s.feedback)}` : ""}</div>` : ""}
-          ${s.status === "returned" && s.feedback ? `<div class="av2-sub" style="margin-top:6px;padding:7px 10px;border-left:3px solid #c27a14;background:rgba(194,122,20,.07);border-radius:0 8px 8px 0;"><strong>Changes requested:</strong> <span dir="auto" style="white-space:pre-wrap;overflow-wrap:anywhere;">${esc(s.feedback)}</span></div>` : ""}
+          <div class="av2-sub">${opts.a ? esc(attemptLabel(opts.a, s)) + " · " : ""}Submitted ${esc(new Date(s.submittedAt).toLocaleString())}</div>
+          ${noteHtml("message", s.notes, opts.messageHeading || "Message with this submission")}
+          ${s.status === "graded" ? `<div class="av2-sub">${isUngraded(maxScore) ? "Reviewed" : `Grade: ${s.score != null ? esc(s.score) : "&mdash;"}${maxScore ? ` / ${esc(maxScore)}` : ""}`}</div>${noteHtml("feedback", s.feedback, "Feedback")}` : ""}
+          ${s.status === "returned" ? noteHtml("revision", s.feedback, "Changes requested on this version") : ""}
         </div>
         <span class="pill ${STATUS_PILL[s.status] || "scheduled"}">${esc(stateLabel(s.status, maxScore))}</span>
       </div>`;
@@ -723,8 +772,9 @@
     document.getElementById("av2ReviewInfo").innerHTML = `
       <strong dir="auto">${esc(a.title)}</strong>
       <div class="av2-sub">${esc(a.recipientName)} · due ${esc(day(a.dueDate)) || "no date"}</div>
-      <div style="margin-top:10px;">${submissionHtml(a.submission, a.maxScore)}</div>
-      ${prior.length ? `<div class="av2-sub" style="margin:8px 0 4px;font-weight:600;">Previous attempts (${prior.length})</div>${prior.map((s) => submissionHtml(s, a.maxScore)).join("")}` : ""}`;
+      <div style="margin-top:10px;">${submissionHtml(a.submission, a.maxScore, { a, messageHeading: `Message from ${a.recipientName || "the recipient"}` })}</div>
+      ${a.submission.status === "submitted" ? (() => { const last = prior.find((x) => x.status === "returned" && x.feedback); return last ? noteHtml("revision", last.feedback, "Changes you requested last time") : ""; })() : ""}
+      ${prior.length ? `<div class="av2-sub" style="margin:8px 0 4px;font-weight:600;">Previous attempts (${prior.length})</div>${prior.map((s) => submissionHtml(s, a.maxScore, { a, messageHeading: `Message from ${a.recipientName || "the recipient"}` })).join("")}` : ""}`;
     document.getElementById("av2Score").value = a.submission.score != null ? a.submission.score : "";
     const ungraded = isUngraded(a.maxScore);
     const total = a.maxScore != null && Number(a.maxScore) > 0 ? Number(a.maxScore) : null;
@@ -832,15 +882,16 @@
     document.getElementById("av2RecTitle").textContent = a.title;
     document.getElementById("av2RecInfo").innerHTML = `
       <div class="av2-sub" style="margin-bottom:10px;">From ${esc(a.trainerName)} · due ${esc(day(a.dueDate)) || "no deadline"} · <span class="pill ${STATUS_PILL[s] || "pending"}">${esc(stateLabel(s, a.maxScore))}</span></div>
+      ${leadNoteHtml(a, a.trainerName)}
       ${textHtml(a)}
       ${safeUrl(a.contentUrl) ? `<p style="margin:10px 0 0;"><a href="${esc(safeUrl(a.contentUrl))}" target="_blank" rel="noopener noreferrer"><i class="fa fa-play-circle"></i> Open resource link</a></p>` : ""}
       ${(a.attachments || []).length ? `<h5 style="margin:14px 0 4px;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;">Attachments</h5>${attachmentsHtml(a)}` : ""}
-      ${history.length ? `<h5 style="margin:16px 0 6px;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;">Your submissions</h5>${history.map((x) => submissionHtml(x, a.maxScore)).join("")}` : ""}
+      ${history.length ? `<h5 style="margin:16px 0 6px;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;">Your submissions</h5>${history.map((x) => submissionHtml(x, a.maxScore, { a, messageHeading: "Your message" })).join("")}` : ""}
       ${canSubmit ? `
         <h5 style="margin:16px 0 6px;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;">${a.submission ? "Resubmit" : "Submit"}</h5>
         <input type="file" id="av2RecFile" accept=".pdf,.doc,.docx,image/*" aria-label="File to submit">
-        <label for="av2RecNotes">Notes <span class="av2-hint">(optional)</span></label>
-        <textarea id="av2RecNotes" dir="auto"></textarea>
+        <label for="av2RecNotes">Message to ${esc(a.trainerName || "your trainer")} <span class="av2-hint">(optional)</span></label>
+        <textarea id="av2RecNotes" dir="auto" placeholder="e.g. what you changed in this version"></textarea>
         <div class="modal-actions"><button type="button" class="btn" id="av2RecSubmit"><i class="fa fa-upload"></i> Submit</button></div>` : ""}`;
     const btn = document.getElementById("av2RecSubmit");
     if (btn) {
@@ -867,5 +918,5 @@
     openModal("av2Rec");
   }
 
-  window.AssignmentsV2 = { openCreate, openEdit, mountSent, mountReceived, attachmentsHtml, textHtml, safeUrl, loadOverviewTable, progressHtml, totalsHtml, toggleButtonHtml, recipientsLabel, STATE_FILTERS, STATUS_LABEL, STATUS_PILL, isUngraded, stateLabel, gradingText, openReceivedById: (id) => { const a = receivedItems.find((x) => x.id === Number(id)); if (a) openReceived(a); }, reloadReceived: loadReceived };
+  window.AssignmentsV2 = { noteHtml, attemptLabel, leadNoteHtml, openCreate, openEdit, mountSent, mountReceived, attachmentsHtml, textHtml, safeUrl, loadOverviewTable, progressHtml, totalsHtml, toggleButtonHtml, recipientsLabel, STATE_FILTERS, STATUS_LABEL, STATUS_PILL, isUngraded, stateLabel, gradingText, openReceivedById: (id) => { const a = receivedItems.find((x) => x.id === Number(id)); if (a) openReceived(a); }, reloadReceived: loadReceived };
 })();

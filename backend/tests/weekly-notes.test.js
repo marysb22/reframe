@@ -1,5 +1,5 @@
-// Dashboard "Notes this week": GET /profile/weekly-notes gathers what was
-// written TO a trainee during one Friday->Thursday week -- trainer notes,
+// Dashboards' "Notes this week": GET /profile/weekly-notes gathers what was
+// written TO a trainee (or a ToT) during one Friday->Thursday week -- trainer notes,
 // "changes requested" on a returned assignment, feedback on a graded one --
 // newest first. Older weeks stay reachable with ?week= (nothing is ever
 // deleted). Real HTTP API + DB on isolated ZZWN fixtures, removed at the end.
@@ -214,9 +214,27 @@ async function main() {
     eq((await week(T.b)).notes.length, 0, "B this week");
     eq((await week(T.b, "?week=" + cur.previousWeek)).notes.length, 0, "B last week");
   });
-  await test("trainee-only; signed-out is refused", async () => {
-    eq((await api("GET", "/profile/weekly-notes", T.tot)).status, 403, "ToT");
+  await test("signed-out is refused", async () => {
     eq((await api("GET", "/profile/weekly-notes")).status, 401, "anon");
+  });
+
+  console.log("\nThe trainer's box (ToT): notes on what the Master Trainer sent them");
+  await test("a ToT with nothing received has an empty week", async () => {
+    const r = await week(T.tot);
+    eq(r.notes.length + "|" + r.isCurrentWeek, "0|true", "empty");
+  });
+  await test("Master Trainer returns the ToT's work with notes: the ToT sees them, nobody else", async () => {
+    eq((await api("POST", "/supervisor/assignments", T.mt, { title: "ZZWN Test for ToT", recipients: { kind: "tots", totIds: [fx.tot] } })).status, 201, "assign");
+    const id = (await pool.query("SELECT id FROM assignments WHERE recipient_supervisor_id = ? AND title = 'ZZWN Test for ToT'", [fx.tot])).rows[0].id;
+    eq((await multipart("POST", `/supervisor/received-assignments/${id}/submission`, T.tot, { notes: "My first try" }, [fileField("tot.pdf", "submission")])).status, 201, "submit");
+    eq((await api("PUT", `/supervisor/assignments/${id}/return`, T.mt, { feedback: "Please expand part 2." })).status, 200, "return");
+    const n = (await week(T.tot)).notes;
+    eq(n.length + "|" + n[0].kind + "|" + n[0].text + "|" + n[0].by + "|" + n[0].assignmentId, "1|revision|Please expand part 2.|ZZWN Master|" + id, "ToT note");
+    assert(!(await week(T.a)).notes.some((x) => x.text === "Please expand part 2."), "not the trainee's");
+    eq((await week(T.mt)).notes.length, 0, "not the sender's");
+  });
+  await test("the ToT's own feedback to trainees is not in the ToT's box (it's for notes TO you)", async () => {
+    assert(!(await week(T.tot)).notes.some((x) => x.text === "Add two sources."), "own feedback excluded");
   });
 
   await wipe();
