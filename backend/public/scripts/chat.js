@@ -297,7 +297,7 @@
     const cancel = () => { clearTimeout(timer); timer = null; };
     box.addEventListener("touchstart", (e) => {
       const bubble = e.target.closest(".rc-bubble");
-      if (!bubble || e.touches.length !== 1 || e.target.closest("audio,a,button,img")) return;
+      if (!bubble || e.touches.length !== 1 || e.target.closest("audio,a,button")) return; // photos too: hold a photo = react (a tap opens it)
       const row = bubble.closest(".rc-row");
       const act = row && row.querySelector('[data-act="react"]');
       if (!act) return;
