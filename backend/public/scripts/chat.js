@@ -104,6 +104,7 @@
     threads: new Map(), // key -> { messages: [], hasMore, receipts, loading }
     online: new Set(),
     typing: new Map(), // key -> Map(userId -> timeout)
+    recording: new Map(), // key -> Set(userId): those of the typers who are recording a voice note
     socket: null,
     connected: false,
     editing: null, // message being edited
@@ -435,7 +436,7 @@
       }
       if (c.reacted && (!last || (last.id || 0) <= c.reacted.afterId)) preview = esc(c.reacted.text);
       const t = typingNames(c.key);
-      if (t) preview = `<span style="color:var(--rc-accent)">${esc(t)}</span>`;
+      if (t) preview = `<span style="color:var(--rc-accent)">${isRecording(c.key) ? '<i class="fa-solid fa-microphone"></i> ' : ""}${esc(t)}</span>`;
       return `<li><button type="button" class="rc-item${c.key === S.active ? " active" : ""}${c.unread ? " unread" : ""}" data-key="${esc(c.key)}">
           ${avatar(c.title, c.photo, { group: c.type === "group", online: c.type === "direct" && S.online.has(c.peerId) })}
           <span class="rc-item-body">
@@ -531,7 +532,9 @@
     if (!c) return;
     const typing = typingNames(S.active);
     let sub;
-    if (typing) sub = `<span class="rc-dots"><span></span><span></span><span></span></span> ${esc(typing)}`;
+    if (typing) sub = isRecording(S.active)
+      ? `<span class="rc-recording"><i class="fa-solid fa-microphone"></i> ${esc(typing)}</span>`
+      : `<span class="rc-dots"><span></span><span></span><span></span></span> ${esc(typing)}`;
     else if (c.type === "group") sub = `${c.memberCount} members`;
     else if (c.earlier) sub = `${esc(c.peerRole || "")} · Earlier thread (read only)`;
     else if (S.online.has(c.peerId)) sub = `<span class="rc-on">Online</span>${c.peerRole ? ` · ${esc(c.peerRole)}` : ""}`;
@@ -1356,6 +1359,9 @@
     S.rec = { rec, stream, chunks, key: S.active, started: Date.now(), send: false, timer: null };
     rec.onstop = () => finishRecording();
     rec.start(250);
+    sendTyping(false); // was typing? that stops; now "recording audio…"
+    sendRecording(S.rec, true);
+    S.rec.signal = setInterval(() => sendRecording(S.rec, true), TYPING_RESEND_MS);
     $("row").hidden = true;
     $("rec").hidden = false;
     $("rec-time").textContent = "0:00";
@@ -1364,7 +1370,11 @@
       $("rec-time").textContent = mmss(secs);
       if (secs >= MAX_RECORD_SECONDS) stopRecording(true);
     }, 250);
-    sendTyping(false);
+  }
+  /** WhatsApp's "recording audio…" for the other side (same channel as typing). */
+  function sendRecording(r, on) {
+    if (!r || !S.socket || !S.connected) return;
+    S.socket.emit("chat:typing", { conversation: r.key, typing: on, kind: "voice" });
   }
   function stopRecording(send) {
     if (!S.rec) return;
@@ -1378,6 +1388,8 @@
     const r = S.rec;
     if (!r) return;
     S.rec = null;
+    clearInterval(r.signal);
+    sendRecording(r, false);
     r.stream.getTracks().forEach((t) => t.stop());
     $("rec").hidden = true;
     $("row").hidden = false;
@@ -1500,7 +1512,7 @@
         refreshReceipts(conversation);
       }
     });
-    socket.on("chat:typing", ({ conversation, userId, typing }) => setTyping(conversation, Number(userId), typing));
+    socket.on("chat:typing", ({ conversation, userId, typing, kind }) => setTyping(conversation, Number(userId), typing, kind));
     socket.on("chat:presence", ({ userId, online, lastSeen }) => {
       if (online) S.online.add(Number(userId));
       else S.online.delete(Number(userId));
@@ -1587,10 +1599,13 @@
     S.lastTyping = on ? now : 0;
     S.socket.emit("chat:typing", { conversation: S.active, typing: on });
   }
-  function setTyping(key, userId, on) {
+  function setTyping(key, userId, on, kind) {
     if (!S.typing.has(key)) S.typing.set(key, new Map());
+    if (!S.recording.has(key)) S.recording.set(key, new Set());
     const m = S.typing.get(key);
     clearTimeout(m.get(userId));
+    if (on && kind === "voice") S.recording.get(key).add(userId);
+    else S.recording.get(key).delete(userId);
     // The typer re-sends "typing" every second while typing: if nothing
     // comes for TYPING_SHOW_MS (a lost "stopped" event), hide it anyway.
     if (on) m.set(userId, setTimeout(() => setTyping(key, userId, false), TYPING_SHOW_MS));
@@ -1606,13 +1621,23 @@
     const m = thread(key).messages.find((x) => x.senderId === userId && x.senderName);
     return m ? m.senderName.split(" ")[0] : "Someone";
   }
+  // Someone in this chat is recording a voice note (and nobody is typing text).
+  function isRecording(key) {
+    const m = S.typing.get(key);
+    const r = S.recording.get(key);
+    return !!(m && m.size && r && r.size && [...m.keys()].every((id) => r.has(id)));
+  }
   function typingNames(key) {
     const m = S.typing.get(key);
     if (!m || !m.size) return "";
     const c = convOf(key);
-    if (c && c.type === "direct") return "typing…";
-    const names = [...m.keys()].map((id) => nameOf(key, id));
-    return names.length > 2 ? "Several people are typing…" : `${names.join(" and ")} ${names.length > 1 ? "are" : "is"} typing…`;
+    const rec = S.recording.get(key) || new Set();
+    const verb = (ids) => (ids.every((id) => rec.has(id)) ? "recording audio…" : "typing…");
+    if (c && c.type === "direct") return verb([...m.keys()]);
+    const ids = [...m.keys()];
+    const names = ids.map((id) => nameOf(key, id));
+    if (ids.length > 2) return `Several people are ${verb(ids)}`;
+    return `${names.join(" and ")} ${ids.length > 1 ? "are" : "is"} ${verb(ids)}`;
   }
   // Asks the server who is online. With `only` (ids), updates just those
   // people; otherwise everyone in my direct chats.

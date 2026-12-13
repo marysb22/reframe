@@ -1125,11 +1125,27 @@ async function touchLastSeen(db, userIds) {
     userIds.map(Number)
   );
 }
+/**
+ * When each person was last online: the later of the chat's own record
+ * (written when they leave) and their last sign-in -- so someone who has not
+ * been online since chat last seen started still shows a time, like WhatsApp.
+ */
 async function lastSeenOf(db, userIds) {
   const map = new Map();
   if (!has050() || !userIds.length) return map;
-  const { rows } = await db.query("SELECT user_id, seen_at FROM chat_last_seen WHERE user_id IN (?)", [userIds.map(Number)]);
-  rows.forEach((r) => map.set(Number(r.user_id), r.seen_at));
+  const { rows } = await db.query(
+    `SELECT uc.id AS user_id, cls.seen_at, uc.last_login_at
+       FROM user_credentials uc
+       LEFT JOIN chat_last_seen cls ON cls.user_id = uc.id
+      WHERE uc.id IN (?)`,
+    [userIds.map(Number)]
+  );
+  rows.forEach((r) => {
+    const a = r.seen_at ? new Date(r.seen_at) : null;
+    const b = r.last_login_at ? new Date(r.last_login_at) : null;
+    const at = a && b ? (a >= b ? r.seen_at : r.last_login_at) : r.seen_at || r.last_login_at;
+    if (at) map.set(Number(r.user_id), at);
+  });
   return map;
 }
 
