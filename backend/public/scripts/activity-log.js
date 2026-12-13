@@ -1,10 +1,10 @@
 // "Your activity" -- shown in Settings on every dashboard (trainee, ToT,
-// Master Trainer, admin, designer). Two short parts, like a phone's account
-// page:
-//   Your devices  -- each browser/device that signed in lately, once, with
-//                    its last sign-in; the one in use marked "This device".
-//   Your changes  -- what you did, as sentences, grouped by day, 20 at a time.
-// Data: GET /api/profile/activity-log. Loads only when Settings is opened.
+// Master Trainer, admin, designer). Only who signed in to the account and
+// from where, like a phone's account page: each browser/device that signed
+// in lately, once, with its last sign-in; the one in use marked "This
+// device". (Everyday actions -- "Added an assignment"... -- are not listed.)
+// Data: GET /api/profile/activity-log (its `devices`). Loads only when
+// Settings is opened.
 (function () {
   "use strict";
 
@@ -57,44 +57,15 @@
     </li>`;
   }
 
-  function changeHtml(it) {
-    const d = parseAt(it.at);
-    return `<li class="al-row al-${esc(it.kind)}">
-      <span class="al-ic" aria-hidden="true"><i class="fa-solid ${esc(it.icon || "fa-circle-dot")}"></i></span>
-      <div class="al-main">
-        <span class="al-text">${esc(it.text)}</span>
-        ${it.subject ? `<span class="al-sub" dir="auto">${esc(it.subject)}</span>` : ""}
-      </div>
-      <time class="al-time" datetime="${esc(it.at)}">${d ? esc(timeLabel(d)) : ""}</time>
-    </li>`;
-  }
-
-  function changesHtml(items) {
-    let html = "";
-    let open = null;
-    for (const it of items) {
-      const d = parseAt(it.at);
-      const k = d ? dayKey(d) : "unknown";
-      if (k !== open) {
-        if (open !== null) html += "</ul></div>";
-        html += `<div class="al-day"><h4 class="al-day-h">${d ? esc(dayLabel(d)) : "Earlier"}</h4><ul class="al-list">`;
-        open = k;
-      }
-      html += changeHtml(it);
-    }
-    if (open !== null) html += "</ul></div>";
-    return html;
-  }
-
   function mount(el) {
     if (!el || el._al) return;
-    const st = (el._al = { devices: [], items: [], next: null, loading: false, loaded: false, error: null });
+    const st = (el._al = { devices: [], loading: false, loaded: false, error: null });
     el.classList.add("al-card");
     el.innerHTML = `
       <div class="al-head">
         <div class="al-title">
           <span class="al-title-ic" aria-hidden="true"><i class="fa-solid fa-clock-rotate-left"></i></span>
-          <div><h2>Your activity</h2><p>Where your account is signed in, and the changes you made.</p></div>
+          <div><h2>Your activity</h2><p>Where your account is signed in.</p></div>
         </div>
       </div>
       <div data-al-body aria-live="polite"></div>`;
@@ -113,27 +84,20 @@
         ? `<ul class="al-list al-devices">${st.devices.map(deviceHtml).join("")}</ul>
            <p class="al-hint"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i>Don't recognize a device? <button type="button" class="al-link" data-al-pw>Change your password</button></p>`
         : `<p class="al-none">No sign-ins in the last 30 days.</p>`;
-      const changes = st.items.length
-        ? changesHtml(st.items) + `<div class="al-foot">${st.next
-            ? `<button type="button" class="al-more" data-al-more ${st.loading ? "disabled" : ""}>${st.loading ? "Loading…" : "Show older"}</button>`
-            : `<span class="al-end">That's everything.</span>`}${st.error ? `<span class="al-err">${esc(st.error)}</span>` : ""}</div>`
-        : `<p class="al-none">You haven't made any changes yet.</p>`;
       body.innerHTML = `
-        <section class="al-part" aria-labelledby="alDevH"><h3 class="al-part-h" id="alDevH">Your devices <span>Last 30 days</span></h3>${devices}</section>
-        <section class="al-part" aria-labelledby="alChH"><h3 class="al-part-h" id="alChH">Your changes</h3>${changes}</section>`;
+        <section class="al-part" aria-labelledby="alDevH"><h3 class="al-part-h" id="alDevH">Your devices <span>Last 30 days</span></h3>${devices}</section>`;
     }
 
     let seq = 0;
-    async function load(reset) {
+    async function load() {
       const my = ++seq;
       st.loading = true;
-      if (reset) { st.loaded = false; st.error = null; }
+      if (!st.loaded) st.error = null;
       paint();
       try {
-        const page = await fetchPage(reset ? null : st.next);
+        const page = await fetchPage();
         if (my !== seq) return;
-        if (reset) { st.devices = page.devices || []; st.items = page.items; } else st.items = st.items.concat(page.items);
-        st.next = page.next;
+        st.devices = page.devices || [];
         st.error = null;
         st.loaded = true;
       } catch (err) {
@@ -145,8 +109,7 @@
     }
 
     el.addEventListener("click", (e) => {
-      if (e.target.closest("[data-al-more]")) { load(false); return; }
-      if (e.target.closest("[data-al-retry]")) { load(true); return; }
+      if (e.target.closest("[data-al-retry]")) { load(); return; }
       if (e.target.closest("[data-al-pw]")) {
         const pw = document.getElementById("currentPassword");
         if (pw) { pw.scrollIntoView({ behavior: "smooth", block: "center" }); setTimeout(() => pw.focus({ preventScroll: true }), 350); }
@@ -155,19 +118,18 @@
 
     paint();
     // First load when the card is actually seen. Coming back to Settings
-    // after more than a minute away shows fresh entries -- unless older
-    // ones had been opened, which are kept as they were.
+    // after more than a minute away shows fresh sign-ins.
     let hiddenAt = 0;
     const seen = (visible) => {
       if (!visible) { hiddenAt = Date.now(); return; }
-      if (!st.loaded && !st.loading) load(true);
-      else if (hiddenAt && Date.now() - hiddenAt > 60000 && !st.loading && st.items.length <= 20) load(true);
+      if (!st.loaded && !st.loading) load();
+      else if (hiddenAt && Date.now() - hiddenAt > 60000 && !st.loading) load();
       hiddenAt = 0;
     };
     if ("IntersectionObserver" in window) {
       new IntersectionObserver((entries) => seen(entries.some((x) => x.isIntersecting))).observe(el);
     } else {
-      load(true);
+      load();
     }
   }
 
