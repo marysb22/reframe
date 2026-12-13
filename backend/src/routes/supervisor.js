@@ -2397,7 +2397,20 @@ router.put("/assignments/:id", async (req, res) => {
           [row.supervisor_id, row.title, row.title_ar, row.description, row.description_ar, row.due_date, row.student_id ? "trainees" : "tots"]
         );
         batchId = b.insertId;
-        await db.query("UPDATE assignments SET batch_id = ? WHERE id = ?", [batchId, id]);
+        // The whole assignment, not just this row: an assignment from before
+        // batches is one row per recipient, shown in the list as ONE
+        // assignment (same rule as utils/assignmentOverview.js: same creator,
+        // title, deadline and creation minute). Moving only the edited row
+        // split it in two -- the edited copy looked like a new assignment.
+        const { rows: siblings } = await db.query(
+          `SELECT id FROM assignments
+            WHERE batch_id IS NULL AND supervisor_id = ? AND title = ? AND due_date <=> ?
+              AND DATE_FORMAT(created_at, '%Y-%m-%d %H:%i') = ?
+            FOR UPDATE`,
+          [row.supervisor_id, row.title, row.due_date, String(row.created_at).slice(0, 16)]
+        );
+        const groupIds = [...new Set([id, ...siblings.map((s) => Number(s.id))])];
+        await db.query("UPDATE assignments SET batch_id = ? WHERE id IN (?) AND batch_id IS NULL", [batchId, groupIds]);
       }
       const { rows: batchRows } = await db.query("SELECT * FROM assignment_batches WHERE id = ? FOR UPDATE", [batchId]);
       const before = batchRows[0];

@@ -7743,8 +7743,13 @@ function openAssignmentModal(assignment) {
 // The Assignments list is one row per assignment now (no per-recipient
 // cache), so the calendar's "open this assignment" fetches the row itself.
 async function editAssignment(id) {
-  const a = allAssignments.find((x) => x.id === id) || (await apiRequest(`/supervisor/assignments/${Number(id)}`));
-  if (a) openAssignmentModal(a);
+  // Same editor as the Assignments list's Edit button: it updates the whole
+  // assignment (every recipient, by its ID) -- the old single-row form here
+  // changed one recipient's copy only, which split the assignment in two.
+  const a = await apiRequest(`/supervisor/assignments/${Number(id)}`);
+  if (!a) return;
+  if (window.AssignmentsV2) AssignmentsV2.openEdit(a, { onDone: loadAssignments });
+  else openAssignmentModal(a);
 }
 
 document.getElementById("assignmentModalForm").addEventListener("submit", async (e) => {
