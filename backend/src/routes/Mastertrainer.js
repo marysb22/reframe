@@ -15,7 +15,8 @@ const { toRecord, toDocument, toMaterial, toMessage, computeTrainingProgress, co
 const { attachMaterialFiles } = require("../utils/materialFiles");
 const { broadcastMessage } = require("../realtime/chatSocket");
 const chatCore = require("../utils/chatCore");
-const { resolveWeekRange, getCurrentWeekRange, listRecentWeeks, shiftDate } = require("../utils/weekPeriod");
+const { resolveWeekRange, listRecentWeeks, shiftDate } = require("../utils/weekPeriod");
+const { resolveMonth, getCurrentMonth, listRecentMonths } = require("../utils/monthPeriod");
 const { buildTotHoursBreakdownQuery, TRAINEE_ACTIVITY_ENTITY_TYPES } = require("../utils/recordsQuery");
 const { getSessionsInRange, getMaterialsInRange, getDocumentsInRange, getAssignmentsInRange, notifyCalendarNoteRecipients } = require("../utils/calendarQuery");
 const { noticeRequiredForRole, hasAcceptedCurrentVersion } = require("../utils/trainingMaterialsNotice");
@@ -2703,29 +2704,33 @@ router.get(
 // now a weekStart date string (e.g. "2026-08-28"), exactly like Activity's
 // own ?week= param -- not an ISO "YYYY-Www" string.
 
-// GET /api/master-trainer/reports/weekly/history — last N weeks with a
-// lightweight session-activity count each, to populate the report picker
-// without fetching every week's full report.
+// Monthly since 2026-12-13: the Group report covers one calendar month
+// (1st -> last day). The URLs keep "weekly" and `?week=` so nothing else
+// has to move; `?week=` takes any day of the wanted month.
+//
+// GET /api/master-trainer/reports/weekly/history — last N months with a
+// lightweight activity count each, to populate the report picker without
+// fetching every month's full report.
 router.get(
     "/reports/weekly/history",
     asyncRoute(async(req, res, db) => {
         const { groupId } = req.masterTrainer;
         if (!groupId) return noGroupResponse(res, { weeks: [] });
 
-        const weeksBack = Math.min(Number(req.query.count) || 8, 26);
-        const { weekStart: currentWeekStart } = await getCurrentWeekRange(db);
-        const weeks = listRecentWeeks(currentWeekStart, weeksBack).map((w) => ({
-            week: w.weekStart,
-            start: w.weekStart,
-            end: shiftDate(w.weekEnd, -1),
-            label: w.label,
-            isCurrent: w.weekStart === currentWeekStart,
+        const monthsBack = Math.min(Number(req.query.count) || 6, 24);
+        const { monthStart: current } = await getCurrentMonth(db);
+        const weeks = listRecentMonths(current, monthsBack).map((m) => ({
+            week: m.start,
+            start: m.start,
+            end: m.end,
+            label: m.label,
+            isCurrent: m.start === current,
         }));
 
-        // Training activities per week -- the same count as that week's
+        // Training activities per month -- the same count as that month's
         // report and as Analytics (utils/mtAnalytics.js): a Group session
         // once, in the Group of its trainees.
-        const perWeek = await mtAnalytics.activitiesPerWeek(db, { groupId, weekStarts: weeks.map((w) => w.start) });
+        const perWeek = await mtAnalytics.activitiesPerPeriod(db, { groupId, periods: weeks });
         weeks.forEach((w) => {
             w.sessionsCount = perWeek.get(w.start) || 0;
         });
@@ -2734,8 +2739,8 @@ router.get(
     })
 );
 
-// GET /api/master-trainer/reports/weekly?week=2026-W34 — full report for one
-// ISO week (defaults to the current week).
+// GET /api/master-trainer/reports/weekly?week=2026-12-01 — full report for
+// one calendar month (any day of it; defaults to the current month).
 router.get(
     "/reports/weekly",
     asyncRoute(async(req, res, db) => {
@@ -2746,10 +2751,10 @@ router.get(
         };
         if (!groupId) return noGroupResponse(res, emptyShape);
 
-        const { weekStart, weekEnd } = await resolveWeekRange(db, req.query.week);
-        const week = weekStart;
-        const start = weekStart;
-        const end = shiftDate(weekEnd, -1); // BETWEEN below needs an inclusive last day, weekEnd is exclusive
+        const { monthStart, monthEnd } = await resolveMonth(db, req.query.week);
+        const week = monthStart;
+        const start = monthStart;
+        const end = monthEnd; // inclusive last day
         const startDT = `${start} 00:00:00`;
         const endDT = `${end} 23:59:59`;
 
@@ -2885,6 +2890,7 @@ router.get(
 
         res.json({
             week,
+            period: "month",
             range: { start, end },
             executiveSummary: {
                 sessionsTotal: weekActivities.total,

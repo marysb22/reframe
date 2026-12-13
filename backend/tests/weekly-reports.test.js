@@ -1,4 +1,4 @@
-// Trainer (ToT) Weekly Reports end to end (migration 046, routes/weeklyReports.js):
+// Trainer (ToT) Monthly Reports end to end (migration 046, routes/weeklyReports.js):
 // draft -> files -> submit -> Master Trainer notified -> review -> changes
 // requested -> correct -> resubmit -> reviewed, with the database checked at
 // each step, plus permissions, files, idempotency, conflicts, frozen history
@@ -8,7 +8,7 @@
 //          (never submits -> missing), T3 (suspended -> not expected);
 //          trainees g1, g2.
 // Group H: Master Trainer MH, ToT U1, trainee h1.
-// The report week W is the current week (always reportable).
+// The report period W is the current month (always reportable).
 // T1's activities in W: a single session for g1 (completed, g1 present) and a
 // Group session day for g1 g2 led by MG1 with T1 as co-trainer (completed,
 // g1 present, g2 absent) -> 2 activities, attendance 2 of 3 recorded = 66.7%.
@@ -126,9 +126,13 @@ async function main() {
   const { rows: t } = await pool.query("SELECT CURDATE() AS today, WEEKDAY(CURDATE()) AS wd");
   const today = String(t[0].today).slice(0, 10);
   const shift = (s, n) => new Date(Date.parse(`${s}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
-  const W = shift(today, -((Number(t[0].wd) + 3) % 7));
+  // Reports are monthly: W is the current month's first day; the fixtures'
+  // activities happen today (D), inside it.
+  const W = `${today.slice(0, 7)}-01`;
+  const D = today;
+  const month = (s, n) => { const [y, m] = s.split("-").map(Number); return new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 10); };
   const { rows: cfgRows } = await pool.query("SELECT reports_start_week FROM weekly_report_config WHERE id = 1");
-  const START = String(cfgRows[0].reports_start_week).slice(0, 10);
+  const START = `${String(cfgRows[0].reports_start_week).slice(0, 7)}-01`;
 
   fx.G = (await pool.query(`INSERT INTO trainer_groups (name) VALUES ('${P} Group G')`)).insertId;
   fx.H = (await pool.query(`INSERT INTO trainer_groups (name) VALUES ('${P} Group H')`)).insertId;
@@ -145,15 +149,15 @@ async function main() {
   fx.h1 = await trainee("H1", fx.H, [fx.mh, fx.u1, fx.t1]);
   fx.admin = await cred("ADM", "admin");
   // T1's week
-  fx.s1 = (await pool.query("INSERT INTO sessions (student_id, supervisor_id, session_type, title, session_date, duration_minutes, status) VALUES (?, ?, 'training', 'One-to-one', ?, 60, 'completed')", [fx.g1, fx.t1, W])).insertId;
-  await pool.query("INSERT INTO attendance (student_id, supervisor_id, session_id, attendance_date, status, recorded_by) VALUES (?, ?, ?, ?, 'present', ?)", [fx.g1, fx.t1, fx.s1, W, fx.t1]);
-  const occ = (await pool.query("INSERT INTO session_occasions (supervisor_id, session_type, title, session_date, duration_minutes) VALUES (?, 'training', 'Group workshop', ?, 90)", [fx.mg1, W])).insertId;
+  fx.s1 = (await pool.query("INSERT INTO sessions (student_id, supervisor_id, session_type, title, session_date, duration_minutes, status) VALUES (?, ?, 'training', 'One-to-one', ?, 60, 'completed')", [fx.g1, fx.t1, D])).insertId;
+  await pool.query("INSERT INTO attendance (student_id, supervisor_id, session_id, attendance_date, status, recorded_by) VALUES (?, ?, ?, ?, 'present', ?)", [fx.g1, fx.t1, fx.s1, D, fx.t1]);
+  const occ = (await pool.query("INSERT INTO session_occasions (supervisor_id, session_type, title, session_date, duration_minutes) VALUES (?, 'training', 'Group workshop', ?, 90)", [fx.mg1, D])).insertId;
   for (const [s, st] of [[fx.g1, "present"], [fx.g2, "absent"]]) {
-    const sid = (await pool.query("INSERT INTO sessions (student_id, supervisor_id, session_type, title, session_date, duration_minutes, status, occasion_id) VALUES (?, ?, 'training', 'Group workshop', ?, 90, 'completed', ?)", [s, fx.mg1, W, occ])).insertId;
-    await pool.query("INSERT INTO attendance (student_id, supervisor_id, session_id, attendance_date, status, recorded_by) VALUES (?, ?, ?, ?, ?, ?)", [s, fx.mg1, sid, W, st, fx.mg1]);
+    const sid = (await pool.query("INSERT INTO sessions (student_id, supervisor_id, session_type, title, session_date, duration_minutes, status, occasion_id) VALUES (?, ?, 'training', 'Group workshop', ?, 90, 'completed', ?)", [s, fx.mg1, D, occ])).insertId;
+    await pool.query("INSERT INTO attendance (student_id, supervisor_id, session_id, attendance_date, status, recorded_by) VALUES (?, ?, ?, ?, ?, ?)", [s, fx.mg1, sid, D, st, fx.mg1]);
   }
   await pool.query("INSERT INTO session_contributions (occasion_id, supervisor_id, minutes, sort_order) VALUES (?, ?, 90, 0), (?, ?, 90, 1)", [occ, fx.mg1, occ, fx.t1]);
-  await pool.query("INSERT INTO sessions (student_id, supervisor_id, session_type, title, session_date, duration_minutes, status) VALUES (?, ?, 'training', 'Other group', ?, 60, 'completed')", [fx.h1, fx.t1, W]);
+  await pool.query("INSERT INTO sessions (student_id, supervisor_id, session_type, title, session_date, duration_minutes, status) VALUES (?, ?, 'training', 'Other group', ?, 60, 'completed')", [fx.h1, fx.t1, D]);
 
   const T1 = tokenFor(fx.t1, "supervisor"), T2 = tokenFor(fx.t2, "supervisor"), U1 = tokenFor(fx.u1, "supervisor");
   const MG1 = tokenFor(fx.mg1, "supervisor"), MG2 = tokenFor(fx.mg2, "supervisor"), MH = tokenFor(fx.mh, "supervisor");
@@ -161,11 +165,11 @@ async function main() {
   const notes = async (id) => (await pool.query("SELECT title, body, related_entity_type, related_entity_id FROM notifications WHERE recipient_id = ? ORDER BY id", [id])).rows;
   const dbReport = async (id) => (await pool.query("SELECT status, version, revision, summary, submitted_at FROM tot_weekly_reports WHERE id = ?", [id])).rows[0];
 
-  console.log("Week validation");
-  await test("A week must be a Friday, started, and not before the first reporting week", async () => {
-    assertEqual((await api("GET", `/weekly-reports/mine/week/${shift(W, 1)}`, T1)).status, 400, "not a Friday");
-    assertEqual((await api("GET", `/weekly-reports/mine/week/${shift(W, 7)}`, T1)).status, 400, "future week");
-    assertEqual((await api("GET", `/weekly-reports/mine/week/${shift(START, -7)}`, T1)).status, 400, "before the first week");
+  console.log("Month validation");
+  await test("A month must be given by its 1st, started, and not before the first reporting month", async () => {
+    assertEqual((await api("GET", `/weekly-reports/mine/week/${shift(W, 1)}`, T1)).status, 400, "not the 1st");
+    assertEqual((await api("GET", `/weekly-reports/mine/week/${month(W, 1)}`, T1)).status, 400, "future month");
+    assertEqual((await api("GET", `/weekly-reports/mine/week/${month(START, -1)}`, T1)).status, 400, "before the first month");
     assertEqual((await api("GET", "/weekly-reports/mine/week/abc", T1)).status, 400, "garbage");
   });
 
@@ -295,8 +299,8 @@ async function main() {
     for (const mt of [fx.mg1, fx.mg2]) {
       const n = await notes(mt);
       assertEqual(n.length, 1, `MT ${mt} notified once`);
-      assertEqual([n[0].title, n[0].related_entity_type, Number(n[0].related_entity_id)], ["New Weekly Report Submitted", "weekly_report", fx.rid], "notification");
-      assert(n[0].body.startsWith(`${P} T1 submitted the weekly report for ${P} Group G — `), n[0].body);
+      assertEqual([n[0].title, n[0].related_entity_type, Number(n[0].related_entity_id)], ["New Monthly Report Submitted", "weekly_report", fx.rid], "notification");
+      assert(n[0].body.startsWith(`${P} T1 submitted the monthly report for ${P} Group G — `), n[0].body);
     }
     assertEqual((await notes(fx.mg3)).length, 0, "suspended MT not notified");
   });
@@ -348,7 +352,7 @@ async function main() {
     const r = await api("POST", `/weekly-reports/review/reports/${fx.rid}/decision`, MG1, { decision: "changes_requested", comment: "Please add the attendance sheet for the workshop.", revision: fx.reviewRev });
     assertEqual([r.status, r.body.status], [200, "changes_requested"], JSON.stringify(r.body));
     const n = await notes(fx.t1);
-    assertEqual([n.length, n[0].title, Number(n[0].related_entity_id)], [1, "Changes Requested on Your Weekly Report", fx.rid], "ToT notified");
+    assertEqual([n.length, n[0].title, Number(n[0].related_entity_id)], [1, "Changes Requested on Your Monthly Report", fx.rid], "ToT notified");
   });
   await test("Records change after submission: version 1 keeps its original figures", async () => {
     await pool.query("UPDATE sessions SET status = 'cancelled' WHERE id = ?", [fx.s1]);
@@ -375,7 +379,7 @@ async function main() {
     const sub = await api("POST", `/weekly-reports/mine/${fx.rid}/submit`, T1, { revision: ed.body.report.revision });
     assertEqual([sub.status, sub.body.report.version, sub.body.report.status], [200, 2, "submitted"], JSON.stringify(sub.body));
     const n = (await notes(fx.mg1)).filter((x) => Number(x.related_entity_id) === fx.rid);
-    assertEqual(n.map((x) => x.title), ["New Weekly Report Submitted", "Weekly Report Resubmitted"], "resubmission notified");
+    assertEqual(n.map((x) => x.title), ["New Monthly Report Submitted", "Monthly Report Resubmitted"], "resubmission notified");
   });
   await test("Both versions stay readable: v1 has 2 photos + 1 document, v2 has 1 photo + 2 documents; v1's removed photo still opens", async () => {
     const v1 = (await api("GET", `/weekly-reports/review/reports/${fx.rid}?version=1`, MG1)).body.snapshot;
@@ -393,7 +397,7 @@ async function main() {
     assertEqual([r.status, r.body.status], [200, "reviewed"], JSON.stringify(r.body));
     const again = await api("POST", `/weekly-reports/review/reports/${fx.rid}/decision`, MG2, { decision: "reviewed", comment: "Thank you.", revision: rev });
     assertEqual(again.body.alreadyDone, true, "idempotent");
-    assertEqual((await notes(fx.t1)).map((n) => n.title), ["Changes Requested on Your Weekly Report", "Weekly Report Reviewed"], "ToT notifications");
+    assertEqual((await notes(fx.t1)).map((n) => n.title), ["Changes Requested on Your Monthly Report", "Monthly Report Reviewed"], "ToT notifications");
     const h = (await api("GET", `/weekly-reports/review/reports/${fx.rid}`, MG2)).body.history;
     assertEqual(h.events.map((e) => e.action), ["created", "submitted", "review_started", "changes_requested", "resubmitted", "reviewed"], "events");
     assertEqual(h.versions.map((v) => v.version), [1, 2], "versions");
@@ -417,11 +421,31 @@ async function main() {
     assertEqual((await dbReport(fx.rid)).status, "reviewed", "report kept");
     assertEqual(Number((await pool.query("SELECT COUNT(*) AS n FROM tot_weekly_report_versions WHERE report_id = ?", [fx.rid])).rows[0].n), 2, "versions kept");
   });
-  await test("The ToT's own list: this week with its status; counts", async () => {
+  await test("The ToT's own list: this month with its status; counts", async () => {
     const m = (await api("GET", "/weekly-reports/mine", T1)).body;
     const cur = m.items.find((i) => i.weekStart === W);
-    assertEqual([cur.report.status, cur.report.version], ["reviewed", 2], "this week");
+    assertEqual([cur.report.status, cur.report.version, cur.period, cur.weekEnd], ["reviewed", 2, "month", shift(month(W, 1), -1)], "this month, 1st to last day");
     assertEqual([m.counts.submitted, m.counts.reviewed], [1, 1], "counts");
+    const prev = m.items.find((i) => i.weekStart === month(W, -1));
+    if (month(W, -1) >= START) assert(prev, "the previous month is listed");
+  });
+
+  console.log("\nLegacy weekly reports (written before reports were monthly)");
+  await test("An old weekly report stays readable and listed, but can't be edited or submitted", async () => {
+    // a draft T2 had started for a Friday-to-Thursday week
+    const fri = (() => { let d = shift(W, -1); while (new Date(`${d}T00:00:00Z`).getUTCDay() !== 5) d = shift(d, -1); return d; })();
+    const id = (await pool.query("INSERT INTO tot_weekly_reports (author_id, group_id, week_start, status, revision, summary) VALUES (?, ?, ?, 'draft', 1, 'An old weekly draft')", [fx.t2, fx.G, fri])).insertId;
+    const m = (await api("GET", "/weekly-reports/mine", T2)).body;
+    const item = m.items.find((i) => i.weekStart === fri);
+    assert(item && item.report && item.report.id === id, "listed");
+    assertEqual([item.period, item.weekEnd], ["week", shift(fri, 6)], "still shown as its week");
+    const r = await api("GET", `/weekly-reports/mine/week/${fri}`, T2);
+    assertEqual(r.status, 200, "readable by its date");
+    assertEqual([r.body.report.content.summary, r.body.editable], ["An old weekly draft", false], "read-only");
+    assertEqual((await api("PUT", `/weekly-reports/mine/week/${fri}`, T2, { summary: "Changed", revision: 1 })).status, 400, "not editable");
+    assertEqual((await api("POST", `/weekly-reports/mine/${id}/submit`, T2, { revision: 1 })).status, 409, "not submittable");
+    assertEqual((await dbReport(id)).summary, "An old weekly draft", "kept as it was");
+    assert(!m.items.some((i) => i.weekStart === fri && i.weekStart > W), "sanity");
   });
 }
 

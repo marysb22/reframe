@@ -3739,7 +3739,7 @@
                     <li><a data-section="needs-attention" href="#needs-attention"><i class="fa fa-triangle-exclamation"></i>Needs Attention</a></li>
                     <li><a data-section="analytics" href="#analytics"><i class="fa fa-chart-column"></i>Analytics</a></li>
                     <li><a data-section="milestones" href="#milestones"><i class="fa fa-flag-checkered"></i>Milestones</a></li>
-                    <li><a data-section="reports" href="#reports"><i class="fa fa-file-lines"></i>Weekly Reports</a></li>
+                    <li><a data-section="reports" href="#reports"><i class="fa fa-file-lines"></i>Monthly Reports</a></li>
                     <li><a data-section="cvs" href="#cvs"><i class="fa fa-id-card-clip"></i>Team CVs</a></li>
                 </ul>
                 <div class="nav-label">Account</div>
@@ -4758,11 +4758,11 @@
             <!-- ============================================================= -->
             <!-- WEEKLY TRAINING REPORTS                                        -->
             <!-- ============================================================= -->
-            <section class="dash-section" id="section-reports" data-title="Weekly Reports" data-eyebrow="Insights">
+            <section class="dash-section" id="section-reports" data-title="Monthly Reports" data-eyebrow="Insights">
                 <!-- Two views: the reports ToTs submit (scripts/weekly-reports.js,
                      routes/weeklyReports.js) and the Group's live automatic
                      overview (initWeeklyReports below, unchanged). -->
-                <div class="wr-tabs no-print" role="tablist" aria-label="Weekly reports">
+                <div class="wr-tabs no-print" role="tablist" aria-label="Monthly reports">
                     <button type="button" class="wr-tab" role="tab" id="reportsTabTot" aria-controls="reportsPanelTot" aria-selected="true" data-reports-tab="tot"><i class="fa fa-file-signature"></i> Trainer reports</button>
                     <button type="button" class="wr-tab" role="tab" id="reportsTabLive" aria-controls="reportsPanelLive" aria-selected="false" data-reports-tab="live"><i class="fa fa-chart-line"></i> Group overview (live)</button>
                 </div>
@@ -4771,13 +4771,13 @@
                 <section class="system-card no-print">
                     <div class="card-title">
                         <div class="card-title-left"><i class="fa fa-file-lines"></i>
-                            <h2>Weekly Training Reports</h2>
+                            <h2>Monthly Training Reports</h2>
                         </div>
                         <button class="btn btn-secondary btn-sm" onclick="window.print()"><i class="fa fa-print"></i> Print / Save as PDF</button>
                     </div>
-                    <p class="card-subtitle">A complete, real-data summary of one training week for the whole Group, calculated live from the records. Pick a week below.</p>
+                    <p class="card-subtitle">A complete, real-data summary of one month (1st to last day) for the whole Group, calculated live from the records. Pick a month below.</p>
                     <div class="toolbar" id="reportHistoryToolbar">
-                        <div class="empty-state">Loading recent weeks...</div>
+                        <div class="empty-state">Loading recent months...</div>
                     </div>
                 </section>
 
@@ -5094,7 +5094,7 @@
     <script src="scripts/mt-analytics.js?v=20261209"></script>
     <script src="scripts/mt-milestones.js?v=20261211"></script>
     <script src="scripts/mt-needs-attention.js?v=20261213"></script>
-    <script src="scripts/weekly-reports.js?v=20261212"></script>
+    <script src="scripts/weekly-reports.js?v=20261213"></script>
     <script src="scripts/assignments-v2.js?v=20261212"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
@@ -6535,8 +6535,8 @@
 
         async function initWeeklyReports() {
             const toolbar = document.getElementById("reportHistoryToolbar");
-            toolbar.innerHTML = '<div class="empty-state">Loading recent weeks...</div>';
-            const data = await apiRequest("/master-trainer/reports/weekly/history?count=8");
+            toolbar.innerHTML = '<div class="empty-state">Loading recent months...</div>';
+            const data = await apiRequest("/master-trainer/reports/weekly/history?count=6");
             if (!data) return;
 
             toolbar.innerHTML = data.weeks.map((w) => `
@@ -6606,7 +6606,7 @@
               <td>${s.durationMinutes ? s.durationMinutes + " min" : "&mdash;"}</td>
               <td><span class="pill ${s.status}">${escapeHtml(s.status)}</span></td>
             </tr>`).join("")
-                : '<tr><td colspan="7" class="empty-state">No training activities this week.</td></tr>';
+                : '<tr><td colspan="7" class="empty-state">No training activities this month.</td></tr>';
 
             const totCards = d.totPerformance.map((t) => `
         <div class="trainer-card">
@@ -6628,11 +6628,11 @@
 
             const materialsList = d.materials.length
                 ? `<ul class="doc-list">${d.materials.map((m) => `<li class="doc-item"><div><strong dir="auto">${escapeHtml(m.title)}</strong> <span style="color:var(--muted);font-size:11.5px;">(${escapeHtml(m.materialType)}) &middot; ${escapeHtml(m.trainerName)} &middot; ${new Date(m.createdAt).toLocaleDateString()}</span></div></li>`).join("")}</ul>`
-                : '<p class="empty-state">No materials added this week.</p>';
+                : '<p class="empty-state">No materials added this month.</p>';
 
             const milestonesList = d.milestonesAchieved.length
                 ? `<ul class="doc-list">${d.milestonesAchieved.map((m) => `<li class="doc-item"><div><strong dir="auto">${escapeHtml(m.studentName)}</strong> &mdash; <span dir="auto">${escapeHtml(m.milestoneName)}</span> <span style="color:var(--muted);font-size:11.5px;">(${new Date(m.completedAt).toLocaleDateString()})</span></div></li>`).join("")}</ul>`
-                : '<p class="empty-state">No milestones achieved this week.</p>';
+                : '<p class="empty-state">No milestones achieved this month.</p>';
 
             const recommendationsList = d.recommendations.length
                 ? `<div class="record-list">${d.recommendations.map((r) => `
@@ -6647,11 +6647,11 @@
             const isViewingCurrentWeek = d.week === currentActualWeek;
             const recommendationsSubtitle = isViewingCurrentWeek
                 ? "Derived from real, current data -- not a diagnosis, just measurable items worth a follow-up."
-                : "Reflects today's outstanding items, not a historical record of this past week -- current data only, not a diagnosis.";
+                : "Reflects today's outstanding items, not a historical record of this past month -- current data only, not a diagnosis.";
 
             container.innerHTML = `
         <section class="system-card report-card">
-          <h2 style="margin:0 0 6px;line-height:1.3;">Week of ${d.range.start} to ${d.range.end}</h2>
+          <h2 style="margin:0 0 6px;line-height:1.3;">${escapeHtml(new Date(d.range.start + "T00:00:00Z").toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" }))} <span style="font-weight:500;font-size:.7em;opacity:.7;">(${d.range.start} to ${d.range.end})</span></h2>
           <p class="card-subtitle">Executive Summary</p>
           <div class="kpi-grid">${summaryTiles}</div>
         </section>
@@ -6680,17 +6680,17 @@
 
         <section class="widget-row report-card">
           <div class="widget">
-            <div class="widget-title"><h3><i class="fa fa-book"></i>Materials added this week</h3></div>
+            <div class="widget-title"><h3><i class="fa fa-book"></i>Materials added this month</h3></div>
             ${materialsList}
           </div>
           <div class="widget">
-            <div class="widget-title"><h3><i class="fa fa-flag-checkered"></i>Milestones achieved this week</h3></div>
+            <div class="widget-title"><h3><i class="fa fa-flag-checkered"></i>Milestones achieved this month</h3></div>
             ${milestonesList}
           </div>
         </section>
 
         <section class="system-card report-card">
-          <h3 style="margin:0 0 4px;"><i class="fa fa-list-check"></i> Recommendations / Follow-up${isViewingCurrentWeek ? "" : ' <span class="pill pending" style="font-size:10.5px;vertical-align:middle;">Today, not this week</span>'}</h3>
+          <h3 style="margin:0 0 4px;"><i class="fa fa-list-check"></i> Recommendations / Follow-up${isViewingCurrentWeek ? "" : ' <span class="pill pending" style="font-size:10.5px;vertical-align:middle;">Today, not this month</span>'}</h3>
           <p class="card-subtitle">${recommendationsSubtitle}</p>
           ${recommendationsList}
         </section>
