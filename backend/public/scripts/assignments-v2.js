@@ -671,7 +671,7 @@
           <div class="av2-sub">Submitted ${esc(new Date(s.submittedAt).toLocaleString())}</div>
           ${s.notes ? `<div class="av2-body" dir="auto" style="margin-top:4px;">${esc(s.notes)}</div>` : ""}
           ${s.status === "graded" ? `<div class="av2-sub">${isUngraded(maxScore) ? "Reviewed" : `Grade: ${s.score != null ? esc(s.score) : "&mdash;"}${maxScore ? ` / ${esc(maxScore)}` : ""}`}${s.feedback ? ` · ${esc(s.feedback)}` : ""}</div>` : ""}
-          ${s.status === "returned" && s.feedback ? `<div class="av2-sub">Changes requested: ${esc(s.feedback)}</div>` : ""}
+          ${s.status === "returned" && s.feedback ? `<div class="av2-sub" style="margin-top:6px;padding:7px 10px;border-left:3px solid #c27a14;background:rgba(194,122,20,.07);border-radius:0 8px 8px 0;"><strong>Changes requested:</strong> <span dir="auto" style="white-space:pre-wrap;overflow-wrap:anywhere;">${esc(s.feedback)}</span></div>` : ""}
         </div>
         <span class="pill ${STATUS_PILL[s.status] || "scheduled"}">${esc(stateLabel(s.status, maxScore))}</span>
       </div>`;

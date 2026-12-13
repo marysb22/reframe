@@ -3065,6 +3065,24 @@
             font-size: 12.5px;
             margin-bottom: 10px;
         }
+        /* A Trainer's "Return for editing" notes -- kept on the attempt they
+           were about, shown at every step of the resubmission. */
+        .asg-revnote {
+            border-left: 3px solid var(--warning, #c27a14);
+            background: rgba(194, 122, 20, .07);
+            border-radius: 0 10px 10px 0;
+            padding: 10px 12px;
+            margin: 8px 0 10px;
+            font-size: 13px;
+            line-height: 1.55;
+        }
+        .asg-revnote-h {
+            font-size: 11.5px;
+            font-weight: 700;
+            color: var(--muted);
+            margin-bottom: 4px;
+        }
+        .asg-revnote-b { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
         
         .submit-row {
             display: flex;
@@ -4156,7 +4174,7 @@
     <script src="scripts/api-config.js?v=20261104"></script>
     <script src="scripts/activity-log.js?v=20270113"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
-    <script src="scripts/assignments-v2.js?v=20261212"></script>
+    <script src="scripts/assignments-v2.js?v=20270114"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
     <script src="scripts/my-profile.js?v=20261225"></script>
@@ -5563,6 +5581,16 @@ function videoEmbedSrc(url) {
   return null;
 }
 
+/** "Original submission" / "Resubmission 1, 2..." -- by the attempt's place in the history. */
+function asgAttemptLabel(a, s) {
+  const i = (a.submissions || []).findIndex((x) => x.id === s.id);
+  return i <= 0 ? "Original submission" : `Resubmission ${i}`;
+}
+/** The Trainer's notes when they returned an attempt for editing. */
+function asgRevisionNoteHtml(feedback, heading) {
+  return `<div class="asg-revnote"><div class="asg-revnote-h"><i class="fa fa-rotate-left"></i> ${escapeHtml(heading || "Changes requested")}</div><div class="asg-revnote-b" dir="auto">${escapeHtml(feedback)}</div></div>`;
+}
+
 function openAssignmentDetail(id) {
   const a = allAssignments.find((x) => x.id === id);
   if (!a) return;
@@ -5585,6 +5613,9 @@ function openAssignmentDetail(id) {
   // Every attached file (migration 042: several per assignment).
   const attachmentSection = AssignmentsV2.attachmentsHtml(a);
 
+  // The latest earlier attempt that was sent back with notes: still shown
+  // while the new version waits for review.
+  const lastReturned = (a.submissions || []).filter((x) => !x.isCurrent && x.status === "returned" && x.feedback).pop() || null;
   let submissionSection;
   if (a.submission) {
     const s = a.submission;
@@ -5593,7 +5624,7 @@ function openAssignmentDetail(id) {
         <div class="atop">
           <div>
             <h4><i class="fa fa-file-circle-check"></i> ${escapeHtml(s.originalName)}</h4>
-            <div class="adeadline">Submitted ${new Date(s.submittedAt).toLocaleString()}</div>
+            <div class="adeadline">${escapeHtml(asgAttemptLabel(a, s))} &middot; Submitted ${new Date(s.submittedAt).toLocaleString()}</div>
           </div>
           <span class="pill ${ASSIGNMENT_STATUS_PILL[s.status] || "submitted"}">${escapeHtml(s.status === "graded" && asgIsUngraded(a) ? "Reviewed" : ASSIGNMENT_STATUS_LABEL[s.status] || s.status)}</span>
         </div>
@@ -5602,6 +5633,11 @@ function openAssignmentDetail(id) {
           <i class="fa fa-download"></i> View my submitted file
         </a>
       </div>
+      ${s.status === "submitted" && lastReturned ? `
+        <div class="assignment-detail-section">
+          <h5>Changes you were asked to make</h5>
+          ${asgRevisionNoteHtml(lastReturned.feedback, `On your ${asgAttemptLabel(a, lastReturned).toLowerCase()}`)}
+        </div>` : ""}
       ${s.status === "graded" && asgIsUngraded(a) ? `
         <div class="assignment-detail-section">
           <h5>Feedback</h5>
@@ -5619,7 +5655,7 @@ function openAssignmentDetail(id) {
       ${s.status === "returned" ? `
         <div class="assignment-detail-section">
           <h5>Requested Changes</h5>
-          ${s.feedback ? `<div class="acontent">${escapeHtml(s.feedback)}</div>` : `<div class="empty-state">No written feedback.</div>`}
+          ${s.feedback ? asgRevisionNoteHtml(s.feedback, "Your trainer's notes: make these changes, then resubmit") : `<div class="empty-state">No written feedback.</div>`}
         </div>
         <div class="submit-row">
           <input type="file" id="submitFileDetail">
@@ -5648,7 +5684,7 @@ function openAssignmentDetail(id) {
             <div class="atop">
               <div>
                 <h4><i class="fa fa-file"></i> ${escapeHtml(s.originalName)}</h4>
-                <div class="adeadline">Submitted ${new Date(s.submittedAt).toLocaleString()}</div>
+                <div class="adeadline">${escapeHtml(asgAttemptLabel(a, s))} &middot; Submitted ${new Date(s.submittedAt).toLocaleString()}</div>
               </div>
               <span class="pill ${ASSIGNMENT_STATUS_PILL[s.status] || "submitted"}">${escapeHtml(s.status === "graded" && asgIsUngraded(a) ? "Reviewed" : ASSIGNMENT_STATUS_LABEL[s.status] || s.status)}</span>
             </div>
@@ -5664,6 +5700,7 @@ function openAssignmentDetail(id) {
                 </div>
                 ${s.feedback ? `<div class="acontent">${escapeHtml(s.feedback)}</div>` : ""}
               </div>` : ""}
+            ${s.status === "returned" && s.feedback ? asgRevisionNoteHtml(s.feedback, "Changes requested on this version") : ""}
           </div>`).join("")}
       </div>`
     : "";
