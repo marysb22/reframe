@@ -61,6 +61,26 @@ const TEMPLATES = {
     return { subject: "New Assignment Added", text, html };
   },
 
+  // Sent to every recipient when the creator edits an assignment (title,
+  // instructions, deadline, grading or files). `changes` is a list of plain
+  // sentences ("Deadline: January 9, 2027 → January 15, 2027"), escaped here.
+  assignmentUpdated({ recipientName, assignmentTitle, previousTitle, trainerName, dueDate, changes }) {
+    const list = Array.isArray(changes) ? changes.filter(Boolean) : [];
+    const lines = [
+      "An assignment on your training account has been updated.",
+      "",
+      field("Assignment", assignmentTitle),
+    ];
+    if (previousTitle && previousTitle !== assignmentTitle) lines.push(field("Previously", previousTitle));
+    lines.push(field("Updated by", trainerName || "Your trainer"));
+    lines.push(field("Due date", formatDate(dueDate)));
+    if (list.length) lines.push("", "<strong>What changed:</strong>", ...list.map((c) => `&bull; ${escapeHtml(c)}`));
+    const { text, html } = wrap(recipientName, lines);
+    // The plain-text part: the same lines without HTML.
+    const plain = text.replace(/<[^>]+>/g, "").replace(/&bull;/g, "•").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+    return { subject: `Assignment Updated: ${assignmentTitle}`, text: plain, html };
+  },
+
   newMeeting({ recipientName, meetingTitle, trainerName, platform, scheduledAt }) {
     const { text, html } = wrap(recipientName, [
       "A new meeting has been scheduled on your training account.",

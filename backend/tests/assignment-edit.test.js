@@ -296,6 +296,48 @@ async function main() {
     eq(mine.title, "ZZAE Old Report (edited)", "title");
   });
 
+  console.log("\nRecipients are told what changed (in the app and by email)");
+  await test("an edit notifies every recipient once, in the app and by email, listing exactly what changed", async () => {
+    const c = await create("ZZAE Notify me");
+    const ids = c.createdIds;
+    const tr3Emails = async () => Number((await pool.query("SELECT COUNT(*) AS n FROM email_outbox WHERE recipient_id = ? AND event_key LIKE 'asg-upd:%'", [fx.tr3])).rows[0].n);
+    const tr3Before = await tr3Emails();
+    const r = await editForm({ __id: ids[0], title: "ZZAE Notify me (v2)", dueDate: "2027-04-01" }, [fileField("extra sheet.pdf")]);
+    eq(r.status, 200, "status " + JSON.stringify(r.body));
+    for (const [st, aid] of [[fx.tr1, ids[0]], [fx.tr2, ids[1]]]) {
+      const { rows: n } = await pool.query("SELECT title, body FROM notifications WHERE recipient_id = ? AND related_entity_id = ? AND title LIKE 'Assignment updated:%'", [st, aid]);
+      eq(n.length, 1, "one in-app notification for trainee " + st);
+      eq(n[0].title, "Assignment updated: ZZAE Notify me (v2)", "title");
+      eq(n[0].body, "Title: “ZZAE Notify me” → “ZZAE Notify me (v2)” · Deadline: March 15, 2027 → April 1, 2027 · File added: extra sheet.pdf", "what changed");
+      const { rows: e } = await pool.query("SELECT template, payload, event_key FROM email_outbox WHERE recipient_id = ? AND event_key LIKE ?", [st, `asg-upd:${aid}:%`]);
+      eq(e.length, 1, "one email queued for trainee " + st);
+      eq(e[0].template, "assignmentUpdated", "email template");
+      const data = JSON.parse(e[0].payload);
+      eq([data.assignmentTitle, data.previousTitle, data.dueDate, data.trainerName], ["ZZAE Notify me (v2)", "ZZAE Notify me", "2027-04-01", "ZZAE ToT"], "email details");
+      eq(data.changes.length, 3, "email lists the 3 changes");
+    }
+    eq(await tr3Emails(), tr3Before, "trainee 3 (not a recipient of this one) gets nothing");
+    fx.notifyIds = ids;
+  });
+  await test("removing a file and changing the instructions / grading is described too", async () => {
+    const g = (await api("GET", `/supervisor/assignments/${fx.notifyIds[0]}`, T.tot)).body;
+    const brief = (g.attachments || []).find((f) => /brief\.pdf/.test(f.originalName || f.original_name || ""));
+    assert(brief, "brief.pdf attached");
+    const r = await editForm({ __id: fx.notifyIds[0], description: "New instructions", grading: "points", maxScore: "50", removeAttachmentIds: JSON.stringify([brief.id]) });
+    eq(r.status, 200, "status " + JSON.stringify(r.body));
+    const { rows: n } = await pool.query("SELECT body FROM notifications WHERE recipient_id = ? AND related_entity_id = ? AND title LIKE 'Assignment updated:%' ORDER BY id DESC LIMIT 1", [fx.tr1, fx.notifyIds[0]]);
+    eq(n[0].body, "Instructions updated · Grading: now graded out of 50 points · File removed: brief.pdf", "what changed");
+    eq(Number((await pool.query("SELECT COUNT(*) AS n FROM email_outbox WHERE recipient_id = ? AND event_key LIKE ?", [fx.tr1, `asg-upd:${fx.notifyIds[0]}:%`])).rows[0].n), 2, "a second, separate email for the second edit");
+  });
+  await test("saving without changing anything sends nothing", async () => {
+    const before = Number((await pool.query("SELECT COUNT(*) AS n FROM email_outbox WHERE recipient_id = ? AND event_key LIKE 'asg-upd:%'", [fx.tr1])).rows[0].n);
+    const nBefore = Number((await pool.query("SELECT COUNT(*) AS n FROM notifications WHERE recipient_id = ? AND title LIKE 'Assignment updated:%'", [fx.tr1])).rows[0].n);
+    const r = await editForm({ __id: fx.notifyIds[0], title: "ZZAE Notify me (v2)" });
+    eq(r.status, 200, "status");
+    eq(Number((await pool.query("SELECT COUNT(*) AS n FROM email_outbox WHERE recipient_id = ? AND event_key LIKE 'asg-upd:%'", [fx.tr1])).rows[0].n), before, "no email");
+    eq(Number((await pool.query("SELECT COUNT(*) AS n FROM notifications WHERE recipient_id = ? AND title LIKE 'Assignment updated:%'", [fx.tr1])).rows[0].n), nBefore, "no notification");
+  });
+
   console.log("\nCreate stays separate");
   await test("New assignment still creates a new one (and only one)", async () => {
     const n0 = await countMine();
