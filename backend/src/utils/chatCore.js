@@ -24,6 +24,30 @@
 
 const MAX_CONTENT = 4000;
 const PAGE_MAX = 100;
+// Unread is counted among a conversation's newest UNREAD_WINDOW messages
+// only. Counting every unread message cost ~0.4 s per request for someone
+// who had not opened a busy Group for years (tens of thousands unread) --
+// on every page, the list and the badge. Sending moves your own read
+// pointer, so a pointer older than the window means you sent nothing in it:
+// the count is then ~UNREAD_WINDOW, which the page already shows as "99+".
+// Below that the count is exact.
+const UNREAD_WINDOW = 1000;
+/** SQL: id of the oldest message inside the window (0 when the chat is smaller). */
+function unreadFloorSql(table, convCol, convRef) {
+  return `COALESCE((SELECT w.id FROM ${table} w WHERE w.${convCol} = ${convRef} ORDER BY w.id DESC LIMIT 1 OFFSET ${UNREAD_WINDOW}), 0)`;
+}
+/**
+ * For list queries: the floor of every listed conversation, looked up first
+ * (one cheap index read each), then written into the counting subquery as a
+ * plain CASE of numbers. Putting unreadFloorSql itself inside a correlated
+ * COUNT made the database re-run it for every message row (minutes).
+ * `floorsSql` selects (id, floor) pairs; returns SQL for `idRef`'s floor.
+ */
+async function unreadFloorCase(db, floorsSql, params, idRef) {
+  const { rows } = await db.query(floorsSql, params);
+  const parts = rows.filter((r) => Number(r.floor) > 0).map((r) => `WHEN ${Number(r.id)} THEN ${Number(r.floor)}`);
+  return parts.length ? `CASE ${idRef} ${parts.join(" ")} ELSE 0 END` : "0";
+}
 const CLIENT_ID = /^[A-Za-z0-9-]{8,36}$/;
 
 let featureCache = null;
@@ -600,9 +624,9 @@ async function unreadIn(db, conv, userId) {
   const t = T(conv);
   const { rows } = await db.query(
     `SELECT COUNT(*) AS n FROM ${t.msgs} m
-      WHERE m.${t.conv} = ? AND m.sender_id <> ? AND m.id > ? AND m.deleted_at IS NULL
+      WHERE m.${t.conv} = ? AND m.sender_id <> ? AND m.id > GREATEST(?, ${unreadFloorSql(t.msgs, t.conv, "?")}) AND m.deleted_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id = ? AND h.source = ? AND h.message_id = m.id)`,
-    [conv.id, userId, Math.max(conv.myRead, conv.historyFrom), userId, conv.source]
+    [conv.id, userId, Math.max(conv.myRead, conv.historyFrom), conv.id, userId, conv.source]
   );
   return Number(rows[0].n);
 }
@@ -644,6 +668,9 @@ async function listConversations(db, userId) {
   // Direct chats are listed only once a message was sent in them (opening a
   // chat with someone and writing nothing does not add it to the list).
   // Group chats are always listed.
+  const dmFloor = await unreadFloorCase(db,
+    `SELECT c.id, ${unreadFloorSql("messages", "chat_id", "c.id")} AS floor FROM chats c
+      WHERE (c.supervisor_id IN (?) OR c.student_id = ?) AND c.student_id IS NOT NULL`, [mine, Number(userId)], "c.id");
   const { rows: dmRows } = await db.query(
     `SELECT c.id, c.supervisor_id, c.student_id, c.created_at,
             IF(c.supervisor_id IN (?), c.supervisor_last_read_id, c.student_last_read_id) AS my_read,
@@ -653,7 +680,7 @@ async function listConversations(db, userId) {
                 AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id IN (?) AND h.source = 'dm' AND h.message_id = x.id)) AS last_id,
             (SELECT COUNT(*) FROM messages u
               WHERE u.chat_id = c.id AND u.sender_id NOT IN (?) AND u.deleted_at IS NULL
-                AND u.id > COALESCE(IF(c.supervisor_id IN (?), c.supervisor_last_read_id, c.student_last_read_id), 0)
+                AND u.id > GREATEST(COALESCE(IF(c.supervisor_id IN (?), c.supervisor_last_read_id, c.student_last_read_id), 0), ${dmFloor})
                 AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id IN (?) AND h.source = 'dm' AND h.message_id = u.id)) AS unread
        FROM chats c
       WHERE (c.supervisor_id IN (?) OR c.student_id = ?) AND c.student_id IS NOT NULL
@@ -662,6 +689,9 @@ async function listConversations(db, userId) {
   );
   const dms = dmRows.filter((r) => Number(r.has_messages));
   await attachLast(db, dms, "messages", has050() ? "attachment_original_name" : "NULL", has050() ? "attachment_mime" : "NULL");
+  const roomFloor = await unreadFloorCase(db,
+    `SELECT DISTINCT r.id, ${unreadFloorSql("chat_room_messages", "room_id", "r.id")} AS floor
+       FROM chat_rooms r JOIN chat_room_members me ON me.room_id = r.id AND me.user_id IN (?)`, [mine], "r.id");
   const { rows: roomRows } = await db.query(
     `SELECT r.id, r.name, r.is_direct, r.created_by, r.group_id, r.created_at, me.user_id AS me_id, me.history_from_message_id AS hist, me.last_read_message_id AS my_read,
             (SELECT COUNT(*) FROM chat_room_members x WHERE x.room_id = r.id) AS member_count,
@@ -673,7 +703,7 @@ async function listConversations(db, userId) {
                 AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id = me.user_id AND h.source = 'room' AND h.message_id = x.id)) AS last_id,
             (SELECT COUNT(*) FROM chat_room_messages u
               WHERE u.room_id = r.id AND u.sender_id NOT IN (?) AND u.deleted_at IS NULL
-                AND u.id > GREATEST(COALESCE(me.last_read_message_id, 0), COALESCE(me.history_from_message_id, 0))
+                AND u.id > GREATEST(COALESCE(me.last_read_message_id, 0), COALESCE(me.history_from_message_id, 0), ${roomFloor})
                 AND NOT EXISTS (SELECT 1 FROM chat_message_hidden h WHERE h.user_id = me.user_id AND h.source = 'room' AND h.message_id = u.id)) AS unread
        FROM chat_rooms r
        JOIN chat_room_members me ON me.room_id = r.id AND me.user_id IN (?)
@@ -1150,7 +1180,7 @@ async function lastSeenOf(db, userIds) {
 }
 
 module.exports = {
-  REACTIONS, isOneEmoji, has050, visibleMessage, reactToMessage, recordRead, messageInfo, searchMessages, setConversationPrefs, touchLastSeen, lastSeenOf, MAX_PINS,
+  UNREAD_WINDOW, unreadFloorSql, unreadFloorCase, REACTIONS, isOneEmoji, has050, visibleMessage, reactToMessage, recordRead, messageInfo, searchMessages, setConversationPrefs, touchLastSeen, lastSeenOf, MAX_PINS,
   editMessage, unsendMessage, hideMessage, EDIT_WINDOW_SECONDS, UNSEND_WINDOW_SECONDS, UNSENT_TEXT,
   syncLegacyRead, addRoomMember, removeRoomMember, isEarlierThread,
   ChatError, chatFeatures, resetChatFeatures, loadPerson, roleLabel, canMessage, findOrCreateDmChat, findOrCreateDirectRoom, directKey,

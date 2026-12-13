@@ -76,9 +76,14 @@ router.get(
     const v048 = (await chatCore.chatFeatures(db)).v048;
     // 048: unread = others' messages after max(read pointer, history start),
     // not unsent; the preview never shows a message from before my membership.
+    const floor = v048
+      ? await chatCore.unreadFloorCase(db,
+          `SELECT r.id, ${chatCore.unreadFloorSql("chat_room_messages", "room_id", "r.id")} AS floor
+             FROM chat_rooms r JOIN chat_room_members m ON m.room_id = r.id WHERE m.user_id = ?`, [req.user.id], "r.id")
+      : "0";
     const unreadSql = v048
       ? `(SELECT COUNT(*) FROM chat_room_messages u WHERE u.room_id = r.id AND u.sender_id <> m.user_id AND u.deleted_at IS NULL
-           AND u.id > GREATEST(COALESCE(m.last_read_message_id, 0), COALESCE(m.history_from_message_id, 0)))`
+           AND u.id > GREATEST(COALESCE(m.last_read_message_id, 0), COALESCE(m.history_from_message_id, 0), ${floor}))`
       : "(SELECT COUNT(*) FROM chat_room_messages WHERE room_id = r.id AND created_at > COALESCE(m.last_read_at, '1970-01-01'))";
     const lastSql = v048
       ? "SELECT MAX(id) FROM chat_room_messages WHERE room_id = r.id AND id > COALESCE(m.history_from_message_id, 0)"

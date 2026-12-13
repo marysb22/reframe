@@ -113,6 +113,9 @@
     features: { v050: false, reactions: [], maxPins: 5 },
     lastSeen: new Map(), // userId -> when they were last online
     rec: null, // voice recording in progress
+    atBottom: true, // the reader is at (or within BOTTOM_PX of) the newest message
+    anchor: null, // when not: { mid, off } -- the message at the top of the view and its offset
+    seenUpTo: null, // newest message id seen at the bottom (for the "new messages" count)
     lastTyping: 0,
     pollTimer: null,
   };
@@ -158,6 +161,7 @@
           <div class="rc-results" data-rc="results" hidden></div>
         </div>
         <div class="rc-scroll" data-rc="scroll" hidden><button type="button" class="rc-older" data-rc="older" hidden>Load earlier messages</button><div data-rc="msgs"></div></div>
+        <button type="button" class="rc-down" data-rc="down" hidden aria-label="Go to the newest message"><i class="fa-solid fa-chevron-down"></i><span class="rc-down-n" data-rc="down-n" hidden></span></button>
         <div class="rc-drop" data-rc="drop" hidden><i class="fa-solid fa-cloud-arrow-up"></i><span>Drop files to send</span></div>
         <div class="rc-typing" data-rc="typing" hidden></div>
         <form class="rc-compose" data-rc="compose" hidden autocomplete="off">
@@ -211,8 +215,20 @@
     $("goto-dm").addEventListener("click", () => { const c = convOf(S.active); if (c && c.peerId) openWith(c.peerId); });
     $("scroll").addEventListener("scroll", () => {
       const sc = $("scroll");
+      noteScroll();
       if (sc.scrollTop < 60 && !$("older").hidden) loadOlder();
-    });
+    }, { passive: true });
+    $("down").addEventListener("click", () => scrollToNewest(true));
+    // Anything that changes height after drawing (a photo loading, a voice
+    // note's waveform) keeps the reader where they were: at the newest
+    // message if they were there, otherwise on the same message.
+    // The list itself (and the visible area: a growing message box, the
+    // phone keyboard opening) both count.
+    if (window.ResizeObserver) {
+      const ro = new ResizeObserver(() => keepPlace());
+      ro.observe($("msgs"));
+      ro.observe($("scroll"));
+    }
     const input = $("input");
     input.addEventListener("input", () => {
       autoGrow();
@@ -287,6 +303,7 @@
     });
     $("msgs").addEventListener("click", onMessageClick);
     bindLongPress();
+    bindVoice();
     document.addEventListener("click", (e) => { if (S.pop && !e.target.closest(".rc-pop") && !e.target.closest("[data-menu],[data-act=react],[data-act=more],[data-rc=menu]")) closePop(); });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePop(); });
   }
@@ -298,7 +315,7 @@
     const cancel = () => { clearTimeout(timer); timer = null; };
     box.addEventListener("touchstart", (e) => {
       const bubble = e.target.closest(".rc-bubble");
-      if (!bubble || e.touches.length !== 1 || e.target.closest("audio,a,button")) return; // photos too: hold a photo = react (a tap opens it)
+      if (!bubble || e.touches.length !== 1 || e.target.closest("audio,a,button,[data-vwave]")) return; // photos too: hold a photo = react (a tap opens it)
       const row = bubble.closest(".rc-row");
       const act = row && row.querySelector('[data-act="react"]');
       if (!act) return;
@@ -693,6 +710,231 @@
     const m = S.active ? thread(S.active).messages.find((x) => x.senderId === id && x.senderName) : null;
     return m ? m.senderName : "Someone";
   }
+  // ---------- voice notes, WhatsApp style ----------
+  // Play button, a waveform that fills as it plays (tap or drag it to jump),
+  // the time, and a 1x / 1.5x / 2x speed chip. The <audio> stays hidden
+  // inside: it does the playing, this is only its face.
+  const WAVE_BARS = 40;
+  const wavePeaks = new Map(); // filename -> [0..1] x WAVE_BARS, from the real sound
+  function seededPeaks(seed) {
+    let h = 2166136261;
+    for (const ch of String(seed)) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+    const out = [];
+    for (let i = 0; i < WAVE_BARS; i++) {
+      h = Math.imul(h ^ (h >>> 15), 2246822507) ^ i;
+      out.push(0.25 + ((h >>> 0) % 1000) / 1000 * 0.6);
+    }
+    return out;
+  }
+  function barsHtml(peaks) {
+    return peaks.map((p) => `<i style="height:${Math.round(12 + p * 88)}%"></i>`).join("");
+  }
+  function voiceSpeed() {
+    const v = Number(localStorage.getItem("rcVoiceSpeed"));
+    return [1, 1.5, 2].includes(v) ? v : 1;
+  }
+  function voiceHtml(m, a) {
+    const who = avatar(m.senderName || "", m.senderPhoto || null, { sm: true });
+    if (!a) {
+      return `<div class="rc-voice sending"><span class="rc-vside">${who}<i class="fa-solid fa-microphone rc-vmic"></i></span><button type="button" class="rc-vplay" disabled aria-label="Sending"><i class="fa-solid fa-circle-notch fa-spin"></i></button><div class="rc-vbody"><div class="rc-vwave">${barsHtml(seededPeaks(m.clientMsgId || "x"))}</div><div class="rc-vfoot"><span class="rc-vtime">${mmss(m.localVoice)}</span><span>Sending…</span></div></div></div>`;
+    }
+    const peaks = wavePeaks.get(a.filename) || seededPeaks(a.filename);
+    const speed = voiceSpeed();
+    return `<div class="rc-voice" data-voice="${esc(a.filename)}" data-dur="${Number(a.duration) || 0}">
+      <span class="rc-vside">${who}<i class="fa-solid fa-microphone rc-vmic"></i><button type="button" class="rc-vspeed" data-vspeed title="Playback speed" aria-label="Playback speed ${speed} times">${speed}×</button></span>
+      <button type="button" class="rc-vplay" data-vplay aria-label="Play voice message"><i class="fa-solid fa-play"></i></button>
+      <div class="rc-vbody">
+        <div class="rc-vwave" data-vwave role="slider" tabindex="0" aria-label="Voice message position" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="--p:0">${barsHtml(peaks)}<b class="rc-vknob"></b></div>
+        <div class="rc-vfoot"><span class="rc-vtime">${a.duration != null ? mmss(a.duration) : "0:00"}</span></div>
+      </div>
+      <audio preload="metadata" data-audio="${esc(a.filename)}" hidden></audio>
+    </div>`;
+  }
+  function voiceDuration(au) {
+    if (au && Number.isFinite(au.duration) && au.duration > 0) return au.duration;
+    const box = au && au.closest(".rc-voice");
+    return box ? Number(box.dataset.dur) || 0 : 0;
+  }
+  /** Redraws one voice note's button, filled bars, knob and time from its <audio>. */
+  function paintVoice(au) {
+    const box = au.closest(".rc-voice");
+    if (!box) return;
+    const dur = voiceDuration(au);
+    const at = au.currentTime || 0;
+    const p = dur ? Math.min(1, at / dur) : 0;
+    const wave = box.querySelector("[data-vwave]");
+    wave.style.setProperty("--p", p);
+    wave.setAttribute("aria-valuenow", String(Math.round(p * 100)));
+    const lit = Math.round(p * WAVE_BARS);
+    wave.querySelectorAll("i").forEach((bar, i) => bar.classList.toggle("on", i < lit));
+    const playing = !au.paused && !au.ended;
+    box.classList.toggle("playing", playing);
+    box.classList.toggle("started", playing || at > 0);
+    const btn = box.querySelector("[data-vplay]");
+    btn.innerHTML = `<i class="fa-solid ${playing ? "fa-pause" : "fa-play"}"></i>`;
+    btn.setAttribute("aria-label", playing ? "Pause voice message" : "Play voice message");
+    box.querySelector(".rc-vtime").textContent = mmss(playing || at > 0 ? at : dur);
+  }
+  async function ensureVoiceSrc(au) {
+    if (String(au.src || "").startsWith("blob:")) return;
+    au.src = await fileBlobUrl(au.dataset.audio);
+  }
+  async function toggleVoice(box) {
+    const au = box.querySelector("audio");
+    if (!au) return;
+    if (!au.paused) { au.pause(); return; }
+    // Only one voice note plays at a time.
+    S.el.querySelectorAll(".rc-voice audio").forEach((x) => { if (x !== au && !x.paused) x.pause(); });
+    try {
+      await ensureVoiceSrc(au);
+      au.playbackRate = voiceSpeed();
+      if (au.ended || (voiceDuration(au) && au.currentTime >= voiceDuration(au) - 0.05)) au.currentTime = 0;
+      await au.play();
+    } catch (err) {
+      toast("Voice message", err.message || "Couldn't play it.");
+    }
+  }
+  function seekVoice(wave, clientX) {
+    const box = wave.closest(".rc-voice");
+    const au = box && box.querySelector("audio");
+    if (!au) return;
+    const r = wave.getBoundingClientRect();
+    let p = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
+    if (getComputedStyle(wave).direction === "rtl") p = 1 - p;
+    ensureVoiceSrc(au).then(() => {
+      const dur = voiceDuration(au);
+      if (dur) au.currentTime = p * dur;
+      paintVoice(au);
+    }).catch(() => {});
+  }
+  /** Replaces the placeholder bars with the real shape of the sound (once per file). */
+  async function realWave(filename, url) {
+    if (wavePeaks.has(filename) || !(window.AudioContext || window.webkitAudioContext)) return;
+    try {
+      const buf = await (await fetch(url)).arrayBuffer();
+      const ctx = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 1, 44100);
+      const audio = await new Promise((ok, no) => { const p = ctx.decodeAudioData(buf, ok, no); if (p && p.then) p.then(ok, no); });
+      const data = audio.getChannelData(0);
+      const step = Math.max(1, Math.floor(data.length / WAVE_BARS));
+      const peaks = [];
+      for (let i = 0; i < WAVE_BARS; i++) {
+        let sum = 0;
+        for (let j = i * step; j < Math.min(data.length, (i + 1) * step); j += 16) sum += data[j] * data[j];
+        peaks.push(Math.sqrt(sum / Math.max(1, step / 16)));
+      }
+      const top = Math.max(...peaks) || 1;
+      wavePeaks.set(filename, peaks.map((v) => Math.max(0.08, v / top)));
+      S.el.querySelectorAll(`.rc-voice[data-voice="${CSS.escape(filename)}"] [data-vwave]`).forEach((w) => {
+        const knob = w.querySelector(".rc-vknob");
+        w.innerHTML = barsHtml(wavePeaks.get(filename));
+        if (knob) w.appendChild(knob);
+        const au = w.closest(".rc-voice").querySelector("audio");
+        if (au) paintVoice(au);
+      });
+    } catch (err) { /* keep the placeholder bars */ }
+  }
+  function bindVoice() {
+    const box = $("msgs");
+    // Media events don't bubble: listen in the capture phase.
+    ["play", "pause", "timeupdate", "ended", "loadedmetadata", "seeked"].forEach((ev) => box.addEventListener(ev, (e) => {
+      if (e.target.matches && e.target.matches(".rc-voice audio")) paintVoice(e.target);
+      if (ev === "ended") { e.target.currentTime = 0; paintVoice(e.target); }
+    }, true));
+    let drag = null;
+    box.addEventListener("pointerdown", (e) => {
+      const wave = e.target.closest("[data-vwave]");
+      if (!wave) return;
+      e.preventDefault();
+      drag = wave;
+      try { wave.setPointerCapture(e.pointerId); } catch {}
+      seekVoice(wave, e.clientX);
+    });
+    box.addEventListener("pointermove", (e) => { if (drag) seekVoice(drag, e.clientX); });
+    const stop = () => { drag = null; };
+    box.addEventListener("pointerup", stop);
+    box.addEventListener("pointercancel", stop);
+    box.addEventListener("keydown", (e) => {
+      const wave = e.target.closest("[data-vwave]");
+      if (!wave || !["ArrowLeft", "ArrowRight", " ", "Enter"].includes(e.key)) return;
+      e.preventDefault();
+      const v = wave.closest(".rc-voice");
+      if (e.key === " " || e.key === "Enter") return toggleVoice(v);
+      const au = v.querySelector("audio");
+      ensureVoiceSrc(au).then(() => { au.currentTime = Math.max(0, Math.min(voiceDuration(au), au.currentTime + (e.key === "ArrowRight" ? 5 : -5))); });
+    });
+  }
+
+  // ---------- files: open / save ----------
+  const EXT_OF = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "audio/mp4": "m4a", "audio/mpeg": "mp3", "audio/webm": "webm", "audio/ogg": "ogg", "application/pdf": "pdf" };
+  function downloadName(name, mime) {
+    const n = String(name || "file").replace(/[\\/:*?"<>|]+/g, "_").trim() || "file";
+    const ext = EXT_OF[String(mime || "").split(";")[0]];
+    return ext && !/\.[A-Za-z0-9]{2,5}$/.test(n) ? `${n}.${ext}` : n;
+  }
+  /**
+   * Saves a chat file to the device. Phones get the system share sheet when
+   * it can take files ("Save image", "Save to Files", WhatsApp...), which is
+   * the only way an iPhone saves a photo to the gallery; computers download.
+   */
+  async function saveFile(filename, name, mime) {
+    try {
+      const url = await fileBlobUrl(filename);
+      const fname = downloadName(name, mime);
+      const touch = window.matchMedia && window.matchMedia("(hover: none)").matches;
+      if (touch && navigator.canShare) {
+        const blob = await (await fetch(url)).blob();
+        const file = new File([blob], fname, { type: mime || blob.type });
+        if (navigator.canShare({ files: [file] })) {
+          try { await navigator.share({ files: [file], title: fname }); return; } catch (err) { if (err && err.name === "AbortError") return; }
+        }
+      }
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fname;
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast("Downloaded", fname);
+    } catch (err) {
+      toast("File", err.message || "Couldn't download the file.");
+    }
+  }
+  function fileCardHtml(a) {
+    const ext = (String(a.originalName || "").match(/\.([A-Za-z0-9]{1,5})$/) || [])[1] || (EXT_OF[a.mime] || "file");
+    // A page-shaped badge with the real type on it (PDF, DOCX...), coloured like the apps that open it.
+    const tone = /pdf/i.test(ext) ? "pdf" : /docx?/i.test(ext) ? "doc" : /xlsx?|csv/i.test(ext) ? "xls" : /pptx?/i.test(ext) ? "ppt" : "any";
+    return `<button type="button" class="rc-file" data-download="${esc(a.filename)}" data-name="${esc(a.originalName)}" data-mime="${esc(a.mime || "")}" title="Download ${esc(a.originalName)}">
+      <span class="rc-file-icon ${tone}" aria-hidden="true">${esc(ext.slice(0, 4).toUpperCase())}</span>
+      <span class="rc-file-info"><span class="rc-file-name">${esc(a.originalName)}</span><span class="rc-file-size">${esc(ext.toUpperCase())} · ${fileSize(a.size || 0)}</span></span>
+      <span class="rc-file-dl" aria-hidden="true"><i class="fa-solid fa-arrow-down"></i></span>
+    </button>`;
+  }
+  /** Full-screen photo: save, open full size, close (Esc / tap outside). */
+  function openViewer(img) {
+    const v = document.createElement("div");
+    v.className = "rc-viewer";
+    v.setAttribute("role", "dialog");
+    v.setAttribute("aria-label", "Photo");
+    const name = img.dataset.name || img.alt || "photo";
+    v.innerHTML = `<div class="rc-viewer-bar"><span class="rc-viewer-name">${esc(name)}</span>
+        <button type="button" data-vw="save" title="Save image" aria-label="Save image"><i class="fa-solid fa-download"></i><span>Save</span></button>
+        <button type="button" data-vw="open" title="Open full size" aria-label="Open full size"><i class="fa-solid fa-up-right-from-square"></i></button>
+        <button type="button" data-vw="close" title="Close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+      <img src="${img.src}" alt="${esc(name)}">`;
+    const close = () => { v.remove(); document.removeEventListener("keydown", onKey); };
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    document.addEventListener("keydown", onKey);
+    v.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-vw]");
+      if (b && b.dataset.vw === "save") return saveFile(img.dataset.file, name, img.dataset.mime);
+      if (b && b.dataset.vw === "open") return window.open(img.src, "_blank", "noopener");
+      if (b || e.target === v) close();
+    });
+    document.body.appendChild(v);
+    v.querySelector('[data-vw="close"]').focus();
+  }
+
   function bodyOf(m) {
     if (m.unsent) return `<span class="rc-unsent"><i class="fa-solid fa-ban"></i>Message unsent</span>`;
     let html = "";
@@ -700,26 +942,94 @@
     html += quoteOf(m.replyTo);
     if (m.attachment) {
       const a = m.attachment;
-      if (/^audio\//.test(a.mime || "")) html += `<div class="rc-voice"><i class="fa-solid fa-microphone"></i><audio controls preload="metadata" data-audio="${esc(a.filename)}"></audio>${a.duration != null ? `<span class="rc-voice-len">${mmss(a.duration)}</span>` : ""}</div>`;
-      else if (/^image\//.test(a.mime || "")) html += `<img class="rc-img" data-file="${esc(a.filename)}" alt="${esc(a.originalName)}">`;
-      else html += `<div class="rc-file"><i class="fa-regular fa-file"></i><div style="min-width:0"><div class="rc-file-name">${esc(a.originalName)}</div><div class="rc-file-size">${fileSize(a.size || 0)} · <button type="button" data-download="${esc(a.filename)}" data-name="${esc(a.originalName)}">Download</button></div></div></div>`;
+      if (/^audio\//.test(a.mime || "")) html += voiceHtml(m, a);
+      else if (/^image\//.test(a.mime || "")) html += `<img class="rc-img" data-file="${esc(a.filename)}" data-name="${esc(a.originalName)}" data-mime="${esc(a.mime)}" alt="${esc(a.originalName)}">`;
+      else html += fileCardHtml(a);
     } else if (m.localPreview) {
       html += `<img class="rc-img" src="${m.localPreview}" alt="">`;
     } else if (m.localVoice) {
-      html += `<div class="rc-voice"><i class="fa-solid fa-microphone"></i><span class="rc-voice-len">${mmss(m.localVoice)} · Sending…</span></div>`;
+      html += voiceHtml(m, null);
     } else if (m.localFile) {
       html += `<div class="rc-file"><i class="fa-regular fa-file"></i><div class="rc-file-name">${esc(m.localFile)}</div></div>`;
     }
     if (m.content) html += `<span class="rc-text">${linkify(esc(m.content))}</span>`;
     return html;
   }
+  // ---------- scrolling, WhatsApp style ----------
+  // At the bottom (within BOTTOM_PX): new messages scroll into view. Scrolled
+  // up: the view stays on the same message, whatever arrives or redraws, and
+  // a round button shows how many new messages are below. Sending always
+  // goes to the bottom.
+  const BOTTOM_PX = 80;
+  const distFromBottom = (sc) => sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+  function captureAnchor() {
+    const sc = $("scroll");
+    const top = sc.getBoundingClientRect().top;
+    for (const row of $("msgs").querySelectorAll(".rc-row[data-mid]")) {
+      const r = row.getBoundingClientRect();
+      if (r.bottom > top) return { mid: row.dataset.mid, off: r.top - top };
+    }
+    return null;
+  }
+  function restoreAnchor(a) {
+    if (!a) return false;
+    const row = $("msgs").querySelector(`.rc-row[data-mid="${CSS.escape(a.mid)}"]`);
+    if (!row) return false;
+    const sc = $("scroll");
+    const delta = row.getBoundingClientRect().top - sc.getBoundingClientRect().top - a.off;
+    if (Math.abs(delta) >= 1) { S.restoring = true; sc.scrollTop += delta; }
+    return true;
+  }
+  function newestId() {
+    const ms = thread(S.active).messages;
+    for (let i = ms.length - 1; i >= 0; i--) if (ms[i].id) return ms[i].id;
+    return null;
+  }
+  function noteScroll() {
+    if (S.restoring) { S.restoring = false; return; } // our own correction, not the reader
+    const sc = $("scroll");
+    S.atBottom = distFromBottom(sc) < BOTTOM_PX;
+    S.anchor = S.atBottom ? null : captureAnchor();
+    if (S.atBottom) S.seenUpTo = newestId();
+    drawDown();
+  }
+  function scrollToNewest(smooth) {
+    const sc = $("scroll");
+    S.atBottom = true;
+    S.anchor = null;
+    S.seenUpTo = newestId();
+    if (smooth && sc.scrollTo) sc.scrollTo({ top: sc.scrollHeight, behavior: "smooth" });
+    else sc.scrollTop = sc.scrollHeight;
+    drawDown();
+  }
+  function keepPlace() {
+    if (!S.active || $("scroll").hidden) return;
+    if (S.atBottom) $("scroll").scrollTop = $("scroll").scrollHeight;
+    else restoreAnchor(S.anchor);
+  }
+  /** The round "newest" button, with the number of new messages from others below. */
+  function drawDown() {
+    const btn = $("down");
+    if (!btn) return;
+    const show = !!S.active && !$("scroll").hidden && !S.atBottom;
+    btn.hidden = !show;
+    let n = 0;
+    if (show && S.seenUpTo != null) n = thread(S.active).messages.filter((m) => m.id > S.seenUpTo && !m.mine && !m.unsent).length;
+    $("down-n").hidden = !n;
+    $("down-n").textContent = n > 99 ? "99+" : String(n);
+    btn.setAttribute("aria-label", n ? `${n} new message${n === 1 ? "" : "s"}, go to the newest` : "Go to the newest message");
+  }
+
   function renderMessages({ toBottom = false, keepAnchor = null } = {}) {
     const key = S.active;
     const t = thread(key);
     const c = convOf(key) || {};
     const sc = $("scroll");
-    const nearBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 120;
-    const prevHeight = sc.scrollHeight;
+    // Loading older messages keeps the same message in view even when the
+    // chat is short enough to also count as "at the bottom".
+    const stick = toBottom || (!keepAnchor && S.atBottom);
+    const anchor = stick ? null : captureAnchor() || S.anchor;
+    const prevTop = sc.scrollTop;
     $("older").hidden = !t.hasMore;
     let html = "";
     let prev = null;
@@ -745,17 +1055,38 @@
       </div>`;
       prev = m;
     });
-    // A voice note that is playing keeps playing when the list redraws.
-    const playing = [...$("msgs").querySelectorAll("audio[data-audio]")].find((a) => !a.paused);
-    const resume = playing ? { file: playing.dataset.audio, at: playing.currentTime } : null;
+    // Voice notes survive the redraw: their <audio> elements (loaded or
+    // still loading -- play may have been pressed a moment ago) are moved
+    // into the new list in the same task, so one that is playing never
+    // stops, and a paused one keeps its place and speed.
+    // Loaded photos move over the same way: a fresh <img> has no height
+    // until it loads, which would make the view jump on every redraw.
+    const keep = new Map();
+    $("msgs").querySelectorAll(".rc-voice audio[data-audio]").forEach((a) => {
+      if (!keep.has(a.dataset.audio)) keep.set(a.dataset.audio, a);
+    });
+    const keepImg = new Map();
+    $("msgs").querySelectorAll("img.rc-img[data-file]").forEach((img) => {
+      if (!String(img.src || "").startsWith("blob:")) return;
+      if (!keepImg.has(img.dataset.file)) keepImg.set(img.dataset.file, []);
+      keepImg.get(img.dataset.file).push(img);
+    });
     $("msgs").innerHTML = html;
+    keep.forEach((old, file) => {
+      const fresh = $("msgs").querySelector(`.rc-voice audio[data-audio="${CSS.escape(file)}"]`);
+      if (fresh) { fresh.replaceWith(old); paintVoice(old); }
+    });
+    $("msgs").querySelectorAll("img.rc-img[data-file]").forEach((fresh) => {
+      const olds = keepImg.get(fresh.dataset.file);
+      if (olds && olds.length) fresh.replaceWith(olds.shift());
+    });
     loadImages();
-    if (resume) {
-      const au = $("msgs").querySelector(`audio[data-audio="${CSS.escape(resume.file)}"]`);
-      if (au) fileBlobUrl(resume.file).then((u) => { au.src = u; au.currentTime = resume.at; au.play().catch(() => {}); });
+    if (stick) scrollToNewest(false);
+    else {
+      if (!restoreAnchor(anchor) && sc.scrollTop !== prevTop) { S.restoring = true; sc.scrollTop = prevTop; }
+      S.anchor = anchor || S.anchor;
+      drawDown();
     }
-    if (toBottom || (nearBottom && !keepAnchor)) sc.scrollTop = sc.scrollHeight;
-    else if (keepAnchor) sc.scrollTop = sc.scrollHeight - prevHeight + sc.scrollTop;
   }
 
   // Images are fetched with the Authorization header (no token in URLs).
@@ -776,10 +1107,14 @@
     });
     S.el.querySelectorAll("audio[data-audio]:not([src])").forEach((au) => {
       au.setAttribute("src", "");
-      fileBlobUrl(au.dataset.audio).then((u) => { au.src = u; }).catch(() => au.replaceWith(Object.assign(document.createElement("span"), { className: "rc-unsent", textContent: "Voice message unavailable" })));
+      const file = au.dataset.audio;
+      fileBlobUrl(file).then((u) => { au.src = u; realWave(file, u); }).catch(() => {
+        const box = au.closest(".rc-voice");
+        (box || au).replaceWith(Object.assign(document.createElement("span"), { className: "rc-unsent", textContent: "Voice message unavailable" }));
+      });
     });
     S.el.querySelectorAll("img.rc-img[data-file]:not([src])").forEach((img) => {
-      fileBlobUrl(img.dataset.file).then((u) => (img.src = u)).catch(() => img.replaceWith(Object.assign(document.createElement("span"), { className: "rc-unsent", textContent: "Image unavailable" })));
+      fileBlobUrl(img.dataset.file).then((u) => { img.src = u; }).catch(() => img.replaceWith(Object.assign(document.createElement("span"), { className: "rc-unsent", textContent: "Image unavailable" })));
     });
   }
 
@@ -788,16 +1123,20 @@
     if (jump) return jumpTo(Number(jump.dataset.jump));
     const pill = e.target.closest("[data-reacts]");
     if (pill) return openReactionDetails(Number(pill.dataset.reacts));
-    const btn = e.target.closest("[data-act],[data-download]");
-    const img = e.target.closest("img.rc-img");
-    if (img && img.src) {
-      const v = document.createElement("div");
-      v.className = "rc-viewer";
-      v.innerHTML = `<img src="${img.src}" alt="">`;
-      v.addEventListener("click", () => v.remove());
-      document.body.appendChild(v);
+    const play = e.target.closest("[data-vplay]");
+    if (play) return toggleVoice(play.closest(".rc-voice"));
+    const speed = e.target.closest("[data-vspeed]");
+    if (speed) {
+      const next = { 1: 1.5, 1.5: 2, 2: 1 }[voiceSpeed()];
+      localStorage.setItem("rcVoiceSpeed", String(next));
+      S.el.querySelectorAll(".rc-voice audio").forEach((au) => { au.playbackRate = next; });
+      S.el.querySelectorAll("[data-vspeed]").forEach((b) => { b.textContent = next + "×"; b.setAttribute("aria-label", `Playback speed ${next} times`); });
       return;
     }
+    if (e.target.closest("[data-vwave]")) return;
+    const btn = e.target.closest("[data-act],[data-download]");
+    const img = e.target.closest("img.rc-img");
+    if (img && img.src) return openViewer(img);
     if (!btn) {
       // Phones have no hover: a tap on a message shows its actions.
       const row = e.target.closest(".rc-row");
@@ -807,20 +1146,7 @@
       }
       return;
     }
-    if (btn.dataset.download) {
-      try {
-        const u = await fileBlobUrl(btn.dataset.download);
-        const a = document.createElement("a");
-        a.href = u;
-        a.download = btn.dataset.name || "file";
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-      } catch (err) {
-        toast("File", err.message);
-      }
-      return;
-    }
+    if (btn.dataset.download) return saveFile(btn.dataset.download, btn.dataset.name, btn.dataset.mime);
     const act = btn.dataset.act;
     if (act === "edit") startEdit(Number(btn.dataset.id));
     else if (act === "delete") askDelete(Number(btn.dataset.id));
@@ -1004,6 +1330,10 @@
     if (v050 && !m.unsent) items.push('<button type="button" data-do="reply"><i class="fa-solid fa-reply"></i>Reply</button>');
     if (v050 && !m.unsent) items.push('<button type="button" data-do="forward"><i class="fa-solid fa-share"></i>Forward</button>');
     if (m.content && !m.unsent) items.push('<button type="button" data-do="copy"><i class="fa-regular fa-copy"></i>Copy text</button>');
+    if (m.attachment && !m.unsent) {
+      const kind = /^image\//.test(m.attachment.mime || "") ? "Save image" : /^audio\//.test(m.attachment.mime || "") ? "Save voice message" : "Download";
+      items.push(`<button type="button" data-do="save"><i class="fa-solid fa-download"></i>${kind}</button>`);
+    }
     if (S.features.v050 && m.mine && !m.unsent) items.push('<button type="button" data-do="info"><i class="fa-solid fa-circle-info"></i>Message info</button>');
     if (m.mine && !m.unsent && m.editableFor > 0 && m.content != null) items.push('<button type="button" data-do="edit"><i class="fa-solid fa-pen"></i>Edit</button>');
     items.push('<button type="button" data-do="delete" class="danger"><i class="fa-regular fa-trash-can"></i>Delete</button>');
@@ -1018,6 +1348,7 @@
       else if (d === "info") openInfo(id);
       else if (d === "edit") startEdit(id);
       else if (d === "delete") askDelete(id);
+      else if (d === "save") saveFile(m.attachment.filename, m.attachment.originalName, m.attachment.mime);
       else if (d === "copy") {
         try { await navigator.clipboard.writeText(m.content); toast("Copied", m.content.slice(0, 60)); } catch (err) { hint("Couldn't copy.", true); }
       }
