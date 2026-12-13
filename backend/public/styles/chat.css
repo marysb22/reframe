@@ -147,7 +147,7 @@
 .rc-file-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rc-file-size { font-size: 11.5px; color: var(--rc-muted); }
 .rc-file button { border: 0; background: transparent; color: #027eb5; padding: 0; font-size: 12.5px; font-weight: 500; }
-.rc-img { display: block; max-width: 280px; max-height: 280px; border-radius: 8px; margin: 2px 0 4px; cursor: zoom-in; background: rgba(0, 0, 0, .04); min-width: 60px; min-height: 40px; }
+.rc-img { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-user-drag: none; display: block; max-width: 280px; max-height: 280px; border-radius: 8px; margin: 2px 0 4px; cursor: zoom-in; background: rgba(0, 0, 0, .04); min-width: 60px; min-height: 40px; }
 
 .rc-actions { display: none; position: absolute; top: 50%; transform: translateY(-50%); right: auto; left: -8px; translate: -100% 0; background: #fff; border-radius: 999px; box-shadow: 0 2px 8px rgba(11, 20, 26, .15); padding: 2px; }
 .rc-row:hover .rc-actions, .rc-row:focus-within .rc-actions { display: flex; }
@@ -359,3 +359,11 @@ button.rc-reactor { cursor: pointer; border-radius: 8px; }
 button.rc-reactor:hover { background: #f5f6f6; }
 .rc-reactor-emoji { margin-left: auto; font-size: 22px; line-height: 1; }
 @media (prefers-reduced-motion: reduce) { .rc-reacts.pop, .rc-pop.rc-pop-react { animation: none; } }
+/* Phones / touch screens: the message buttons (react, reply, menu) sit on the
+   bubble's top edge, inside the screen -- beside the bubble they were cut off. */
+@media (max-width: 760px), (hover: none) {
+  .rc-row .rc-actions, .rc-row.mine .rc-actions, .rc-row:not(.mine) .rc-actions { top: auto; bottom: calc(100% - 6px); transform: none; translate: none; z-index: 3; }
+  .rc-row:not(.mine) .rc-actions { left: auto; right: 6px; }
+  .rc-row.mine .rc-actions { left: 6px; right: auto; }
+  .rc-actions button { width: 36px; height: 36px; font-size: 15px; }
+}
