@@ -165,21 +165,55 @@ async function personIds(db, userId) {
 }
 
 const STUDENT_ENTITY_TYPES = [...TRAINEE_ACTIVITY_ENTITY_TYPES, "students", "supervisor_students", "payment_transactions", "student_health_info", "trainee_milestone_progress"];
-const TYPES = { all: null, signins: "signins", changes: "changes" };
-const PAGE = 30;
+const PAGE = 20;
+const DEVICE_DAYS = 30;
+
+/**
+ * "Your devices": each browser + device that signed in to this person's
+ * account in the last DEVICE_DAYS days -- once, with its latest sign-in --
+ * not one line per sign-in. The device in use now comes first, marked; it
+ * is recognised by this sign-in's id in the token, or else by the browser
+ * of the request itself (tokens from before sign-ins were recorded).
+ */
+async function recentDevices(db, { userId, sessionId = null, currentUa = "" }) {
+  const ids = await personIds(db, userId);
+  const { rows } = await db.query(
+    `SELECT id, created_at, JSON_UNQUOTE(JSON_EXTRACT(new_values, '$.userAgent')) AS ua
+       FROM audit_logs
+      WHERE actor_id IN (${ids.map(() => "?").join(",")}) AND action = 'login'
+        AND created_at >= NOW() - INTERVAL ${DEVICE_DAYS} DAY
+      ORDER BY created_at DESC, id DESC
+      LIMIT 2000`,
+    ids
+  );
+  const byName = new Map();
+  let currentName = null;
+  for (const r of rows) {
+    const d = deviceOf(r.ua);
+    if (!d) continue; // sign-ins from before devices were recorded
+    if (sessionId && Number(r.id) === Number(sessionId)) currentName = d.name;
+    if (!byName.has(d.name)) byName.set(d.name, { name: d.name, type: d.type, lastAt: r.created_at });
+  }
+  if (!currentName) { const now = deviceOf(currentUa); if (now) currentName = now.name; }
+  const list = [...byName.values()];
+  if (currentName) {
+    const i = list.findIndex((x) => x.name === currentName);
+    const cur = i >= 0 ? list.splice(i, 1)[0] : { ...deviceOf(currentUa), lastAt: null };
+    list.unshift({ ...cur, current: true });
+  }
+  return list.slice(0, 10);
+}
 
 /**
  * One page of the person's activity. `before` is the cursor returned with
  * the previous page ("YYYY-MM-DD HH:MM:SS|id"). Uses the (actor_id,
  * created_at) index, so it stays quick however long the history gets.
  */
-async function activityPage(db, { userId, sessionId, type = "all", before = null, limit = PAGE }) {
+async function activityPage(db, { userId, before = null, limit = PAGE }) {
   const ids = await personIds(db, userId);
-  const where = [`al.actor_id IN (${ids.map(() => "?").join(",")})`];
-  const params = [...ids];
-  const signinList = SIGN_IN_ACTIONS.concat(SECURITY_ACTIONS);
-  if (type === "signins") { where.push(`al.action IN (${signinList.map(() => "?").join(",")})`); params.push(...signinList); }
-  if (type === "changes") { where.push(`al.action NOT IN (${signinList.map(() => "?").join(",")})`); params.push(...signinList); }
+  // Sign-ins are summed up per device (recentDevices), not listed one by one.
+  const where = [`al.actor_id IN (${ids.map(() => "?").join(",")})`, `al.action NOT IN (${SIGN_IN_ACTIONS.map(() => "?").join(",")})`];
+  const params = [...ids, ...SIGN_IN_ACTIONS];
   if (before) {
     const m = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\|(\d+)$/.exec(String(before));
     if (m) { where.push("(al.created_at < ? OR (al.created_at = ? AND al.id < ?))"); params.push(m[1], m[1], Number(m[2])); }
@@ -188,7 +222,6 @@ async function activityPage(db, { userId, sessionId, type = "all", before = null
   const st = STUDENT_ENTITY_TYPES.map((t) => `'${t}'`).join(",");
   const { rows } = await db.query(
     `SELECT al.id, al.action, al.entity_type, al.entity_id, al.created_at,
-            CASE WHEN al.action = 'login' THEN JSON_UNQUOTE(JSON_EXTRACT(al.new_values, '$.userAgent')) END AS user_agent,
             CASE WHEN al.action = 'switched_group' THEN sg.name ELSE COALESCE(
               st.full_name,
               CASE WHEN al.entity_type = 'user_credentials' AND al.action <> 'login' THEN COALESCE(pa.full_name, ps.full_name, pt.full_name, pd.full_name) END,
@@ -223,14 +256,10 @@ async function activityPage(db, { userId, sessionId, type = "all", before = null
     // Your own account is "you", not a name.
     const aboutMe = ids.includes(Number(r.entity_id)) && (r.entity_type === "user_credentials" || r.action === "profile_updated");
     if (r.subject && (!aboutMe || r.action === "switched_group")) item.subject = r.subject;
-    if (r.action === "login") {
-      item.device = deviceOf(r.user_agent);
-      if (sessionId && Number(r.id) === Number(sessionId)) item.current = true;
-    }
     return item;
   });
   const last = page[page.length - 1];
   return { items, next: more && last ? `${String(last.created_at).slice(0, 19)}|${last.id}` : null };
 }
 
-module.exports = { activityPage, deviceOf, describe, personIds, LABELS, TYPES, SIGN_IN_ACTIONS, SECURITY_ACTIONS };
+module.exports = { activityPage, recentDevices, deviceOf, describe, personIds, LABELS, SIGN_IN_ACTIONS, SECURITY_ACTIONS };

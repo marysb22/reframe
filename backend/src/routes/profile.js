@@ -1694,15 +1694,17 @@ router.get(
   })
 );
 
-// GET /api/profile/activity-log?type=all|signins|changes&before=<cursor>
-// "Your activity" in Settings, for every role: the caller's own sign-ins
-// (with the browser used) and the changes they made, newest first, 30 at a
-// time. Only ever the caller's own -- there is no id parameter.
+// GET /api/profile/activity-log[?before=<cursor>]
+// "Your activity" in Settings, for every role, only ever the caller's own:
+// the devices that signed in lately (each once, the one in use marked) and
+// the changes they made, newest first, 20 at a time. Devices come with the
+// first page only.
 router.get(
   "/activity-log",
   asyncRoute(async (req, res, db) => {
-    const type = ["all", "signins", "changes"].includes(req.query.type) ? req.query.type : "all";
-    const page = await activityLog.activityPage(db, { userId: req.user.id, sessionId: req.user.sessionId, type, before: req.query.before || null });
+    const before = req.query.before || null;
+    const page = await activityLog.activityPage(db, { userId: req.user.id, before });
+    if (!before) page.devices = await activityLog.recentDevices(db, { userId: req.user.id, sessionId: req.user.sessionId, currentUa: req.get("user-agent") });
     res.set("Cache-Control", "no-store");
     res.json(page);
   })
