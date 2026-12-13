@@ -70,12 +70,15 @@ router.post("/login", async (req, res, next) => {
     clearLoginAttempts(req.ip, memberCode);
 
     await pool.query("UPDATE user_credentials SET last_login_at = NOW() WHERE id = ?", [user.id]);
-    await pool.query(
-      "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id) VALUES (?, 'login', 'user_credentials', ?)",
-      [user.id, user.id]
+    // The browser is kept for the person's own "Your activity" page in
+    // Settings (which device signed in, and when). The sign-in row's id
+    // travels in the token as "sid" so that page can mark "This device".
+    const signIn = await pool.query(
+      "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, new_values) VALUES (?, 'login', 'user_credentials', ?, ?)",
+      [user.id, user.id, JSON.stringify({ userAgent: String(req.get("user-agent") || "").slice(0, 400) })]
     );
 
-    const token = jwt.sign({ id: user.id, role: user.role }, config.jwtSecret, {
+    const token = jwt.sign({ id: user.id, role: user.role, sid: signIn.insertId }, config.jwtSecret, {
       expiresIn: config.jwtExpiresIn,
     });
 
@@ -194,7 +197,8 @@ router.post(
       "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, new_values) VALUES (?, 'switched_group', 'user_credentials', ?, ?)",
       [req.user.id, accountId, JSON.stringify({ groupId: target.groupId })]
     );
-    const token = jwt.sign({ id: acc.id, role: acc.role }, config.jwtSecret, { expiresIn: config.jwtExpiresIn });
+    // Same sign-in, another Group: it keeps its "This device" marker.
+    const token = jwt.sign({ id: acc.id, role: acc.role, ...(req.user.sessionId ? { sid: req.user.sessionId } : {}) }, config.jwtSecret, { expiresIn: config.jwtExpiresIn });
     res.json({
       token,
       user: {

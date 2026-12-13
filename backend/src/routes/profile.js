@@ -45,6 +45,7 @@ const {
   recordAcceptance,
 } = require("../utils/trainingMaterialsNotice");
 
+const activityLog = require("../utils/activityLog");
 const router = express.Router();
 
 router.use(requireAuth);
@@ -1690,6 +1691,20 @@ router.get(
       [req.user.id, weekStart, weekEnd]
     );
     res.json(rows);
+  })
+);
+
+// GET /api/profile/activity-log?type=all|signins|changes&before=<cursor>
+// "Your activity" in Settings, for every role: the caller's own sign-ins
+// (with the browser used) and the changes they made, newest first, 30 at a
+// time. Only ever the caller's own -- there is no id parameter.
+router.get(
+  "/activity-log",
+  asyncRoute(async (req, res, db) => {
+    const type = ["all", "signins", "changes"].includes(req.query.type) ? req.query.type : "all";
+    const page = await activityLog.activityPage(db, { userId: req.user.id, sessionId: req.user.sessionId, type, before: req.query.before || null });
+    res.set("Cache-Control", "no-store");
+    res.json(page);
   })
 );
 

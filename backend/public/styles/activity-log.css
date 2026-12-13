@@ -1,0 +1,61 @@
+/* "Your activity" in Settings (scripts/activity-log.js). Uses each
+   dashboard's own colour variables, with safe fallbacks. */
+.al-card { margin-top: 20px; }
+.al-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+.al-title { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.al-title-ic { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 11px; background: var(--primary-soft, rgba(46, 125, 120, .1)); color: var(--primary, #2e7d78); font-size: 15px; }
+.al-title h2 { margin: 0; font-size: 15.5px; font-weight: 700; color: var(--text, #16211f); line-height: 1.3; }
+.al-title p { margin: 3px 0 0; font-size: 12.5px; color: var(--muted, #5d6c6a); line-height: 1.45; }
+
+.al-tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 11px; background: var(--border-soft, #eef2f1); }
+.al-tabs > button { height: 32px; padding: 0 13px; margin: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted, #5d6c6a); font: 600 12.5px/1 inherit; font-family: inherit; cursor: pointer; white-space: nowrap; box-shadow: none; width: auto; }
+.al-tabs > button[aria-selected="true"] { background: var(--surface, #fff); color: var(--text, #16211f); box-shadow: 0 1px 2px rgba(15, 27, 30, .1); }
+.al-tabs > button:focus-visible { outline: 2px solid var(--primary, #2e7d78); outline-offset: 1px; }
+
+.al-note { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 10px 13px; border-radius: 10px; background: rgba(194, 122, 20, .08); color: var(--text, #16211f); font-size: 12.5px; }
+.al-note[hidden] { display: none; }
+.al-note > i { color: #c27a14; }
+.al-link { all: unset; color: var(--primary, #2e7d78); font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.al-link:focus-visible { outline: 2px solid var(--primary, #2e7d78); outline-offset: 2px; border-radius: 3px; }
+
+.al-day + .al-day { margin-top: 6px; }
+.al-day-h { margin: 0; padding: 10px 2px 6px; background: var(--surface, #fff); font-size: 12px; font-weight: 700; letter-spacing: .02em; color: var(--muted, #5d6c6a); border-bottom: 1px solid var(--border, #e4e9e7); }
+.al-list { list-style: none; margin: 0; padding: 0; }
+.al-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 11px 2px; border-bottom: 1px solid var(--border-soft, #eef2f1); }
+.al-row:last-child { border-bottom: 0; }
+.al-ic { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--surface-2, #f4f7f6); color: var(--muted, #5d6c6a); font-size: 13px; }
+.al-signin .al-ic { background: rgba(46, 125, 120, .1); color: var(--primary, #2e7d78); }
+.al-security .al-ic { background: rgba(194, 122, 20, .12); color: #b06c0f; }
+.al-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.al-text { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-size: 13.5px; font-weight: 600; color: var(--text, #16211f); line-height: 1.35; }
+.al-sub { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted, #5d6c6a); line-height: 1.35; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.al-sub i { font-size: 11.5px; opacity: .8; }
+.al-now { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 10px; background: rgba(31, 138, 76, .1); color: #1f7a45; font-size: 11px; font-weight: 700; }
+.al-now::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.al-time { font-size: 12.5px; color: var(--faint, #8b9997); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.al-foot { display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; padding-top: 14px; }
+.al-foot:empty { display: none; }
+.al-more { height: 36px; padding: 0 18px; margin: 0; width: auto; border: 1px solid var(--border, #e4e9e7); border-radius: 10px; background: var(--surface, #fff); color: var(--text, #16211f); font: 600 13px/1 inherit; font-family: inherit; cursor: pointer; box-shadow: none; }
+.al-more:hover:not(:disabled) { background: var(--surface-2, #f4f7f6); }
+.al-more:disabled { opacity: .6; cursor: default; }
+.al-end { font-size: 12px; color: var(--faint, #8b9997); }
+.al-err { width: 100%; text-align: center; font-size: 12.5px; color: #b42318; }
+
+.al-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 34px 12px; text-align: center; color: var(--muted, #5d6c6a); font-size: 13px; }
+.al-empty > i { font-size: 22px; opacity: .55; }
+.al-empty b { color: var(--text, #16211f); font-weight: 600; }
+
+.al-skel li { display: grid; grid-template-columns: 34px 1fr; gap: 12px; align-items: center; padding: 11px 2px; border-bottom: 1px solid var(--border-soft, #eef2f1); }
+.al-skel li span { height: 12px; border-radius: 6px; background: linear-gradient(90deg, var(--border-soft, #eef2f1) 25%, var(--surface-2, #f7f9f8) 50%, var(--border-soft, #eef2f1) 75%); background-size: 200% 100%; animation: al-shim 1.3s linear infinite; }
+.al-skel li span:first-child { width: 34px; height: 34px; border-radius: 50%; }
+.al-skel li span:last-child { width: 55%; }
+@keyframes al-shim { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .al-skel li span { animation: none; } }
+
+@media (max-width: 640px) {
+  .al-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+  .al-tabs > button { height: auto; min-height: 34px; padding: 6px 4px; white-space: normal; line-height: 1.2; text-align: center; }
+  .al-row { grid-template-columns: 30px minmax(0, 1fr) auto; gap: 10px; }
+  .al-ic { width: 30px; height: 30px; font-size: 12px; }
+}
