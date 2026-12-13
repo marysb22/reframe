@@ -1878,40 +1878,72 @@
         .tr-title { color: var(--muted); font-size: 12px; }
         .tr-hours { color: var(--muted); font-size: 12px; font-weight: 600; }
 
+        /* ---- Record page (trainee / ToT profile): fixed left column with
+           who they are, right column with one stat strip, tabs, and the
+           only scrolling area. No card grids. ---------------------------- */
+        .modal-box.rec { max-width: 1180px; width: 96vw; height: 88vh; max-height: 88vh; padding: 0; display: grid; grid-template-columns: 300px minmax(0, 1fr); overflow: hidden; }
+        .modal-box.rec .close-modal { z-index: 3; top: 16px; right: 16px; }
+        .rec-side { background: var(--surface-2); border-right: 1px solid var(--border); padding: 26px 22px; overflow-y: auto; }
+        .rec-id { display: flex; gap: 12px; align-items: center; }
+        .rec-avatar { width: 52px; height: 52px; border-radius: 15px; background: linear-gradient(135deg, var(--primary-light), var(--primary-dark)); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 18px; overflow: hidden; flex: none; }
+        .rec-avatar img { width: 100%; height: 100%; object-fit: cover; }
+        .rec-name { font-size: 17px; font-weight: 700; color: var(--ink); line-height: 1.25; letter-spacing: -.01em; overflow-wrap: anywhere; }
+        .rec-role { font-size: 12px; color: var(--primary); font-weight: 600; margin-top: 2px; }
+        .rec-h { font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--faint); margin: 24px 0 10px; }
+        .rec-dl { display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 8px 10px; margin: 0; font-size: 13px; }
+        .rec-dl dt { color: var(--muted); }
+        .rec-dl dd { margin: 0; color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
+        .rec-tl-top { display: flex; justify-content: space-between; font-size: 13px; color: var(--text); }
+        .rec-tl-top b { font-weight: 600; }
+        .rec-tl-top span { color: var(--muted); font-variant-numeric: tabular-nums; }
+        .rec-tl-dates { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--faint); margin-top: 6px; }
+        .rec-seg { display: flex; height: 8px; border-radius: 99px; overflow: hidden; background: var(--border-soft); gap: 2px; }
+        .rec-seg i { display: block; height: 100%; }
+        .rec-types { list-style: none; margin: 10px 0 0; padding: 0; font-size: 13px; }
+        .rec-types li { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
+        .rec-types li span { flex: 1; color: var(--text); }
+        .rec-types li b { font-variant-numeric: tabular-nums; font-weight: 600; }
+        .rec-dot { width: 8px; height: 8px; border-radius: 3px; flex: none; }
+        .rec-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+        .rec-stats { display: flex; padding: 22px 64px 18px 28px; border-bottom: 1px solid var(--border-soft); }
+        .rec-stat { flex: 1; min-width: 0; padding: 0 18px; border-left: 1px solid var(--border-soft); }
+        .rec-stat:first-child { padding-left: 0; border-left: none; }
+        .rec-stat label { display: block; margin: 0; font-size: 12px; color: var(--muted); font-weight: 500; }
+        .rec-stat .v { font-size: 22px; font-weight: 700; color: var(--ink); margin-top: 3px; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+        .rec-stat .v small { font-size: 12.5px; font-weight: 600; color: var(--muted); margin-left: 2px; letter-spacing: 0; }
+        .rec-stat .s { font-size: 11.5px; color: var(--faint); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .rec-main .tabs { padding: 0 28px; margin: 0; gap: 22px; border-bottom: 1px solid var(--border); flex-wrap: nowrap; overflow-x: auto; }
+        .rec-main .tab-btn { padding: 13px 0 11px; border-radius: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; font-size: 13px; }
+        .rec-main .tab-btn:hover { background: none; color: var(--ink); }
+        .rec-main .tab-btn.active { background: none; color: var(--ink); border-bottom-color: var(--primary); }
+        .rec-content { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 28px 28px; }
+        .rec-note { font-size: 12px; color: var(--muted); margin: 0 0 12px; }
+        .rec-note i { color: var(--faint); margin-right: 4px; }
+        .rec-content .pf-section-head { margin-bottom: 10px; align-items: center; }
+        .rec-content .pf-section-head h4 { font-size: 14px; }
+        .rec-content .pf-table td { padding: 9px 12px; }
+        .rec-content .pf-table tr.pf-month td { padding: 6px 12px; }
+        .rec-content .pf-tl-item { border: none; border-bottom: 1px solid var(--border-soft); border-radius: 0; padding: 12px 2px; margin: 0; gap: 12px; }
+        .rec-content .pf-tl-icon { width: 32px; height: 32px; border-radius: 9px; font-size: 13px; }
+        .rec-content .pf-tl-month { margin: 16px 0 2px; }
+        .rec-by .tr-person { flex-wrap: nowrap; white-space: nowrap; margin-right: 0; display: flex; }
+        .rec-inline { display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: 13px; color: var(--muted); padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+        .rec-inline b { color: var(--ink); font-variant-numeric: tabular-nums; }
+        @media (max-width: 860px) {
+            .modal-box.rec { grid-template-columns: 1fr; height: auto; max-height: 92vh; overflow-y: auto; }
+            .rec-side { border-right: none; border-bottom: 1px solid var(--border); overflow: visible; }
+            .rec-content { overflow: visible; }
+            .rec-stats { flex-wrap: wrap; row-gap: 14px; padding-right: 28px; }
+            .rec-stat { flex: 1 1 40%; }
+            .rec-stat:nth-child(3) { padding-left: 0; border-left: none; }
+        }
+
         /* ---- Trainee / ToT profile (Master Trainer) ---------------------- */
-        .modal-box.profile { max-width: 1060px; padding: 0; }
-        .modal-box.profile .close-modal { z-index: 2; }
-        .pf-hero { display: flex; gap: 18px; align-items: center; padding: 28px 56px 24px 32px; background: linear-gradient(135deg, #E6F1F0 0%, #F6FAF9 65%); border-bottom: 1px solid var(--border-soft); border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
-        .pf-avatar { width: 68px; height: 68px; border-radius: 20px; background: linear-gradient(135deg, var(--primary-light), var(--primary-dark)); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 23px; overflow: hidden; flex: none; box-shadow: 0 8px 20px rgba(46, 125, 120, .25); }
-        .pf-avatar img { width: 100%; height: 100%; object-fit: cover; }
-        .pf-eyebrow { font-size: 11.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--primary); }
-        .pf-name { margin: 2px 0 0; font-size: 23px; font-weight: 700; color: var(--ink); letter-spacing: -.01em; }
-        .pf-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-        .pf-chip { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: #fff; border: 1px solid var(--border); color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
-        .pf-chip i { color: var(--primary); font-size: 11px; }
-        .pf-body { padding: 22px 32px 30px; }
-        .pf-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
-        .pf-kpi { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 15px 16px; min-width: 0; }
-        .pf-kpi.main { background: linear-gradient(135deg, var(--primary) 0%, var(--primary-dark) 100%); color: #fff; border: none; box-shadow: 0 10px 24px rgba(33, 94, 90, .22); }
-        .pf-kpi label { display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); margin: 0; }
-        .pf-kpi.main label { color: rgba(255, 255, 255, .78); }
-        .pf-kpi .v { font-size: 26px; font-weight: 700; color: var(--ink); margin-top: 6px; line-height: 1.1; font-variant-numeric: tabular-nums; }
-        .pf-kpi.main .v { color: #fff; font-size: 32px; }
-        .pf-kpi .v small { font-size: 13px; font-weight: 600; opacity: .7; margin-left: 3px; }
-        .pf-kpi .sub { font-size: 12px; color: var(--muted); margin-top: 7px; line-height: 1.5; }
-        .pf-kpi.main .sub { color: rgba(255, 255, 255, .9); }
-        .pf-kpi .sub b { font-weight: 700; }
         .pf-bar { height: 6px; border-radius: 99px; background: var(--border-soft); overflow: hidden; margin-top: 9px; display: flex; }
         .pf-bar i { display: block; height: 100%; background: var(--primary); }
-        .pf-kpi.main .pf-bar { background: rgba(255, 255, 255, .22); }
-        .pf-kpi.main .pf-bar i { background: #fff; }
-        .pf-kpi.main .pf-bar i + i { background: rgba(255, 255, 255, .6); }
-        .pf-kpi.main .pf-bar i + i + i { background: rgba(255, 255, 255, .35); }
         .pf-section-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin: 2px 0 12px; }
         .pf-section-head h4 { margin: 0; font-size: 15px; color: var(--ink); }
         .pf-section-head p { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); }
-        .pf-rules { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border-soft); border-radius: var(--radius-sm); padding: 9px 12px; margin-bottom: 12px; }
-        .pf-rules b { color: var(--text); font-weight: 600; }
         .pf-table-wrap { border: 1px solid var(--border); border-radius: var(--radius-md); overflow: auto; }
         .pf-table { width: 100%; border-collapse: collapse; font-size: 13px; }
         .pf-table th { background: var(--surface-2); text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--faint); font-weight: 700; padding: 10px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
@@ -1952,9 +1984,7 @@
         .pf-tl-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; }
         .pf-tl-hours { font-weight: 700; font-size: 14px; color: var(--ink); white-space: nowrap; font-variant-numeric: tabular-nums; }
         .pf-tl-hours.zero { color: var(--faint); font-weight: 500; }
-        .pf-received { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 22px; }
-        @media (max-width: 860px) { .pf-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pf-received { grid-template-columns: 1fr; } }
-        @media (max-width: 640px) { .pf-hero, .pf-body { padding-left: 18px; padding-right: 18px; } .pf-hero { padding-right: 48px; } .pf-table .hide-sm { display: none; } .pf-kpis { grid-template-columns: 1fr 1fr; } }
+        @media (max-width: 640px) { .pf-table .hide-sm { display: none; } }
 
         .modal-box.notice-modal {
             max-width: 760px;
@@ -5145,29 +5175,27 @@
 
     <!-- ToT DETAIL MODAL -->
     <div class="modal-overlay" id="totModal">
-        <div class="modal-box wide profile">
+        <div class="modal-box rec">
             <button class="close-modal" onclick="closeModal('totModal')">&times;</button>
-            <div class="pf-hero" id="totHero"></div>
-            <div class="pf-body">
-                <div class="pf-kpis" id="totKpis"></div>
-                <div class="progress-grid" id="totTraining" style="display:none;margin-bottom:16px;"></div>
+            <aside class="rec-side" id="totSide"></aside>
+            <section class="rec-main">
+                <div class="rec-stats" id="totStats"></div>
                 <div class="tabs" id="totTabs"></div>
-                <div id="totPanels"></div>
-            </div>
+                <div class="rec-content" id="totPanels"></div>
+            </section>
         </div>
     </div>
 
     <!-- TRAINEE DETAIL MODAL (read-only) -->
     <div class="modal-overlay" id="traineeModal">
-        <div class="modal-box wide profile">
+        <div class="modal-box rec">
             <button class="close-modal" onclick="closeModal('traineeModal')">&times;</button>
-            <div class="pf-hero" id="trHero"></div>
-            <div class="pf-body">
-                <div class="pf-kpis" id="trKpis"></div>
-                <div class="progress-grid" id="trTraining" style="display:none;margin-bottom:16px;"></div>
+            <aside class="rec-side" id="trSide"></aside>
+            <section class="rec-main">
+                <div class="rec-stats" id="trStats"></div>
                 <div class="tabs" id="trTabs"></div>
-                <div id="trPanels"></div>
-            </div>
+                <div class="rec-content" id="trPanels"></div>
+            </section>
         </div>
     </div>
 
@@ -5182,7 +5210,7 @@
     <script src="scripts/assignments-v2.js?v=20261212"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
-    <script src="scripts/guest-providers.js?v=20261214"></script>
+    <script src="scripts/guest-providers.js?v=20261215"></script>
     <script src="scripts/trainer-space.js?v=20261208"></script>
     <script src="scripts/charts.js?v=20261104"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.1/socket.io.min.js"></script>
@@ -6334,24 +6362,39 @@
             const h = Math.floor(m / 60), r = m % 60;
             return h ? `${h} h${r ? ` ${r} min` : ""}` : `${r} min`;
         }
-        function pfHero(person, eyebrow, chips) {
-            return `<div class="pf-avatar">${avatarInnerHtml(person)}</div>
-              <div style="min-width:0;">
-                <div class="pf-eyebrow">${escapeHtml(eyebrow)}</div>
-                <h3 class="pf-name" dir="auto">${escapeHtml(person.full_name || "")}</h3>
-                <div class="pf-chips">${chips.filter(Boolean).map(([icon, text]) => `<span class="pf-chip"><i class="fa fa-${icon}"></i><span dir="auto">${escapeHtml(String(text))}</span></span>`).join("")}</div>
-              </div>`;
+        const REC_COLORS = ["var(--primary)", "#7C5CD6", "#2563a8", "#B5730F", "#B3372E", "#5D6C6A"];
+        const recColor = (code, i) => (code === "training" ? REC_COLORS[0] : code === "supervision" ? REC_COLORS[1] : REC_COLORS[2 + (i % 4)]);
+        function recTypeDot(code, label) {
+            return `<span style="display:inline-flex;align-items:center;gap:5px;"><i class="rec-dot" style="background:${recColor(code, 0)}"></i>${escapeHtml(label || code || "")}</span>`;
         }
-        function pfKpi(label, value, sub, opts = {}) {
-            return `<div class="pf-kpi ${opts.main ? "main" : ""}"><label>${label}</label><div class="v">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ""}${opts.bar || ""}</div>`;
+        function recSide(person, role, sections) {
+            return `<div class="rec-id"><div class="rec-avatar">${avatarInnerHtml(person)}</div>
+                <div style="min-width:0;"><div class="rec-name" dir="auto">${escapeHtml(person.full_name || "")}</div><div class="rec-role">${escapeHtml(role)}</div></div></div>
+              ${sections.filter((s) => s && s.html).map((s) => `<div class="rec-h">${s.title}</div>${s.html}`).join("")}`;
         }
-        function pfBar(parts) {
-            const total = parts.reduce((s, p) => s + Math.max(0, p), 0);
-            if (!total) return '<div class="pf-bar"></div>';
-            return `<div class="pf-bar">${parts.filter((p) => p > 0).map((p) => `<i style="width:${(p / total) * 100}%"></i>`).join("")}</div>`;
+        // rows: [label, already-escaped value]; empty values are skipped
+        function recDl(rows) {
+            return `<dl class="rec-dl">${rows.filter((r) => r && r[1] != null && r[1] !== "").map(([k, v]) => `<dt>${k}</dt><dd dir="auto">${v}</dd>`).join("")}</dl>`;
         }
-        function pfPctBar(pct) {
-            return `<div class="pf-bar"><i style="width:${Math.max(0, Math.min(100, Number(pct) || 0))}%"></i></div>`;
+        function recTraining(p) {
+            if (!p.trainingStartDate) return "";
+            const s = Date.parse(p.trainingStartDate), e = Date.parse(p.trainingEndDate || "");
+            const pct = e > s ? Math.max(0, Math.min(100, Math.round(((Date.now() - s) / (e - s)) * 100))) : 0;
+            return `<div class="rec-tl-top"><b>${formatTrainingStatus(p.trainingStatus, p.trainingYear)}</b><span>${p.trainingDurationYears ? `${p.trainingDurationYears} yrs · ` : ""}${pct}%</span></div>
+              <div class="pf-bar"><i style="width:${pct}%"></i></div>
+              <div class="rec-tl-dates"><span>${pfDate(p.trainingStartDate)}</span><span>${pfDate(p.trainingEndDate)}</span></div>`;
+        }
+        // parts: [{code,label,hours}]
+        function recHoursByType(parts) {
+            const shown = parts.filter((p) => Number(p.hours) > 0);
+            const total = shown.reduce((s, p) => s + Number(p.hours), 0);
+            if (!total) return '<div class="rec-note" style="margin:0;">No hours yet.</div>';
+            return `<div class="rec-seg">${shown.map((p, i) => `<i style="width:${(p.hours / total) * 100}%;background:${recColor(p.code, i)}"></i>`).join("")}</div>
+              <ul class="rec-types">${shown.map((p, i) => `<li><i class="rec-dot" style="background:${recColor(p.code, i)}"></i><span>${escapeHtml(p.label)}</span><b>${pfHours(p.hours)} h</b></li>`).join("")}</ul>`;
+        }
+        // items: [label, valueHtml, subText]
+        function recStats(items) {
+            return items.map(([label, value, sub]) => `<div class="rec-stat"><label>${label}</label><div class="v">${value}</div>${sub ? `<div class="s" title="${String(sub).replace(/<[^>]+>/g, "")}">${sub}</div>` : ""}</div>`).join("");
         }
         // rows: [{date, hours, ...}] newest first; head: [{label, cls}]; cells(row) -> "<td>..."
         function pfHoursTable(rows, head, cells, total) {
@@ -6393,31 +6436,26 @@
             if (!data) return;
             currentTot = data;
             const t = data.trainer;
-            document.getElementById("totHero").innerHTML = pfHero(t, "Trainer in Training", [
-                ["id-badge", t.member_code],
-                t.email && ["envelope", t.email],
-                t.phone && ["phone", t.phone],
-                ["users", `${data.students.length} trainee${data.students.length === 1 ? "" : "s"}`],
-            ]);
-
             const s = data.stats;
             const r = data.trainingReceived || {};
             const delivered = splitHoursByType(data.hoursByType || []);
             const activities = Number(s.training_sessions || 0) + Number(s.supervision_sessions || 0);
-            document.getElementById("totKpis").innerHTML = [
-                pfKpi("Hours delivered", `${pfHours(delivered.total)}<small>h</small>`,
-                    delivered.parts.filter((p) => p.hours > 0 || p.code === "training").map((p) => `${escapeHtml(p.label)} <b>${pfHours(p.hours)} h</b>`).join(" &middot; "),
-                    { main: true, bar: pfBar(delivered.parts.map((p) => p.hours)) }),
-                pfKpi("Hours received from you", `${pfHours(r.totalHours)}<small>h</small>`,
-                    `${r.sessionsAttended || 0} attended${r.sessionsMissed ? ` &middot; ${r.sessionsMissed} missed` : ""}${r.adjustmentHours ? ` &middot; ${pfHours(r.adjustmentHours)} h manual` : ""}`,
-                    { bar: r.attendanceRate == null ? "" : pfPctBar(r.attendanceRate) }),
-                pfKpi("Activities", activities,
-                    `Training <b>${s.training_sessions || 0}</b> &middot; Supervision <b>${s.supervision_sessions || 0}</b>`),
-                pfKpi("Assignments", `${s.assignments_completed || 0}<small>/ ${s.assignments_total || 0}</small>`,
-                    `Evaluations <b>${s.evaluation_count || 0}</b> &middot; Meetings <b>${s.meeting_count || 0}</b>`,
-                    { bar: s.assignments_total ? pfPctBar((100 * s.assignments_completed) / s.assignments_total) : "" }),
-            ].join("");
-            renderTrainingInfo("totTraining", data.trainer);
+            document.getElementById("totSide").innerHTML = recSide(t, "Trainer in Training", [
+                { title: "Details", html: recDl([
+                    ["ID", escapeHtml(t.member_code || "")],
+                    ["Email", escapeHtml(t.email || "")],
+                    ["Phone", escapeHtml(t.phone || "")],
+                    ["Trainees", String(data.students.length)],
+                ]) },
+                { title: "Training", html: recTraining(t) },
+                { title: "Hours delivered by type", html: recHoursByType(delivered.parts) },
+            ]);
+            document.getElementById("totStats").innerHTML = recStats([
+                ["Hours delivered", `${pfHours(delivered.total)}<small>h</small>`, "This Group's trainees"],
+                ["Received from you", `${pfHours(r.totalHours)}<small>h</small>`, `${r.sessionsAttended || 0} attended${r.sessionsMissed ? ` · ${r.sessionsMissed} missed` : ""}`],
+                ["Activities", activities, `${s.training_sessions || 0} training · ${s.supervision_sessions || 0} supervision`],
+                ["Assignments", `${s.assignments_completed || 0}<small>/${s.assignments_total || 0}</small>`, `${s.evaluation_count || 0} evaluations · ${s.meeting_count || 0} meetings`],
+            ]);
 
             totActiveTab = "hours";
             renderTotTabs();
@@ -6440,24 +6478,23 @@
             };
             c.innerHTML = `
               <div class="pf-section-head"><div>
-                <h4>Hours delivered &mdash; ${pfHours(delivered.total)} h</h4>
-                <p>Only this Group's trainees. A Group Session counts once for the trainer, however many trainees attended; on a day with several trainers each gets their own minutes.</p>
+                <h4>Hours delivered, session by session</h4>
               </div></div>
+              <p class="rec-note"><i class="fa fa-info-circle"></i>This Group's trainees only · a Group Session counts once · on a shared day each trainer gets their own minutes</p>
               ${rows.length ? pfHoursTable(rows,
-                [{ label: "Date" }, { label: "Activity" }, { label: "Type", cls: "hide-sm" }, { label: "Delivered to" }, { label: "Hours", cls: "num" }],
+                [{ label: "Date" }, { label: "Activity" }, { label: "Delivered to" }, { label: "Hours", cls: "num" }],
                 (d) => `<td class="nowrap">${pfDate(d.date)}${d.time ? `<div class="m">${escapeHtml(d.time)}</div>` : ""}</td>
-                       <td><div class="t" dir="auto">${escapeHtml(d.title || (d.source === "adjustment" ? "Hour adjustment" : "Training activity"))}</div>${d.note ? `<div class="m" dir="auto">${escapeHtml(d.note)}</div>` : ""}</td>
-                       <td class="hide-sm">${pfTypeTag(d.type, label.get(d.type) || d.type)}</td>
+                       <td><div class="t" dir="auto">${escapeHtml(d.title || (d.source === "adjustment" ? "Hour adjustment" : "Training activity"))}</div><div class="m">${recTypeDot(d.type, label.get(d.type) || d.type)}</div>${d.note ? `<div class="m" dir="auto">${escapeHtml(d.note)}</div>` : ""}</td>
                        <td>${sourceText(d)}</td>`,
                 delivered.total) : '<p class="empty-state">No delivered hours yet.</p>'}
-              <div class="pf-section-head" style="margin-top:26px;"><div>
-                <h4>Training received from you &mdash; ${pfHours(r.totalHours)} h</h4>
-                <p>Present = the full session &middot; Partial = the minutes attended &middot; Absent = 0. Every session is listed under <a href="#" onclick="switchTotTab('training');return false;">Training Provided</a>.</p>
-              </div></div>
-              <div class="pf-received">
-                ${pfKpi("From sessions", `${pfHours(r.sessionHours)}<small>h</small>`, `${r.sessionsAttended || 0} attended${r.sessionsMissed ? ` &middot; ${r.sessionsMissed} missed` : ""}`)}
-                ${pfKpi("Manual adjustments", `${pfHours(r.adjustmentHours)}<small>h</small>`, "Added by hand, with a reason")}
-                ${pfKpi("Attendance rate", r.attendanceRate == null ? "&mdash;" : `${r.attendanceRate}<small>%</small>`, "Of the sessions you logged", { bar: r.attendanceRate == null ? "" : pfPctBar(r.attendanceRate) })}
+              <div class="pf-section-head" style="margin-top:24px;"><div><h4>Training received from you</h4></div>
+                <a href="#" class="pf-filter" onclick="switchTotTab('training');return false;">See every session</a></div>
+              <div class="rec-inline">
+                <span>Total <b>${pfHours(r.totalHours)} h</b></span>
+                <span>From sessions <b>${pfHours(r.sessionHours)} h</b></span>
+                <span>Manual <b>${pfHours(r.adjustmentHours)} h</b></span>
+                <span>Attended <b>${r.sessionsAttended || 0}</b>${r.sessionsMissed ? ` · missed <b>${r.sessionsMissed}</b>` : ""}</span>
+                <span>Rate <b>${r.attendanceRate == null ? "—" : r.attendanceRate + "%"}</b></span>
               </div>`;
         }
 
@@ -7892,27 +7929,27 @@
             if (!data) return;
             currentTrainee = data;
             const st = data.student;
-            document.getElementById("trHero").innerHTML = pfHero(st, "Trainee", [
-                ["id-badge", st.member_code],
-                ["layer-group", st.cohort_name || "No cohort"],
-                st.current_year && ["graduation-cap", `Year ${st.current_year}`],
-                ["chalkboard-teacher", data.tots.length ? `ToT: ${data.tots.map((t) => t.full_name).join(", ")}` : "No ToT assigned"],
-                st.email && ["envelope", st.email],
-            ]);
             const h = data.hours || { total: 0, byType: [] };
             const a = data.assignments || { total: 0, completed: 0 };
             const activities = Number(h.trainingSessions || 0) + Number(h.supervisionSessions || 0);
-            document.getElementById("trKpis").innerHTML = [
-                pfKpi("Total hours", `${pfHours(h.total)}<small>h</small>`,
-                    h.byType.map((t) => `${escapeHtml(t.label)} <b>${pfHours(t.hours)} h</b>`).join(" &middot; "),
-                    { main: true, bar: pfBar(h.byType.map((t) => t.hours)) }),
-                pfKpi("Attendance", h.attendanceRate == null ? "&mdash;" : `${Math.round(h.attendanceRate)}<small>%</small>`,
-                    "Present or partial, of every marked session", { bar: h.attendanceRate == null ? "" : pfPctBar(h.attendanceRate) }),
-                pfKpi("Activities", activities, `Training <b>${h.trainingSessions || 0}</b> &middot; Supervision <b>${h.supervisionSessions || 0}</b>`),
-                pfKpi("Assignments", `${a.completed}<small>/ ${a.total}</small>`, a.total ? `${Math.round((100 * a.completed) / a.total)}% completed` : "None yet",
-                    { bar: a.total ? pfPctBar((100 * a.completed) / a.total) : "" }),
-            ].join("");
-            renderTrainingInfo("trTraining", data.student);
+            document.getElementById("trSide").innerHTML = recSide(st, "Trainee", [
+                { title: "Details", html: recDl([
+                    ["ID", escapeHtml(st.member_code || "")],
+                    ["Cohort", escapeHtml(st.cohort_name || "—")],
+                    ["Year", st.current_year ? `Year ${st.current_year}` : ""],
+                    ["ToT", data.tots.length ? data.tots.map((t) => escapeHtml(t.full_name)).join("<br>") : "Not assigned"],
+                    ["Email", escapeHtml(st.email || "")],
+                    ["Phone", escapeHtml(st.phone || "")],
+                ]) },
+                { title: "Training", html: recTraining(st) },
+                { title: "Hours by type", html: recHoursByType(h.byType) },
+            ]);
+            document.getElementById("trStats").innerHTML = recStats([
+                ["Total hours", `${pfHours(h.total)}<small>h</small>`, "All hour types"],
+                ["Attendance", h.attendanceRate == null ? "&mdash;" : `${Math.round(h.attendanceRate)}<small>%</small>`, "Present or partial"],
+                ["Activities", activities, `${h.trainingSessions || 0} training · ${h.supervisionSessions || 0} supervision`],
+                ["Assignments", `${a.completed}<small>/${a.total}</small>`, a.total ? `${Math.round((100 * a.completed) / a.total)}% completed` : "None yet"],
+            ]);
             trActiveTab = "hours";
             trHoursAll = false;
             trRecordFilter = "all";
@@ -7956,22 +7993,20 @@
             };
             c.innerHTML = `
               <div class="pf-section-head">
-                <div><h4>Hours breakdown &mdash; ${pfHours(h.total)} h</h4>
-                  <p>Exactly what the trainee sees on their own dashboard, session by session.</p></div>
+                <div><h4>Hours, session by session</h4></div>
                 <div class="pf-filters">
                   <button class="pf-filter ${trHoursAll ? "" : "active"}" onclick="trHoursAll=false;renderTraineePanel()">Counted hours</button>
                   <button class="pf-filter ${trHoursAll ? "active" : ""}" onclick="trHoursAll=true;renderTraineePanel()">All sessions${hidden ? ` (+${hidden} at 0 h)` : ""}</button>
                 </div>
               </div>
-              <div class="pf-rules"><span><b>Present</b> = the full session</span><span><b>Partial</b> = the minutes attended</span><span><b>Absent / not marked / cancelled</b> = 0 h</span><span><b>Group Session</b> = its full length for every trainee present</span></div>
+              <p class="rec-note"><i class="fa fa-info-circle"></i>Present = the full session · Partial = the minutes attended · Absent, not marked or cancelled = 0 h</p>
               ${rows.length ? pfHoursTable(rows,
-                [{ label: "Date" }, { label: "Activity" }, { label: "Type", cls: "hide-sm" }, { label: "Attendance" }, { label: "Delivered by", cls: "hide-sm" }, { label: "Hours", cls: "num" }],
+                [{ label: "Date" }, { label: "Activity" }, { label: "Attendance" }, { label: "Delivered by", cls: "hide-sm" }, { label: "Hours", cls: "num" }],
                 (d) => `<td class="nowrap">${pfDate(d.date)}${d.time ? `<div class="m">${escapeHtml(d.time)}</div>` : ""}</td>
                        <td><div class="t" dir="auto">${escapeHtml(d.title || (d.source === "adjustment" ? "Hour adjustment" : d.source === "legacy" ? "Recorded hours" : "Session"))}</div>
-                           <div class="m" dir="auto">${d.durationMinutes && d.source === "session" ? pfDuration(d.durationMinutes) : ""}${d.note ? escapeHtml(d.note) : ""}</div></td>
-                       <td class="hide-sm">${pfTypeTag(d.type, d.typeLabel)}</td>
+                           <div class="m">${recTypeDot(d.type, d.typeLabel)}${d.durationMinutes && d.source === "session" ? ` · ${pfDuration(d.durationMinutes)}` : ""}</div>${d.note ? `<div class="m" dir="auto">${escapeHtml(d.note)}</div>` : ""}</td>
                        <td>${attCell(d)}</td>
-                       <td class="hide-sm">${GuestProviders.trainersHtml(d) || "&mdash;"}</td>`,
+                       <td class="hide-sm rec-by">${GuestProviders.trainersHtml(d) || "&mdash;"}</td>`,
                 h.total) : '<p class="empty-state">No hours yet.</p>'}`;
         }
 
@@ -8039,7 +8074,7 @@
             }).join("");
             c.innerHTML = `
               <div class="pf-section-head">
-                <div><h4>Activity</h4><p>Sessions with their attendance and hours, assignments and evaluations &mdash; newest first.</p></div>
+                <div><h4>Activity</h4></div>
                 <div class="pf-filters">${filters.map(([k, l, n]) => `<button class="pf-filter ${trRecordFilter === k ? "active" : ""}" onclick="trRecordFilter='${k}';renderTraineePanel()">${l} (${n})</button>`).join("")}</div>
               </div>
               ${body || '<p class="empty-state">Nothing here yet.</p>'}`;

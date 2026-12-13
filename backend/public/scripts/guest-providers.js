@@ -389,8 +389,11 @@
     return "";
   }
 
+  // Only people from outside the Group get a badge (Guest / External) --
+  // the Group's own Master Trainer and ToTs show by name alone.
+  const NO_BADGE = new Set(["Master Trainer", "ToT"]);
   function roleBadge(role) {
-    if (!role) return "";
+    if (!role || NO_BADGE.has(role)) return "";
     return `<span class="tr-role tr-role-${ROLE_CLASS[role] || "other"}">${escapeHtml(SHORT_ROLE[role] || role)}</span>`;
   }
 
