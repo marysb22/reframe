@@ -105,7 +105,7 @@ async function getMaterialsInRange(db, scope, start, end) {
   const { clause, params } = scopeSql(col, scope);
   const { rows } = await db.query(
     `SELECT id, title, DATE(created_at) AS date FROM learning_materials
-     WHERE ${clause} AND material_type != 'book' AND DATE(created_at) BETWEEN ? AND ?`,
+     WHERE ${clause} AND material_type != 'book' AND visibility <> 'training_team' AND DATE(created_at) BETWEEN ? AND ?`,
     [...params, start, end]
   );
   return rows.map((r) => ({ type: "material", id: r.id, date: String(r.date), title: r.title || "Learning material" }));

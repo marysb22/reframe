@@ -257,6 +257,51 @@ async function main() {
     assert(!feed.body.materials.some((m) => m.id === r.body.id), "not in the trainee feed");
   });
 
+  console.log("\nTrainer Space items stay out of Materials");
+  await test("Trainer Space items show only in Trainer Space -- not in Materials, its calendar or a ToT's profile", async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const mk = (t, body) => api("POST", "/supervisor/materials", t, { materialType: "link", externalUrl: "https://example.org/zztts-sep", idempotencyKey: crypto.randomUUID(), ...body });
+    // ToT "Trainers only" upload from the Materials form
+    const totTeam = await mk(T.tot1, { title: "ZZTTS sep tot team", shareWithGroup: true, teamSection: "materials" });
+    // Master Trainer "Add material" -- to the whole Group, and to one ToT
+    const mtGroup = await mk(T.mt, { title: "ZZTTS sep mt group", shareWithGroup: true });
+    const mtOne = await mk(T.mt, { title: "ZZTTS sep mt one", targetSupervisorId: fx.tot1 });
+    // An ordinary trainee-facing material by the ToT (must stay in Materials)
+    const totNormal = await mk(T.tot1, { title: "ZZTTS sep tot trainees" });
+    for (const r of [totTeam, mtGroup, mtOne, totNormal]) assertEqual(r.status, 201, `create (${JSON.stringify(r.body)})`);
+    const team = [totTeam.body.id, mtGroup.body.id, mtOne.body.id];
+    const noneOf = (ids, where) => team.forEach((id) => assert(!ids.includes(id), `item ${id} must not be in ${where}`));
+
+    for (const [who, t] of [["ToT One", T.tot1], ["ToT Two", T.tot2], ["Master Trainer", T.mt]]) {
+      const mats = await api("GET", "/supervisor/materials", t);
+      assertEqual(mats.status, 200, who + " materials");
+      noneOf(mats.body.materials.map((m) => m.id), who + "'s Materials");
+      const cal = await api("GET", `/supervisor/materials-calendar?start=${today}&end=${today}`, t);
+      noneOf(cal.body.items.map((i) => i.id), who + "'s materials calendar");
+    }
+    const own = await api("GET", "/supervisor/materials", T.tot1);
+    assert(own.body.materials.some((m) => m.id === totNormal.body.id), "the ToT's trainee material is still in Materials");
+
+    const mtMats = await api("GET", "/master-trainer/materials", T.mt);
+    assertEqual(mtMats.status, 200, "MT materials");
+    noneOf(mtMats.body.materials.map((m) => m.id), "the Master Trainer's Materials");
+    assert(mtMats.body.materials.some((m) => m.id === totNormal.body.id), "the ToT's trainee material is in the MT's Materials");
+    const mtCal = await api("GET", `/master-trainer/materials-calendar?start=${today}&end=${today}`, T.mt);
+    noneOf(mtCal.body.items.map((i) => i.id), "the MT's materials calendar");
+    assert(mtCal.body.items.some((i) => i.id === totNormal.body.id), "trainee material still on the MT calendar");
+    const prof = await api("GET", `/master-trainer/tots/${fx.tot1}`, T.mt);
+    assertEqual(prof.status, 200, "ToT profile");
+    noneOf((prof.body.materials || []).map((m) => m.id), "the ToT profile's materials");
+
+    // ...but every one of them is still in Trainer Space for the right people
+    const sp = async (t) => (await api("GET", "/supervisor/team-space", t)).body.items.map((i) => i.id);
+    const [s1, s2, sm] = [await sp(T.tot1), await sp(T.tot2), await sp(T.mt)];
+    for (const id of team) assert(s1.includes(id) && sm.includes(id), `item ${id} in Trainer Space of ToT One and the MT`);
+    assert(s2.includes(totTeam.body.id) && s2.includes(mtGroup.body.id), "Group items in ToT Two's Trainer Space");
+    assert(!s2.includes(mtOne.body.id), "the one-ToT item stays out of ToT Two's Trainer Space");
+    assert(!s1.includes(totNormal.body.id), "trainee material isn't in Trainer Space");
+  });
+
   console.log("\nCleaning up ZZTTS fixtures...");
   await cleanup();
   const passed = results.filter((r) => r.ok).length;

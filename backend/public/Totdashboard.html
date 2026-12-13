@@ -7504,7 +7504,8 @@ document.getElementById("materialForm").addEventListener("submit", async (e) => 
       // Same attempt succeeding twice (a retry whose earlier response
       // never arrived) would otherwise show the same material twice in
       // this list even though the database only ever has one row.
-      if (!materialsRaw.some((m) => m.id === result.id)) {
+      // A "Trainers only" upload lives in Trainer Space, not in Materials.
+      if (!trainersOnly && !materialsRaw.some((m) => m.id === result.id)) {
         materialsRaw.unshift(result);
         renderMaterialTypePills();
         applyMaterialsFilters();

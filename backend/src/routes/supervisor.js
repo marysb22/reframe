@@ -3543,6 +3543,8 @@ router.get(
        LEFT JOIN trainer_groups tg ON tg.id = lm.group_id
        LEFT JOIN supervisors shsup ON shsup.id = lm.shared_with_supervisor_id
        WHERE lm.material_type != 'book'
+         -- Trainer Space items are listed only in the Trainer Space
+         AND lm.visibility <> 'training_team'
          AND (
            lm.supervisor_id IN (?)
            OR lm.shared_with_supervisor_id IN (?)
