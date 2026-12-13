@@ -270,6 +270,8 @@ function attach(server, opts = {}) {
       try {
         const key = payload && String(payload.conversation || "");
         const typing = !!(payload && payload.typing);
+        // "voice" = recording a voice note (WhatsApp's "recording audio…").
+        const kind = payload && payload.kind === "voice" ? "voice" : undefined;
         if (typing ? !typingAllowed(socket, key) : !stopAllowed(socket, key)) return;
         const { openConversation, viewerIds } = require("../utils/chatCore");
         const t0 = Date.now();
@@ -285,7 +287,7 @@ function attach(server, opts = {}) {
           socket.typingTargets.set(key, target);
           if (socket.typingTargets.size > 50) socket.typingTargets.delete(socket.typingTargets.keys().next().value);
         }
-        sendTo(io, target.ids, "chat:typing", { conversation: target.key, userId: target.me, typing });
+        sendTo(io, target.ids, "chat:typing", { conversation: target.key, userId: target.me, typing, ...(kind ? { kind } : {}) });
         slowLog("typing relay", t0);
       } catch (err) {
         // No access / bad key: silently ignored (never reveals whether a conversation exists).
