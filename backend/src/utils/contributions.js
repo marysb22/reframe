@@ -292,10 +292,16 @@ const contribId = "COALESCE(sc.external_trainer_id, sc.guest_trainer_id, sc.supe
  *   studentGroup: true -> only trainees of this Group (param)
  *   dateFrom / dateTo: true -> only sessions dated on/after, on/before
  *     (YYYY-MM-DD params; the session's own date, or its Group Session day's)
+ *   detail: true -> each row also carries date, time, title, session_id
+ *     (standalone) or occasion_id (Group Session day) and student_id, so a
+ *     statement can list where every credited hour came from -- same rows,
+ *     same hours, so the lines always add up to the total.
  * Returns { sql, params } -- params already repeated per branch.
  */
 function creditRowsSql(filters = {}, values = {}) {
   const branches = [];
+  const sDetail = filters.detail ? ", s.session_date AS date, s.session_time AS time, s.title AS title, s.id AS session_id, NULL AS occasion_id, s.student_id AS student_id" : "";
+  const oDetail = filters.detail ? ", so.session_date AS date, so.session_time AS time, so.title AS title, NULL AS session_id, so.id AS occasion_id, NULL AS student_id" : "";
   /** Optional date range on `col`, appended last so params stay in order. */
   const dateRange = (col, where, params) => {
     if (filters.dateFrom) {
@@ -327,7 +333,7 @@ function creditRowsSql(filters = {}, values = {}) {
     }
     dateRange("s.session_date", where, params);
     branches.push({
-      sql: `SELECT ${legacyKind("s")} AS kind, ${legacyId("s", "supervisor_id")} AS provider_id, s.session_type AS code, (${ATTENDED}) / 60 AS hours
+      sql: `SELECT ${legacyKind("s")} AS kind, ${legacyId("s", "supervisor_id")} AS provider_id, s.session_type AS code, (${ATTENDED}) / 60 AS hours${sDetail}
             FROM sessions s JOIN attendance a ON a.session_id = s.id AND a.status IN ('present', 'partial') ${join}
             WHERE ${where.join(" AND ")}`,
       params,
@@ -354,7 +360,7 @@ function creditRowsSql(filters = {}, values = {}) {
     dateRange("s.session_date", where, params);
     branches.push({
       sql: `SELECT ${contribKind} AS kind, ${contribId} AS provider_id, s.session_type AS code,
-                   sc.minutes * (${ATTENDED}) / NULLIF(s.duration_minutes, 0) / 60 AS hours
+                   sc.minutes * (${ATTENDED}) / NULLIF(s.duration_minutes, 0) / 60 AS hours${sDetail}
             FROM session_contributions sc
             JOIN sessions s ON s.id = sc.session_id
             JOIN attendance a ON a.session_id = s.id AND a.status IN ('present', 'partial') ${join}
@@ -390,7 +396,7 @@ function creditRowsSql(filters = {}, values = {}) {
     where.push(attendedOccasion(params));
     dateRange("so.session_date", where, params);
     branches.push({
-      sql: `SELECT ${legacyKind("so")} AS kind, ${legacyId("so", "supervisor_id")} AS provider_id, so.session_type AS code, so.duration_minutes / 60 AS hours
+      sql: `SELECT ${legacyKind("so")} AS kind, ${legacyId("so", "supervisor_id")} AS provider_id, so.session_type AS code, so.duration_minutes / 60 AS hours${oDetail}
             FROM session_occasions so
             WHERE ${where.join(" AND ")}`,
       params,
@@ -412,7 +418,7 @@ function creditRowsSql(filters = {}, values = {}) {
     where.push(attendedOccasion(params));
     dateRange("so.session_date", where, params);
     branches.push({
-      sql: `SELECT ${contribKind} AS kind, ${contribId} AS provider_id, so.session_type AS code, sc.minutes / 60 AS hours
+      sql: `SELECT ${contribKind} AS kind, ${contribId} AS provider_id, so.session_type AS code, sc.minutes / 60 AS hours${oDetail}
             FROM session_contributions sc
             JOIN session_occasions so ON so.id = sc.occasion_id
             WHERE ${where.join(" AND ")}`,

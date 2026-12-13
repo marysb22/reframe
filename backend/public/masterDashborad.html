@@ -1867,6 +1867,84 @@
             max-width: 900px;
         }
 
+        /* ---- Trainee / ToT profile (Master Trainer) ---------------------- */
+        .modal-box.profile { max-width: 1060px; padding: 0; }
+        .modal-box.profile .close-modal { z-index: 2; }
+        .pf-hero { display: flex; gap: 18px; align-items: center; padding: 28px 56px 24px 32px; background: linear-gradient(135deg, #E6F1F0 0%, #F6FAF9 65%); border-bottom: 1px solid var(--border-soft); border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+        .pf-avatar { width: 68px; height: 68px; border-radius: 20px; background: linear-gradient(135deg, var(--primary-light), var(--primary-dark)); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 23px; overflow: hidden; flex: none; box-shadow: 0 8px 20px rgba(46, 125, 120, .25); }
+        .pf-avatar img { width: 100%; height: 100%; object-fit: cover; }
+        .pf-eyebrow { font-size: 11.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--primary); }
+        .pf-name { margin: 2px 0 0; font-size: 23px; font-weight: 700; color: var(--ink); letter-spacing: -.01em; }
+        .pf-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+        .pf-chip { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: #fff; border: 1px solid var(--border); color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
+        .pf-chip i { color: var(--primary); font-size: 11px; }
+        .pf-body { padding: 22px 32px 30px; }
+        .pf-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+        .pf-kpi { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 15px 16px; min-width: 0; }
+        .pf-kpi.main { background: linear-gradient(135deg, var(--primary) 0%, var(--primary-dark) 100%); color: #fff; border: none; box-shadow: 0 10px 24px rgba(33, 94, 90, .22); }
+        .pf-kpi label { display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); margin: 0; }
+        .pf-kpi.main label { color: rgba(255, 255, 255, .78); }
+        .pf-kpi .v { font-size: 26px; font-weight: 700; color: var(--ink); margin-top: 6px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+        .pf-kpi.main .v { color: #fff; font-size: 32px; }
+        .pf-kpi .v small { font-size: 13px; font-weight: 600; opacity: .7; margin-left: 3px; }
+        .pf-kpi .sub { font-size: 12px; color: var(--muted); margin-top: 7px; line-height: 1.5; }
+        .pf-kpi.main .sub { color: rgba(255, 255, 255, .9); }
+        .pf-kpi .sub b { font-weight: 700; }
+        .pf-bar { height: 6px; border-radius: 99px; background: var(--border-soft); overflow: hidden; margin-top: 9px; display: flex; }
+        .pf-bar i { display: block; height: 100%; background: var(--primary); }
+        .pf-kpi.main .pf-bar { background: rgba(255, 255, 255, .22); }
+        .pf-kpi.main .pf-bar i { background: #fff; }
+        .pf-kpi.main .pf-bar i + i { background: rgba(255, 255, 255, .6); }
+        .pf-kpi.main .pf-bar i + i + i { background: rgba(255, 255, 255, .35); }
+        .pf-section-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin: 2px 0 12px; }
+        .pf-section-head h4 { margin: 0; font-size: 15px; color: var(--ink); }
+        .pf-section-head p { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); }
+        .pf-rules { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border-soft); border-radius: var(--radius-sm); padding: 9px 12px; margin-bottom: 12px; }
+        .pf-rules b { color: var(--text); font-weight: 600; }
+        .pf-table-wrap { border: 1px solid var(--border); border-radius: var(--radius-md); overflow: auto; }
+        .pf-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        .pf-table th { background: var(--surface-2); text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--faint); font-weight: 700; padding: 10px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+        .pf-table td { padding: 11px 12px; border-bottom: 1px solid var(--border-soft); vertical-align: top; }
+        .pf-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .pf-table td.num { font-weight: 700; color: var(--ink); }
+        .pf-table td.num.zero { color: var(--faint); font-weight: 500; }
+        .pf-table tr.pf-month td { background: #F1F7F6; font-weight: 700; color: var(--primary-dark); font-size: 12px; letter-spacing: .03em; padding: 8px 12px; }
+        .pf-table tr.pf-total td { background: var(--surface-2); font-weight: 700; border-bottom: none; font-size: 14px; color: var(--ink); }
+        .pf-table .t { font-weight: 600; color: var(--text); }
+        .pf-table .m { font-size: 12px; color: var(--muted); margin-top: 2px; }
+        .pf-table .nowrap { white-space: nowrap; }
+        .pf-tag { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 6px; background: var(--info-bg); color: var(--info); white-space: nowrap; }
+        .pf-tag.t-training { background: #E3F0EF; color: var(--primary-dark); }
+        .pf-tag.t-supervision { background: #EEE9FB; color: #5B3FA8; }
+        .pf-att { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 999px; white-space: nowrap; }
+        .pf-att.present { background: var(--success-bg); color: var(--success); }
+        .pf-att.partial { background: var(--warning-bg); color: var(--warning); }
+        .pf-att.absent { background: var(--danger-bg); color: var(--danger); }
+        .pf-att.excused, .pf-att.none, .pf-att.cancelled, .pf-att.scheduled { background: var(--border-soft); color: var(--muted); }
+        .pf-att.source { background: var(--info-bg); color: var(--info); }
+        .pf-filters { display: flex; gap: 6px; flex-wrap: wrap; }
+        .pf-filter { border: 1px solid var(--border); background: #fff; border-radius: 999px; padding: 5px 12px; font-size: 12.5px; cursor: pointer; color: var(--muted); font-family: inherit; }
+        .pf-filter.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+        .pf-tl-month { font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); margin: 18px 0 8px; }
+        .pf-tl-month:first-child { margin-top: 4px; }
+        .pf-tl-item { display: flex; gap: 14px; padding: 13px 15px; border: 1px solid var(--border); border-radius: var(--radius-md); margin-bottom: 8px; background: var(--surface); }
+        .pf-tl-icon { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; flex: none; background: #E3F0EF; color: var(--primary-dark); }
+        .pf-tl-icon.supervision { background: #EEE9FB; color: #5B3FA8; }
+        .pf-tl-icon.assignment { background: var(--warning-bg); color: var(--warning); }
+        .pf-tl-icon.evaluation { background: var(--info-bg); color: var(--info); }
+        .pf-tl-icon.attendance { background: var(--border-soft); color: var(--muted); }
+        .pf-tl-main { flex: 1; min-width: 0; }
+        .pf-tl-title { font-weight: 600; color: var(--text); }
+        .pf-tl-meta { font-size: 12.5px; color: var(--muted); margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+        .pf-tl-meta i { color: var(--faint); margin-right: 4px; }
+        .pf-tl-note { font-size: 12.5px; color: var(--text); background: var(--surface-2); border-radius: 8px; padding: 8px 10px; margin-top: 8px; white-space: pre-wrap; }
+        .pf-tl-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; }
+        .pf-tl-hours { font-weight: 700; font-size: 14px; color: var(--ink); white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .pf-tl-hours.zero { color: var(--faint); font-weight: 500; }
+        .pf-received { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 22px; }
+        @media (max-width: 860px) { .pf-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pf-received { grid-template-columns: 1fr; } }
+        @media (max-width: 640px) { .pf-hero, .pf-body { padding-left: 18px; padding-right: 18px; } .pf-hero { padding-right: 48px; } .pf-table .hide-sm { display: none; } .pf-kpis { grid-template-columns: 1fr 1fr; } }
+
         .modal-box.notice-modal {
             max-width: 760px;
             padding: 32px;
@@ -5056,34 +5134,29 @@
 
     <!-- ToT DETAIL MODAL -->
     <div class="modal-overlay" id="totModal">
-        <div class="modal-box wide">
+        <div class="modal-box wide profile">
             <button class="close-modal" onclick="closeModal('totModal')">&times;</button>
-            <div class="student-header">
-                <div>
-                    <h3 id="totName">&mdash;</h3>
-                    <p id="totMeta">&mdash;</p>
-                </div>
+            <div class="pf-hero" id="totHero"></div>
+            <div class="pf-body">
+                <div class="pf-kpis" id="totKpis"></div>
+                <div class="progress-grid" id="totTraining" style="display:none;margin-bottom:16px;"></div>
+                <div class="tabs" id="totTabs"></div>
+                <div id="totPanels"></div>
             </div>
-            <div class="progress-grid" id="totProgress"></div>
-            <div class="progress-grid" id="totTraining" style="display:none;margin-top:10px;"></div>
-            <div class="tabs" id="totTabs"></div>
-            <div id="totPanels"></div>
         </div>
     </div>
 
     <!-- TRAINEE DETAIL MODAL (read-only) -->
     <div class="modal-overlay" id="traineeModal">
-        <div class="modal-box wide">
+        <div class="modal-box wide profile">
             <button class="close-modal" onclick="closeModal('traineeModal')">&times;</button>
-            <div class="student-header">
-                <div>
-                    <h3 id="trName">&mdash;</h3>
-                    <p id="trMeta">&mdash;</p>
-                </div>
+            <div class="pf-hero" id="trHero"></div>
+            <div class="pf-body">
+                <div class="pf-kpis" id="trKpis"></div>
+                <div class="progress-grid" id="trTraining" style="display:none;margin-bottom:16px;"></div>
+                <div class="tabs" id="trTabs"></div>
+                <div id="trPanels"></div>
             </div>
-            <div class="progress-grid" id="trTraining" style="display:none;margin-top:10px;"></div>
-            <div class="tabs" id="trTabs"></div>
-            <div id="trPanels"></div>
         </div>
     </div>
 
@@ -6165,8 +6238,8 @@
           <td>${escapeHtml(t.member_code)}</td>
           <td>${t.trainee_count}</td>
           <td>${t.session_count}</td>
-          <td>${Math.round((Number(t.training_hours || 0) + Number(t.supervision_hours || 0)) * 10) / 10}</td>
-          <td>${Math.round(Number(t.training_received_hours || 0) * 10) / 10}</td>
+          <td>${pfHours(totDeliveredTotal(t))}</td>
+          <td>${pfHours(t.training_received_hours)}</td>
           <td>${t.sessions_attended}</td>
           <td>${fmtPct(t.completion_pct)}</td>
           <td>${fmtPct(t.attendance_rate)}</td>
@@ -6211,36 +6284,171 @@
                 .join("");
         }
 
+        // ---- Profile building blocks (trainee + ToT) ----------------------
+        // Hours are always shown exactly as the server computed them; the
+        // detail tables list the very rows the totals are made of, so the
+        // month subtotals and the Total line always add up.
+        function pfHours(n) {
+            const v = Math.round(Number(n || 0) * 100) / 100;
+            return v.toLocaleString("en-US", { maximumFractionDigits: 2 });
+        }
+        function pfDate(d) {
+            if (!d) return "&mdash;";
+            const [y, m, dd] = String(d).slice(0, 10).split("-").map(Number);
+            return new Date(Date.UTC(y, m - 1, dd)).toLocaleDateString("en-US", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+        }
+        function pfMonth(key) {
+            if (!key) return "Undated";
+            const [y, m] = key.split("-").map(Number);
+            return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+        }
+        function pfTypeTag(code, label) {
+            return `<span class="pf-tag t-${escapeHtml(code || "")}">${escapeHtml(label || code || "")}</span>`;
+        }
+        function pfAttendance(att, minutes, duration, sessionStatus) {
+            if (sessionStatus === "cancelled") return '<span class="pf-att cancelled"><i class="fa fa-ban"></i> Cancelled</span>';
+            if (att === "present") return '<span class="pf-att present"><i class="fa fa-check"></i> Present</span>';
+            if (att === "partial") return `<span class="pf-att partial"><i class="fa fa-adjust"></i> Partial · ${Number(minutes || 0)}${duration ? ` of ${duration}` : ""} min</span>`;
+            if (att === "absent") return '<span class="pf-att absent"><i class="fa fa-times"></i> Absent</span>';
+            if (att === "excused") return '<span class="pf-att excused">Excused</span>';
+            if (sessionStatus === "scheduled") return '<span class="pf-att scheduled"><i class="fa fa-calendar"></i> Scheduled</span>';
+            return '<span class="pf-att none">Not marked</span>';
+        }
+        function pfDuration(min) {
+            const m = Number(min || 0);
+            if (!m) return "";
+            const h = Math.floor(m / 60), r = m % 60;
+            return h ? `${h} h${r ? ` ${r} min` : ""}` : `${r} min`;
+        }
+        function pfHero(person, eyebrow, chips) {
+            return `<div class="pf-avatar">${avatarInnerHtml(person)}</div>
+              <div style="min-width:0;">
+                <div class="pf-eyebrow">${escapeHtml(eyebrow)}</div>
+                <h3 class="pf-name" dir="auto">${escapeHtml(person.full_name || "")}</h3>
+                <div class="pf-chips">${chips.filter(Boolean).map(([icon, text]) => `<span class="pf-chip"><i class="fa fa-${icon}"></i><span dir="auto">${escapeHtml(String(text))}</span></span>`).join("")}</div>
+              </div>`;
+        }
+        function pfKpi(label, value, sub, opts = {}) {
+            return `<div class="pf-kpi ${opts.main ? "main" : ""}"><label>${label}</label><div class="v">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ""}${opts.bar || ""}</div>`;
+        }
+        function pfBar(parts) {
+            const total = parts.reduce((s, p) => s + Math.max(0, p), 0);
+            if (!total) return '<div class="pf-bar"></div>';
+            return `<div class="pf-bar">${parts.filter((p) => p > 0).map((p) => `<i style="width:${(p / total) * 100}%"></i>`).join("")}</div>`;
+        }
+        function pfPctBar(pct) {
+            return `<div class="pf-bar"><i style="width:${Math.max(0, Math.min(100, Number(pct) || 0))}%"></i></div>`;
+        }
+        // rows: [{date, hours, ...}] newest first; head: [{label, cls}]; cells(row) -> "<td>..."
+        function pfHoursTable(rows, head, cells, total) {
+            const groups = [];
+            const byKey = new Map();
+            rows.forEach((r) => {
+                const k = r.date ? String(r.date).slice(0, 7) : "";
+                if (!byKey.has(k)) { byKey.set(k, { key: k, rows: [], hours: 0 }); groups.push(byKey.get(k)); }
+                const g = byKey.get(k);
+                g.rows.push(r);
+                g.hours += Number(r.hours || 0);
+            });
+            const n = head.length;
+            return `<div class="pf-table-wrap"><table class="pf-table">
+              <thead><tr>${head.map((h) => `<th class="${h.cls || ""}">${h.label}</th>`).join("")}</tr></thead>
+              <tbody>${groups.map((g) => `
+                <tr class="pf-month"><td colspan="${n - 1}">${pfMonth(g.key)}</td><td class="num">${pfHours(g.hours)} h</td></tr>
+                ${g.rows.map((r) => `<tr>${cells(r)}<td class="num ${Number(r.hours) ? "" : "zero"}">${pfHours(r.hours)} h</td></tr>`).join("")}`).join("")}
+                <tr class="pf-total"><td colspan="${n - 1}">Total</td><td class="num">${pfHours(total)} h</td></tr>
+              </tbody></table></div>`;
+        }
+        // Every hour type a ToT delivered (the 'training' entry of
+        // hoursByType is the grand total -- see computeHoursByType).
+        function totDeliveredTotal(t) {
+            return (t.hoursByType || []).reduce((s, x) => s + Number(x.hours || 0), 0);
+        }
+        // [{code,label,hours}] with 'training' = training only, from a
+        // hoursByType list whose 'training' entry is the grand total.
+        function splitHoursByType(list) {
+            const total = Number((list.find((x) => x.code === "training") || {}).hours || 0);
+            const others = list.filter((x) => x.code !== "training" && Number(x.hours) > 0);
+            const trainingOnly = total - others.reduce((s, x) => s + Number(x.hours), 0);
+            return { total, parts: [{ code: "training", label: (list.find((x) => x.code === "training") || {}).label || "Training", hours: trainingOnly }, ...others] };
+        }
+
         async function openTot(totId) {
             const data = await apiRequest(`/master-trainer/tots/${totId}`);
             if (!data) return;
             currentTot = data;
-            document.getElementById("totName").textContent = data.trainer.full_name;
-            document.getElementById("totMeta").textContent = `${data.trainer.member_code} \u00b7 ${data.trainer.email || "No email"} \u00b7 ${data.trainer.phone || "No phone"}`;
+            const t = data.trainer;
+            document.getElementById("totHero").innerHTML = pfHero(t, "Trainer in Training", [
+                ["id-badge", t.member_code],
+                t.email && ["envelope", t.email],
+                t.phone && ["phone", t.phone],
+                ["users", `${data.students.length} trainee${data.students.length === 1 ? "" : "s"}`],
+            ]);
 
             const s = data.stats;
             const r = data.trainingReceived || {};
-            document.getElementById("totProgress").innerHTML = [
-                ["Trainees", data.students.length],
-                ["Training activities", s.training_sessions],
-                ["Supervision activities", s.supervision_sessions],
-                ["Hours delivered (training)", s.training_hours],
-                ["Hours delivered (supervision)", s.supervision_hours],
-                ["Hours received (from me)", Math.round((r.totalHours || 0) * 10) / 10],
-                ["Assignments", `${s.assignments_completed}/${s.assignments_total}`],
-                ["Evaluations", s.evaluation_count],
-                ["Meetings", s.meeting_count],
-            ].map(([label, value]) => `<div class="progress-cell"><label>${label}</label><strong>${value}</strong></div>`).join("");
+            const delivered = splitHoursByType(data.hoursByType || []);
+            const activities = Number(s.training_sessions || 0) + Number(s.supervision_sessions || 0);
+            document.getElementById("totKpis").innerHTML = [
+                pfKpi("Hours delivered", `${pfHours(delivered.total)}<small>h</small>`,
+                    delivered.parts.filter((p) => p.hours > 0 || p.code === "training").map((p) => `${escapeHtml(p.label)} <b>${pfHours(p.hours)} h</b>`).join(" &middot; "),
+                    { main: true, bar: pfBar(delivered.parts.map((p) => p.hours)) }),
+                pfKpi("Hours received from you", `${pfHours(r.totalHours)}<small>h</small>`,
+                    `${r.sessionsAttended || 0} attended${r.sessionsMissed ? ` &middot; ${r.sessionsMissed} missed` : ""}${r.adjustmentHours ? ` &middot; ${pfHours(r.adjustmentHours)} h manual` : ""}`,
+                    { bar: r.attendanceRate == null ? "" : pfPctBar(r.attendanceRate) }),
+                pfKpi("Activities", activities,
+                    `Training <b>${s.training_sessions || 0}</b> &middot; Supervision <b>${s.supervision_sessions || 0}</b>`),
+                pfKpi("Assignments", `${s.assignments_completed || 0}<small>/ ${s.assignments_total || 0}</small>`,
+                    `Evaluations <b>${s.evaluation_count || 0}</b> &middot; Meetings <b>${s.meeting_count || 0}</b>`,
+                    { bar: s.assignments_total ? pfPctBar((100 * s.assignments_completed) / s.assignments_total) : "" }),
+            ].join("");
             renderTrainingInfo("totTraining", data.trainer);
 
-            totActiveTab = "trainees";
+            totActiveTab = "hours";
             renderTotTabs();
             renderTotPanel();
             openModal("totModal");
         }
 
+        // Every hour this ToT delivered in this Group, where it came from,
+        // and the training they received from the Master Trainer.
+        function renderTotHoursPanel(c) {
+            const rows = currentTot.deliveredDetail || [];
+            const delivered = splitHoursByType(currentTot.hoursByType || []);
+            const label = new Map((currentTot.hoursByType || []).map((h) => [h.code, h.label]));
+            const r = currentTot.trainingReceived || {};
+            const sourceText = (d) => {
+                if (d.source === "group_session") return `<span class="pf-att source"><i class="fa fa-users"></i> Group Session</span><div class="m">${d.attendees} trainee${d.attendees === 1 ? "" : "s"} attended &middot; counted once</div>`;
+                if (d.source === "session") return `<span class="pf-att present"><i class="fa fa-user"></i> Individual</span><div class="m" dir="auto">${escapeHtml(d.studentName || "")}</div>`;
+                if (d.source === "legacy") return `<span class="pf-att source">Recorded hours</span><div class="m" dir="auto">${escapeHtml(d.studentName || "")}</div>`;
+                return `<span class="pf-att partial">Manual adjustment</span><div class="m" dir="auto">${escapeHtml(d.studentName || "")}</div>`;
+            };
+            c.innerHTML = `
+              <div class="pf-section-head"><div>
+                <h4>Hours delivered &mdash; ${pfHours(delivered.total)} h</h4>
+                <p>Only this Group's trainees. A Group Session counts once for the trainer, however many trainees attended; on a day with several trainers each gets their own minutes.</p>
+              </div></div>
+              ${rows.length ? pfHoursTable(rows,
+                [{ label: "Date" }, { label: "Activity" }, { label: "Type", cls: "hide-sm" }, { label: "Delivered to" }, { label: "Hours", cls: "num" }],
+                (d) => `<td class="nowrap">${pfDate(d.date)}${d.time ? `<div class="m">${escapeHtml(d.time)}</div>` : ""}</td>
+                       <td><div class="t" dir="auto">${escapeHtml(d.title || (d.source === "adjustment" ? "Hour adjustment" : "Training activity"))}</div>${d.note ? `<div class="m" dir="auto">${escapeHtml(d.note)}</div>` : ""}</td>
+                       <td class="hide-sm">${pfTypeTag(d.type, label.get(d.type) || d.type)}</td>
+                       <td>${sourceText(d)}</td>`,
+                delivered.total) : '<p class="empty-state">No delivered hours yet.</p>'}
+              <div class="pf-section-head" style="margin-top:26px;"><div>
+                <h4>Training received from you &mdash; ${pfHours(r.totalHours)} h</h4>
+                <p>Present = the full session &middot; Partial = the minutes attended &middot; Absent = 0. Every session is listed under <a href="#" onclick="switchTotTab('training');return false;">Training Provided</a>.</p>
+              </div></div>
+              <div class="pf-received">
+                ${pfKpi("From sessions", `${pfHours(r.sessionHours)}<small>h</small>`, `${r.sessionsAttended || 0} attended${r.sessionsMissed ? ` &middot; ${r.sessionsMissed} missed` : ""}`)}
+                ${pfKpi("Manual adjustments", `${pfHours(r.adjustmentHours)}<small>h</small>`, "Added by hand, with a reason")}
+                ${pfKpi("Attendance rate", r.attendanceRate == null ? "&mdash;" : `${r.attendanceRate}<small>%</small>`, "Of the sessions you logged", { bar: r.attendanceRate == null ? "" : pfPctBar(r.attendanceRate) })}
+              </div>`;
+        }
+
         function renderTotTabs() {
             const tabs = [
+                ["hours", "Hours"],
                 ["trainees", "Trainees"],
                 ["training", "Training Provided"],
                 ["records", "Recent records"],
@@ -6265,6 +6473,10 @@
             const c = document.getElementById("totPanels");
             if (!currentTot) return;
 
+            if (totActiveTab === "hours") {
+                renderTotHoursPanel(c);
+                return;
+            }
             if (totActiveTab === "trainees") {
                 c.innerHTML = currentTot.students.length ? `
           <table><thead><tr><th>Name</th><th>ID</th><th>Cohort</th><th>Year</th><th>Status</th></tr></thead>
@@ -7659,36 +7871,169 @@
             const data = await apiRequest(`/master-trainer/trainees/${studentId}`);
             if (!data) return;
             currentTrainee = data;
-            document.getElementById("trName").textContent = data.student.full_name;
-            document.getElementById("trMeta").textContent =
-                `${data.student.member_code} \u00b7 ${data.student.cohort_name || "No cohort"} \u00b7 ${data.tots.map((t) => t.full_name).join(", ") || "No ToT assigned"}`;
+            const st = data.student;
+            document.getElementById("trHero").innerHTML = pfHero(st, "Trainee", [
+                ["id-badge", st.member_code],
+                ["layer-group", st.cohort_name || "No cohort"],
+                st.current_year && ["graduation-cap", `Year ${st.current_year}`],
+                ["chalkboard-teacher", data.tots.length ? `ToT: ${data.tots.map((t) => t.full_name).join(", ")}` : "No ToT assigned"],
+                st.email && ["envelope", st.email],
+            ]);
+            const h = data.hours || { total: 0, byType: [] };
+            const a = data.assignments || { total: 0, completed: 0 };
+            const activities = Number(h.trainingSessions || 0) + Number(h.supervisionSessions || 0);
+            document.getElementById("trKpis").innerHTML = [
+                pfKpi("Total hours", `${pfHours(h.total)}<small>h</small>`,
+                    h.byType.map((t) => `${escapeHtml(t.label)} <b>${pfHours(t.hours)} h</b>`).join(" &middot; "),
+                    { main: true, bar: pfBar(h.byType.map((t) => t.hours)) }),
+                pfKpi("Attendance", h.attendanceRate == null ? "&mdash;" : `${Math.round(h.attendanceRate)}<small>%</small>`,
+                    "Present or partial, of every marked session", { bar: h.attendanceRate == null ? "" : pfPctBar(h.attendanceRate) }),
+                pfKpi("Activities", activities, `Training <b>${h.trainingSessions || 0}</b> &middot; Supervision <b>${h.supervisionSessions || 0}</b>`),
+                pfKpi("Assignments", `${a.completed}<small>/ ${a.total}</small>`, a.total ? `${Math.round((100 * a.completed) / a.total)}% completed` : "None yet",
+                    { bar: a.total ? pfPctBar((100 * a.completed) / a.total) : "" }),
+            ].join("");
             renderTrainingInfo("trTraining", data.student);
-            trActiveTab = "records";
+            trActiveTab = "hours";
+            trHoursAll = false;
+            trRecordFilter = "all";
             renderTraineeTabs();
             renderTraineePanel();
             openModal("traineeModal");
         }
 
         function renderTraineeTabs() {
-            const tabs = [["records", "Records"], ["milestones", "Milestones"], ["documents", "Documents"], ["health", "Health & Emergency"]];
+            const tabs = [["hours", "Hours"], ["records", "Activity"], ["milestones", "Milestones"], ["documents", "Documents"], ["health", "Health & Emergency"]];
             document.getElementById("trTabs").innerHTML = tabs.map(([k, label]) =>
                 `<button class="tab-btn ${k === trActiveTab ? "active" : ""}" onclick="switchTraineeTab('${k}')">${label}</button>`
             ).join("");
         }
         function switchTraineeTab(tab) { trActiveTab = tab; renderTraineeTabs(); renderTraineePanel(); }
 
+        let trHoursAll = false;
+        let trRecordFilter = "all";
+        function traineeTypeLabels() {
+            const m = new Map();
+            ((currentTrainee.hours || {}).detail || []).forEach((d) => m.set(d.type, d.typeLabel));
+            ((currentTrainee.hours || {}).byType || []).forEach((t) => m.set(t.code, t.label));
+            return m;
+        }
+        function deliveredByText(r) {
+            if (r.contributions && r.contributions.length) return GuestProviders.contributionsText(r.contributions);
+            return r.providedByName || "";
+        }
+
+        // Where every one of the trainee's hours comes from -- the same
+        // rows (and the same rules) as the total, so it always adds up.
+        function renderTraineeHoursPanel(c) {
+            const h = currentTrainee.hours || { total: 0, detail: [] };
+            const all = h.detail || [];
+            const rows = trHoursAll ? all : all.filter((d) => Number(d.hours) !== 0);
+            const hidden = all.length - all.filter((d) => Number(d.hours) !== 0).length;
+            const attCell = (d) => {
+                if (d.source === "legacy") return '<span class="pf-att source">Recorded hours</span>';
+                if (d.source === "adjustment") return '<span class="pf-att partial">Manual adjustment</span>';
+                return pfAttendance(d.attendance, d.minutesAttended, d.durationMinutes, d.cancelled ? "cancelled" : null);
+            };
+            c.innerHTML = `
+              <div class="pf-section-head">
+                <div><h4>Hours breakdown &mdash; ${pfHours(h.total)} h</h4>
+                  <p>Exactly what the trainee sees on their own dashboard, session by session.</p></div>
+                <div class="pf-filters">
+                  <button class="pf-filter ${trHoursAll ? "" : "active"}" onclick="trHoursAll=false;renderTraineePanel()">Counted hours</button>
+                  <button class="pf-filter ${trHoursAll ? "active" : ""}" onclick="trHoursAll=true;renderTraineePanel()">All sessions${hidden ? ` (+${hidden} at 0 h)` : ""}</button>
+                </div>
+              </div>
+              <div class="pf-rules"><span><b>Present</b> = the full session</span><span><b>Partial</b> = the minutes attended</span><span><b>Absent / not marked / cancelled</b> = 0 h</span><span><b>Group Session</b> = its full length for every trainee present</span></div>
+              ${rows.length ? pfHoursTable(rows,
+                [{ label: "Date" }, { label: "Activity" }, { label: "Type", cls: "hide-sm" }, { label: "Attendance" }, { label: "Delivered by", cls: "hide-sm" }, { label: "Hours", cls: "num" }],
+                (d) => `<td class="nowrap">${pfDate(d.date)}${d.time ? `<div class="m">${escapeHtml(d.time)}</div>` : ""}</td>
+                       <td><div class="t" dir="auto">${escapeHtml(d.title || (d.source === "adjustment" ? "Hour adjustment" : d.source === "legacy" ? "Recorded hours" : "Session"))}</div>
+                           <div class="m" dir="auto">${d.durationMinutes && d.source === "session" ? pfDuration(d.durationMinutes) : ""}${d.note ? escapeHtml(d.note) : ""}</div></td>
+                       <td class="hide-sm">${pfTypeTag(d.type, d.typeLabel)}</td>
+                       <td>${attCell(d)}</td>
+                       <td class="hide-sm" dir="auto">${escapeHtml(deliveredByText(d)) || "&mdash;"}</td>`,
+                h.total) : '<p class="empty-state">No hours yet.</p>'}`;
+        }
+
+        // Everything that happened, newest first, grouped by month: each
+        // session with its attendance and the hours it gave, assignments
+        // with their due date and status, evaluations.
+        function renderTraineeActivityPanel(c) {
+            const recs = currentTrainee.records || [];
+            const labels = traineeTypeLabels();
+            const isSession = (r) => ["training_session", "supervision_session", "hour_session", "attendance"].includes(r.recordType);
+            const filtered = recs.filter((r) => trRecordFilter === "all"
+                || (trRecordFilter === "sessions" && isSession(r))
+                || (trRecordFilter === "assignments" && r.recordType === "assignment")
+                || (trRecordFilter === "evaluations" && r.recordType === "evaluation"));
+            const count = (f) => recs.filter((r) => f === "sessions" ? isSession(r) : r.recordType === f.slice(0, -1)).length;
+            const filters = [["all", "All", recs.length], ["sessions", "Sessions", count("sessions")], ["assignments", "Assignments", count("assignments")], ["evaluations", "Evaluations", count("evaluations")]];
+            const item = (r) => {
+                const meta = [];
+                let icon = "chalkboard-teacher", iconCls = "", title = r.title, side = "";
+                if (["training_session", "supervision_session", "hour_session"].includes(r.recordType)) {
+                    const typeLabel = labels.get(r.hourTypeCode) || (r.hourTypeCode || "Session");
+                    if (r.recordType === "supervision_session") { icon = "user-friends"; iconCls = "supervision"; }
+                    if (r.recordType === "hour_session") icon = "clock";
+                    title = title || `${typeLabel} session`;
+                    meta.push(`<span>${pfTypeTag(r.hourTypeCode, typeLabel)}</span>`);
+                    if (r.time) meta.push(`<span><i class="fa fa-clock"></i>${escapeHtml(String(r.time).slice(0, 5))}</span>`);
+                    if (r.durationMinutes) meta.push(`<span><i class="fa fa-hourglass-half"></i>${pfDuration(r.durationMinutes)}</span>`);
+                    const by = deliveredByText(r);
+                    if (by) meta.push(`<span dir="auto"><i class="fa fa-user-tie"></i>Delivered by ${escapeHtml(by)}</span>`);
+                    if (r.supervisorName && r.supervisorName !== by) meta.push(`<span dir="auto"><i class="fa fa-pen"></i>Logged by ${escapeHtml(r.supervisorName)}</span>`);
+                    const hrs = r.status === "cancelled" ? 0
+                        : r.attendanceStatus === "present" ? Number(r.durationMinutes || 0) / 60
+                        : r.attendanceStatus === "partial" ? Number(r.attendanceMinutesCompleted || 0) / 60 : 0;
+                    side = `${pfAttendance(r.attendanceStatus, r.attendanceMinutesCompleted, r.durationMinutes, r.status)}<span class="pf-tl-hours ${hrs ? "" : "zero"}">${pfHours(hrs)} h</span>`;
+                } else if (r.recordType === "attendance") {
+                    icon = "user-check"; iconCls = "attendance"; title = "Attendance";
+                    if (r.supervisorName) meta.push(`<span dir="auto"><i class="fa fa-pen"></i>Marked by ${escapeHtml(r.supervisorName)}</span>`);
+                    side = pfAttendance(r.attendanceStatus, r.attendanceMinutesCompleted, null, null);
+                } else if (r.recordType === "assignment") {
+                    icon = "tasks"; iconCls = "assignment"; title = title || "Assignment";
+                    meta.push(`<span><i class="fa fa-calendar"></i>Due ${pfDate(r.date)}</span>`);
+                    if (r.supervisorName) meta.push(`<span dir="auto"><i class="fa fa-user-tie"></i>Assigned by ${escapeHtml(r.supervisorName)}</span>`);
+                    side = r.status ? `<span class="pill ${escapeHtml(r.status)}">${escapeHtml(r.status.replace(/_/g, " "))}</span>` : "";
+                } else if (r.recordType === "evaluation") {
+                    icon = "star"; iconCls = "evaluation"; title = title || "Evaluation";
+                    if (r.supervisorName) meta.push(`<span dir="auto"><i class="fa fa-user-tie"></i>By ${escapeHtml(r.supervisorName)}</span>`);
+                    side = r.score != null ? `<span class="pf-tl-hours">${escapeHtml(String(r.score))}</span>` : "";
+                }
+                return `<div class="pf-tl-item">
+                  <div class="pf-tl-icon ${iconCls}"><i class="fa fa-${icon}"></i></div>
+                  <div class="pf-tl-main">
+                    <div class="pf-tl-title" dir="auto">${escapeHtml(title || "")}</div>
+                    <div class="pf-tl-meta">${r.recordType === "assignment" ? "" : `<span><i class="fa fa-calendar-day"></i>${pfDate(r.date)}</span>`}${meta.join("")}</div>
+                    ${r.content ? `<div class="pf-tl-note" dir="auto">${escapeHtml(r.content)}</div>` : ""}
+                  </div>
+                  <div class="pf-tl-side">${side}</div>
+                </div>`;
+            };
+            let lastMonth = null;
+            const body = filtered.map((r) => {
+                const k = r.date ? String(r.date).slice(0, 7) : "";
+                const head = k !== lastMonth ? `<div class="pf-tl-month">${pfMonth(k)}</div>` : "";
+                lastMonth = k;
+                return head + item(r);
+            }).join("");
+            c.innerHTML = `
+              <div class="pf-section-head">
+                <div><h4>Activity</h4><p>Sessions with their attendance and hours, assignments and evaluations &mdash; newest first.</p></div>
+                <div class="pf-filters">${filters.map(([k, l, n]) => `<button class="pf-filter ${trRecordFilter === k ? "active" : ""}" onclick="trRecordFilter='${k}';renderTraineePanel()">${l} (${n})</button>`).join("")}</div>
+              </div>
+              ${body || '<p class="empty-state">Nothing here yet.</p>'}`;
+        }
+
         async function renderTraineePanel() {
             const c = document.getElementById("trPanels");
             if (!currentTrainee) return;
+            if (trActiveTab === "hours") {
+                renderTraineeHoursPanel(c);
+                return;
+            }
             if (trActiveTab === "records") {
-                c.innerHTML = currentTrainee.records.length ? `
-          <ul class="record-list">${currentTrainee.records.map((r) => `
-            <li class="record-item"><div>
-              ${r.title ? `<strong dir="auto">${escapeHtml(r.title)}</strong>` : `<strong>${escapeHtml((r.recordType || "").replace(/_/g, " "))}</strong>`}
-              <div class="rmeta">${r.date || ""} &middot; logged by ${escapeHtml(r.supervisorName || "")}${r.providedByName && r.providedByName !== r.supervisorName ? ` \u00b7 delivered by <span dir="auto">${escapeHtml(r.providedByName)}</span>` : ""}</div>
-              ${r.content ? `<div class="rcontent" dir="auto">${escapeHtml(r.content)}</div>` : ""}
-            </div>${r.status ? `<span class="pill ${r.status}">${escapeHtml(r.status)}</span>` : ""}</li>`).join("")}</ul>`
-                    : '<p class="empty-state">No records yet.</p>';
+                renderTraineeActivityPanel(c);
                 return;
             }
             if (trActiveTab === "milestones") {
