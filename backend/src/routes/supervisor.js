@@ -2184,6 +2184,25 @@ function parseAssignmentUpload(req, res) {
   });
 }
 
+/**
+ * What changed in an edited assignment, as short plain sentences for the
+ * recipients' notification and email ("Deadline: January 9, 2027 →
+ * January 15, 2027"). Empty when nothing a recipient cares about changed.
+ */
+function describeAssignmentChanges({ changed, prev, next, added = [], removed = [] }) {
+  const day = (d) => (d ? new Date(`${String(d).slice(0, 10)}T00:00:00Z`).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" }) : "no deadline");
+  const grading = (m) => (m == null ? null : Number(m) > 0 ? `graded out of ${Number(m)} points` : "not graded");
+  const out = [];
+  if (changed.includes("title")) out.push(`Title: “${prev.title}” → “${next.title}”`);
+  if (changed.includes("titleAr")) out.push("Arabic title updated");
+  if (changed.includes("description") || changed.includes("descriptionAr")) out.push("Instructions updated");
+  if (changed.includes("dueDate")) out.push(next.dueDate ? `Deadline: ${day(prev.dueDate)} → ${day(next.dueDate)}` : "Deadline removed");
+  if (changed.includes("maxScore") && grading(next.maxScore)) out.push(`Grading: now ${grading(next.maxScore)}`);
+  if (added.length) out.push(`${added.length === 1 ? "File" : "Files"} added: ${added.join(", ")}`);
+  if (removed.length) out.push(`${removed.length === 1 ? "File" : "Files"} removed: ${removed.join(", ")}`);
+  return out;
+}
+
 /** Sends queued assignment emails AFTER the transaction committed; never throws. */
 function sendAssignmentEmails(jobs) {
   if (!jobs.length) return;
@@ -2362,6 +2381,7 @@ router.put("/assignments/:id", async (req, res) => {
   if (upload.error) return res.status(400).json({ error: upload.error });
   const files = upload.files;
   const removedFiles = [];
+  const emailJobs = [];
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
@@ -2479,7 +2499,7 @@ router.put("/assignments/:id", async (req, res) => {
         );
       }
 
-      await db.query(
+      const audit = await db.query(
         "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, old_values, new_values) VALUES (?, 'assignment edited', 'assignment_batches', ?, ?, ?)",
         [
           req.user.id,
@@ -2489,28 +2509,45 @@ router.put("/assignments/:id", async (req, res) => {
         ]
       );
 
-      // Tell every recipient once when what they must do, or by when, changed.
-      const material = changed.length || files.length || removeIds.length;
-      if (material) {
+      // Tell every recipient once -- in the app AND by email, like a new
+      // assignment -- exactly what changed (title, instructions, deadline,
+      // grading, files). The email goes through the same tracked outbox as
+      // "New Assignment Added" (migration 047; without it, sent after commit).
+      const changes = describeAssignmentChanges({ changed, prev, next, added: files.map((f) => f.originalname), removed: current.filter((c) => removeIds.includes(Number(c.id))).map((c) => c.original_name) });
+      if (changes.length) {
         const { rows: recips } = await db.query(
           "SELECT id, student_id, recipient_supervisor_id FROM assignments WHERE batch_id = ? AND supervisor_id = ?",
           [batchId, row.supervisor_id]
         );
+        const { rows: who } = await db.query("SELECT full_name FROM supervisors WHERE id = ?", [req.user.id]);
+        const features = await schemaFeatures(db);
+        const emailData = {
+          assignmentTitle: next.title,
+          previousTitle: changed.includes("title") ? prev.title : null,
+          trainerName: (who[0] && who[0].full_name) || "Your trainer",
+          dueDate: next.dueDate,
+          changes,
+        };
         for (const r of recips) {
-          await createNotification(db, {
-            recipientId: r.student_id || r.recipient_supervisor_id,
+          const recipientId = r.student_id || r.recipient_supervisor_id;
+          const nid = await createNotification(db, {
+            recipientId,
             type: "assignment",
             title: `Assignment updated: ${next.title}`,
-            body: changed.includes("dueDate") ? `New deadline: ${next.dueDate || "none"}` : "The instructions or files were updated.",
+            body: changes.join(" · "),
             relatedEntityType: r.student_id ? "assignment" : "received_assignment",
             relatedEntityId: r.id,
+            email: features.outbox ? { template: "assignmentUpdated", data: emailData, eventKey: `asg-upd:${r.id}:${audit.insertId}` } : undefined,
           });
+          if (nid && !features.outbox) emailJobs.push({ recipientId, template: "assignmentUpdated", data: emailData });
         }
       }
       return { status: 200, body: { success: true, batchId, changed, attachmentsAdded: files.length, attachmentsRemoved: removeIds.length } };
     });
     if (result.status !== 200) files.forEach((f) => fs.unlink(f.path, () => {}));
     else {
+      sendAssignmentEmails(emailJobs);
+      kickOutbox();
       // Each attachment file belongs to exactly one row (UNIQUE filename), so
       // a removed row's file is referenced by nothing else.
       for (const name of removedFiles) {
