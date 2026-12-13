@@ -522,6 +522,20 @@ async function activitiesPerWeek(db, { groupId, weekStarts }) {
   return counts;
 }
 
+/** Activities per period, keyed by each period's start: [{ start, end }] (inclusive). */
+async function activitiesPerPeriod(db, { groupId, periods }) {
+  if (!periods.length) return new Map();
+  const from = periods.reduce((m, p) => (p.start < m ? p.start : m), periods[0].start);
+  const to = periods.reduce((m, p) => (p.end > m ? p.end : m), periods[0].end);
+  const acts = await loadActivities(db, { groupId, from, to });
+  const counts = new Map(periods.map((p) => [p.start, 0]));
+  for (const a of acts) {
+    const p = periods.find((x) => a.d >= x.start && a.d <= x.end);
+    if (p) counts.set(p.start, counts.get(p.start) + 1);
+  }
+  return counts;
+}
+
 module.exports = {
   ALL_TIME,
   MAX_RANGE_DAYS,
@@ -538,5 +552,6 @@ module.exports = {
   trainerTable,
   activityDetails,
   activitiesPerWeek,
+  activitiesPerPeriod,
   groupAnalytics,
 };

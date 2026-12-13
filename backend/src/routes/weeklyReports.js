@@ -1,5 +1,7 @@
-// Trainer (ToT) Weekly Reports -- /api/weekly-reports (migration 046).
-// Rules and lifecycle: utils/totWeeklyReports.js.
+// Trainer (ToT) Monthly Reports -- /api/weekly-reports (migration 046; the
+// URLs and tables keep their original "weekly" names). One report per
+// calendar month; ":week" / "?week=" carry the month's first day
+// (YYYY-MM-01). Rules and lifecycle: utils/totWeeklyReports.js.
 //
 //   ToT (supervisor_type 'in_training'), own reports only:
 //     GET    /mine                       expected weeks + my reports (paged)
@@ -35,7 +37,7 @@ const { checkFileContent, detectImageExtension } = require("../utils/fileTypeChe
 const { optimizeImageIfPossible } = require("../utils/imageOptimize");
 const { createNotification } = require("../utils/notifications");
 const { groupMasterTrainers } = require("../utils/groupTeam");
-const { shiftDate } = require("../utils/weekPeriod");
+const { shiftMonth } = require("../utils/monthPeriod");
 const W = require("../utils/totWeeklyReports");
 
 const router = express.Router();
@@ -50,9 +52,8 @@ const MIME_BY_EXT = {
   ".ppt": "application/vnd.ms-powerpoint", ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 };
 
-const monthDay = (s, withYear) =>
-  new Date(`${s}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(withYear ? { year: "numeric" } : {}), timeZone: "UTC" });
-const periodLabel = (start) => `${monthDay(start, false)} – ${monthDay(shiftDate(start, 6), true)}`;
+const periodLabel = W.periodLabel;
+const periodEnd = W.periodEnd;
 const toInt = (v) => (/^\d{1,15}$/.test(String(v)) ? Number(v) : null);
 
 // ---------------------------------------------------------------------------
@@ -69,7 +70,7 @@ async function requireTot(req, res, next) {
         WHERE s.id = ?`,
       [req.user.id]
     );
-    if (!rows.length || rows[0].supervisor_type !== "in_training") return res.status(403).json({ error: "Weekly reports are written by Trainers (ToT)" });
+    if (!rows.length || rows[0].supervisor_type !== "in_training") return res.status(403).json({ error: "Monthly reports are written by Trainers (ToT)" });
     req.tot = { id: Number(rows[0].id), name: rows[0].full_name, groupId: rows[0].group_id == null ? null : Number(rows[0].group_id), groupName: rows[0].group_name, joined: rows[0].created_at, memberCode: rows[0].member_code };
     next();
   } catch (err) {
@@ -114,8 +115,9 @@ router.get(
     );
     const byWeek = new Map(rows.map((r) => [String(r.week_start).slice(0, 10), r]));
     const weeks = [];
-    for (let w = ctx.currentWeek; w >= first; w = shiftDate(w, -7)) weeks.push(w);
-    // a report for a week that isn't "expected" (written before joining) is still listed
+    for (let w = ctx.currentWeek; w >= first; w = shiftMonth(w, -1)) weeks.push(w);
+    // a report for a month that isn't "expected" (written before joining),
+    // or a legacy weekly report, is still listed
     for (const w of byWeek.keys()) if (!weeks.includes(w)) weeks.push(w);
     weeks.sort().reverse();
     const total = weeks.length;
@@ -123,7 +125,8 @@ router.get(
       const r = byWeek.get(w);
       return {
         weekStart: w,
-        weekEnd: shiftDate(w, 6),
+        weekEnd: periodEnd(w),
+        period: W.isMonthStart(w) ? "month" : "week",
         label: periodLabel(w),
         isCurrent: w === ctx.currentWeek,
         report: r ? { id: Number(r.id), status: r.status, version: Number(r.version), submittedAt: r.submitted_at, reviewedAt: r.reviewed_at, updatedAt: r.updated_at } : null,
@@ -132,7 +135,7 @@ router.get(
     res.json({
       context: { ...ctx, firstExpectedWeek: first, groupName: req.tot.groupName, hasGroup: req.tot.groupId != null },
       counts: {
-        expected: weeks.filter((w) => w >= first && w <= ctx.currentWeek).length,
+        expected: weeks.filter((w) => W.isMonthStart(w) && w >= first && w <= ctx.currentWeek).length,
         submitted: rows.filter((r) => r.status !== "draft").length,
         reviewed: rows.filter((r) => r.status === "reviewed").length,
         changesRequested: rows.filter((r) => r.status === "changes_requested").length,
@@ -153,11 +156,11 @@ async function fullForAuthor(db, row, ctx, query) {
   const wanted = query && query.version != null ? toInt(query.version) : null;
   let snapshot = null;
   if (wanted != null) snapshot = await W.versionSnapshot(db, row.id, wanted);
-  else if (!W.EDITABLE.has(row.status) && row.version > 0) snapshot = await W.versionSnapshot(db, row.id, row.version);
-  const live = W.EDITABLE.has(row.status)
+  else if (!W.isEditable(row) && row.version > 0) snapshot = await W.versionSnapshot(db, row.id, row.version);
+  const live = W.isEditable(row)
     ? await W.automaticData(db, { groupId: row.group_id, authorId: row.author_id, weekStart: report.weekStart, today: ctx.today })
     : null;
-  return { report, editable: W.EDITABLE.has(row.status), snapshot, automatic: live, history: hist };
+  return { report, editable: W.isEditable(row), snapshot, automatic: live, history: hist };
 }
 
 router.get(
@@ -167,8 +170,10 @@ router.get(
     const ctx = await W.weekContext(db);
     const week = req.params.week;
     const err = W.weekError(week, ctx);
-    if (err) return res.status(400).json({ error: err });
-    const { rows } = await db.query(`${W.REPORT_SELECT} WHERE r.author_id = ? AND r.week_start = ?`, [req.tot.id, week]);
+    // A legacy weekly report (from before reports were monthly) stays
+    // readable by its own date; any other non-month date is refused.
+    const { rows } = W.isDate(week) ? await db.query(`${W.REPORT_SELECT} WHERE r.author_id = ? AND r.week_start = ?`, [req.tot.id, week]) : { rows: [] };
+    if (err && !(rows.length && !W.isMonthStart(week))) return res.status(400).json({ error: err });
     if (rows.length) return res.json({ week, label: periodLabel(week), context: ctx, ...(await fullForAuthor(db, rows[0], ctx)) });
     if (req.tot.groupId == null) return res.json({ week, label: periodLabel(week), context: ctx, report: null, editable: false, noGroup: true, automatic: null, history: { versions: [], events: [] } });
     const automatic = await W.automaticData(db, { groupId: req.tot.groupId, authorId: req.tot.id, weekStart: week, today: ctx.today });
@@ -200,7 +205,7 @@ router.put(
       await W.logEvent(db, { reportId: id, actorId: req.tot.id, action: "created", to: "draft" });
     } else {
       const r = rows[0];
-      if (!W.EDITABLE.has(r.status)) return res.status(409).json({ error: "This report has been submitted and can't be edited", status: r.status });
+      if (!W.isEditable(r)) return res.status(409).json({ error: "This report has been submitted and can't be edited", status: r.status });
       if (Number(req.body && req.body.revision) !== Number(r.revision)) {
         return res.status(409).json({ error: "This report was changed somewhere else (another tab or device). Reload it before saving, so nothing is overwritten.", currentRevision: Number(r.revision) });
       }
@@ -298,7 +303,7 @@ router.post("/mine/:id/files", requireTot, (req, res, next) => {
       try {
         const row = await myReport(db, req.params.id, req.tot.id, { lock: true });
         if (!row) { unlinkAll(files); return res2.status(404).json({ error: "Report not found" }); }
-        if (!W.EDITABLE.has(row.status)) { unlinkAll(files); return res2.status(409).json({ error: "This report has been submitted; files can't be added" }); }
+        if (!W.isEditable(row)) { unlinkAll(files); return res2.status(409).json({ error: "This report has been submitted; files can't be added" }); }
         const { rows: cnt } = await db.query("SELECT COUNT(*) AS n, COALESCE(MAX(sort_order), -1) AS mx FROM tot_weekly_report_files WHERE report_id = ? AND kind = ? AND removed_at IS NULL", [row.id, kind]);
         if (Number(cnt[0].n) + accepted.length > lim.max) { unlinkAll(files); return res2.status(400).json({ error: `At most ${lim.max} ${kind}s per report (it has ${cnt[0].n})` }); }
         let order = Number(cnt[0].mx);
@@ -328,7 +333,7 @@ router.patch(
   asyncRoute(async (req, res, db) => {
     const row = await myReport(db, req.params.id, req.tot.id, { lock: true });
     if (!row) return res.status(404).json({ error: "Report not found" });
-    if (!W.EDITABLE.has(row.status)) return res.status(409).json({ error: "This report has been submitted and can't be edited" });
+    if (!W.isEditable(row)) return res.status(409).json({ error: "This report has been submitted and can't be edited" });
     const caption = req.body && req.body.caption;
     if (typeof caption !== "string" || caption.length > W.CAPTION_MAX) return res.status(400).json({ error: `caption must be text of at most ${W.CAPTION_MAX} characters` });
     const r = await db.query("UPDATE tot_weekly_report_files SET caption = ? WHERE id = ? AND report_id = ? AND removed_at IS NULL", [caption.trim() || null, toInt(req.params.fileId), row.id]);
@@ -345,7 +350,7 @@ router.post(
   asyncRoute(async (req, res, db) => {
     const row = await myReport(db, req.params.id, req.tot.id, { lock: true });
     if (!row) return res.status(404).json({ error: "Report not found" });
-    if (!W.EDITABLE.has(row.status)) return res.status(409).json({ error: "This report has been submitted and can't be edited" });
+    if (!W.isEditable(row)) return res.status(409).json({ error: "This report has been submitted and can't be edited" });
     const { kind, ids } = req.body || {};
     if (!W.LIMITS[kind] || !Array.isArray(ids) || ids.some((i) => toInt(i) == null)) return res.status(400).json({ error: "kind and ids are required" });
     const { rows: cur } = await db.query("SELECT id FROM tot_weekly_report_files WHERE report_id = ? AND kind = ? AND removed_at IS NULL", [row.id, kind]);
@@ -365,7 +370,7 @@ router.delete(
   asyncRoute(async (req, res, db) => {
     const row = await myReport(db, req.params.id, req.tot.id, { lock: true });
     if (!row) return res.status(404).json({ error: "Report not found" });
-    if (!W.EDITABLE.has(row.status)) return res.status(409).json({ error: "This report has been submitted and can't be edited" });
+    if (!W.isEditable(row)) return res.status(409).json({ error: "This report has been submitted and can't be edited" });
     const { rows } = await db.query("SELECT id, filename, first_version FROM tot_weekly_report_files WHERE id = ? AND report_id = ? AND removed_at IS NULL", [toInt(req.params.fileId), row.id]);
     if (!rows.length) return res.status(404).json({ error: "File not found" });
     const f = rows[0];
@@ -396,12 +401,12 @@ router.post(
     const revision = Number(req.body && req.body.revision);
     // The same submission sent twice (double click, retry after a timeout):
     // the first one already moved it on and bumped the revision by one.
-    if (!W.EDITABLE.has(row.status)) {
+    if (!W.isEditable(row)) {
       if (revision + 1 === Number(row.revision) && row.status === "submitted") {
         const files = (await W.loadFiles(db, [row.id])).get(Number(row.id));
         return res.json({ alreadySubmitted: true, report: W.reportToApi(row, { files }), notified: null });
       }
-      return res.status(409).json({ error: "This report has already been submitted", status: row.status });
+      return res.status(409).json({ error: W.EDITABLE.has(row.status) ? "This is an old weekly report; reports are now monthly" : "This report has already been submitted", status: row.status });
     }
     if (revision !== Number(row.revision)) {
       return res.status(409).json({ error: "This report was changed somewhere else. Reload it and check it before submitting.", currentRevision: Number(row.revision) });
@@ -421,15 +426,16 @@ router.post(
       submittedAt: ctx.now,
       author: { id: req.tot.id, name: req.tot.name, memberCode: req.tot.memberCode },
       group: { id: row.group_id == null ? null : Number(row.group_id), name: row.group_name },
-      week: { start: week, end: shiftDate(week, 6), label: periodLabel(week) },
+      week: { start: week, end: periodEnd(week), label: periodLabel(week) },
+      period: "month",
       content,
       automatic,
       automaticComputedAt: ctx.now,
       files: files.map(({ id, kind, filename, originalName, mimeType, sizeBytes, caption, sortOrder }) => ({ id, kind, filename, originalName, mimeType, sizeBytes, caption, sortOrder })),
       provenance: {
-        activities: "Training activities of the Group's trainees in this week credited to this trainer (their own, as provider, or as a co-trainer) -- the rules of Analytics (utils/mtAnalytics.js).",
+        activities: "Training activities of the Group's trainees in this month credited to this trainer (their own, as provider, or as a co-trainer) -- the rules of Analytics (utils/mtAnalytics.js).",
         attendance: "Attendance records of the trainee rows of those activities, not cancelled and dated up to the submission date; rate = present or partial / recorded.",
-        assignments: "Assignments this trainer sent with a due date in this week (or, without a due date, created in it), with their live status at submission.",
+        assignments: "Assignments this trainer sent with a due date in this month (or, without a due date, created in it), with their live status at submission.",
         written: "Everything under content was written by the trainer.",
       },
     };
@@ -452,8 +458,8 @@ router.post(
       await createNotification(db, {
         recipientId: mt.id,
         type: "system",
-        title: version === 1 ? "New Weekly Report Submitted" : "Weekly Report Resubmitted",
-        body: `${req.tot.name} ${version === 1 ? "submitted" : `resubmitted (version ${version})`} the weekly report for ${groupName} — ${periodLabel(week)}.`,
+        title: version === 1 ? "New Monthly Report Submitted" : "Monthly Report Resubmitted",
+        body: `${req.tot.name} ${version === 1 ? "submitted" : `resubmitted (version ${version})`} the monthly report for ${groupName} — ${periodLabel(week)}.`,
         relatedEntityType: "weekly_report",
         relatedEntityId: row.id,
       });
@@ -478,7 +484,8 @@ review.get(
     const { groupId } = req.masterTrainer;
     const ctx = await W.weekContext(db);
     if (!groupId) return res.json({ noGroup: true, context: ctx });
-    const week = req.query.week || ctx.currentWeek;
+    // any day of a month selects that month
+    const week = req.query.week && W.isDate(req.query.week) ? `${req.query.week.slice(0, 7)}-01` : req.query.week || ctx.currentWeek;
     const err = W.weekError(week, ctx);
     if (err) return res.status(400).json({ error: err });
     const [{ rows: tots }, { rows: reports }] = await Promise.all([
@@ -515,8 +522,10 @@ review.get(
     const st = (s) => reports.filter((r) => r.status === s).length;
     res.json({
       week,
-      weekEnd: shiftDate(week, 6),
+      weekEnd: periodEnd(week),
       label: periodLabel(week),
+      prevWeek: week > ctx.startWeek ? shiftMonth(week, -1) : null,
+      nextWeek: week < ctx.currentWeek ? shiftMonth(week, 1) : null,
       context: ctx,
       counts: {
         expected: exp.length,
@@ -603,7 +612,7 @@ review.get(
       total, page, pageSize, pages: Math.max(1, Math.ceil(total / pageSize)),
       items: rows.map((r) => ({
         id: Number(r.id), authorId: Number(r.author_id), authorName: r.full_name, memberCode: r.member_code,
-        weekStart: String(r.week_start).slice(0, 10), weekEnd: shiftDate(String(r.week_start).slice(0, 10), 6), label: periodLabel(String(r.week_start).slice(0, 10)),
+        weekStart: String(r.week_start).slice(0, 10), weekEnd: periodEnd(String(r.week_start).slice(0, 10)), period: W.isMonthStart(String(r.week_start).slice(0, 10)) ? "month" : "week", label: periodLabel(String(r.week_start).slice(0, 10)),
         status: r.status, version: Number(r.version), submittedAt: r.submitted_at, reviewedAt: r.reviewed_at,
         photos: fileCounts.get(`${r.id}:photo`) || 0, documents: fileCounts.get(`${r.id}:document`) || 0,
       })),
@@ -668,7 +677,7 @@ review.post(
     await createNotification(db, {
       recipientId: row.author_id,
       type: "system",
-      title: decision === "reviewed" ? "Weekly Report Reviewed" : "Changes Requested on Your Weekly Report",
+      title: decision === "reviewed" ? "Monthly Report Reviewed" : "Changes Requested on Your Monthly Report",
       body: decision === "reviewed"
         ? `${req.masterTrainer.fullName} reviewed your weekly report for ${periodLabel(week)}.`
         : `${req.masterTrainer.fullName} asked for changes to your weekly report for ${periodLabel(week)}: ${text.slice(0, 200)}`,

@@ -193,24 +193,32 @@ async function main() {
   const Q = tokenFor(fx.mtq, "supervisor");
   const W = `from=${fx.F}&to=${fx.T}`;
   const an = (await get(`/master-trainer/analytics?${W}`, P)).body;
+  // The Group report is monthly (since 2026-12-13): it covers the calendar
+  // month of F and must agree with Analytics over that same month.
   const wr = (await get(`/master-trainer/reports/weekly?week=${fx.F}`, P)).body;
-  console.log(`Week W = ${fx.F} (Fri) .. ${fx.T} (Thu); today ${fx.today}\n`);
+  const M0 = `${fx.F.slice(0, 7)}-01`;
+  const M1 = (() => { const [y, m] = M0.split("-").map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); })();
+  const anM = (await get(`/master-trainer/analytics?from=${M0}&to=${M1}`, P)).body;
+  console.log(`Week W = ${fx.F} (Fri) .. ${fx.T} (Thu); month ${M0} .. ${M1}; today ${fx.today}\n`);
 
-  console.log("Group P, week W: Analytics = Weekly Report = hand calculation");
+  console.log("Group P, week W: Analytics = hand calculation; the month's Group report = Analytics for that month");
   await test("Activities: 3 = 2 completed + 1 cancelled on both pages (A1 with 3 trainees counts once)", async () => {
     assertEqual(an.activities.total, 3, "Analytics total");
     assertEqual(an.activities.completed, 2, "Analytics completed");
     assertEqual(an.activities.cancelled, 1, "Analytics cancelled");
-    assertEqual(wr.executiveSummary.sessionsTotal, 3, "Weekly total");
-    assertEqual(wr.executiveSummary.sessionsCompleted, 2, "Weekly completed");
-    assertEqual(wr.executiveSummary.sessionsCancelled, 1, "Weekly cancelled");
+    assertEqual(wr.range.start, M0, "the report covers the month of W");
+    assertEqual(wr.range.end, M1, "to its last day");
+    assertEqual(wr.executiveSummary.sessionsTotal, anM.activities.total, "Monthly total");
+    assertEqual(wr.executiveSummary.sessionsCompleted, anM.activities.completed, "Monthly completed");
+    assertEqual(wr.executiveSummary.sessionsCancelled, anM.activities.cancelled, "Monthly cancelled");
   });
-  await test("Friday and Thursday are inside the week; the Thursday before and the Friday after are not", async () => {
+  await test("The month's report lists exactly the activities dated inside the month", async () => {
     const dates = wr.sessions.map((s) => s.date).sort();
-    assertEqual(JSON.stringify(dates), JSON.stringify([fx.F, shiftDate(fx.F, 3), fx.T].sort()), "listed days");
+    const all = [shiftDate(fx.F, -1), fx.F, shiftDate(fx.F, 3), fx.T, shiftDate(fx.T, 1)];
+    assertEqual(JSON.stringify(dates), JSON.stringify(all.filter((d) => d >= M0 && d <= M1).sort()), "listed days");
   });
   await test("The report lists each activity once: A1 as one Group session of 3 trainees", async () => {
-    assertEqual(wr.sessions.length, 3, "three items, not seven trainee rows");
+    assertEqual(wr.sessions.length, anM.activities.total, "one item per activity, not one per trainee row");
     const a1 = wr.sessions.find((s) => s.date === fx.F);
     assertEqual(a1.kind, "group");
     assertEqual(a1.trainees, 3);
@@ -218,31 +226,33 @@ async function main() {
   await test("Attendance 50% (1 of 2 recorded) on both pages", async () => {
     assertEqual(an.attendance.ratePct, 50, "Analytics");
     assertEqual(an.attendance.expected, 4, "expected places");
-    assertEqual(wr.executiveSummary.attendanceRatePct, 50, "Weekly");
+    assertEqual(wr.executiveSummary.attendanceRatePct, anM.attendance.ratePct, "Monthly = Analytics for the month");
   });
   await test("Assignments: 1 assignment to 2 trainees, 1 completed, 1 handed in -- on both pages", async () => {
     assertEqual(an.assignments.assignments, 1);
     assertEqual(an.assignments.recipients, 2);
     assertEqual(an.assignments.completed, 1);
     assertEqual(an.assignments.submitted, 1);
-    assertEqual(wr.executiveSummary.assignmentsCompleted, 1, "Weekly completed");
-    assertEqual(wr.executiveSummary.assignmentRecipients, 2, "Weekly trainees");
+    assertEqual(wr.executiveSummary.assignmentsCompleted, anM.assignments.completed, "Monthly completed");
+    assertEqual(wr.executiveSummary.assignmentRecipients, anM.assignments.recipients, "Monthly trainees");
   });
   await test("Trainer credit identical on both pages: TP 1, MTP 1 (co-trainer), MTP2 0 (External delivered A2)", async () => {
     const a = (id) => an.trainers.find((t) => t.key === `s:${id}`).activitiesDelivered;
     const w = (id) => wr.totPerformance.find((t) => t.id === id).sessionsCompleted;
     for (const [id, n] of [[fx.tp, 1], [fx.mtp, 1], [fx.mtp2, 0]]) {
       assertEqual(a(id), n, `Analytics ${id}`);
-      assertEqual(w(id), n, `Weekly ${id}`);
+      const am = anM.trainers.find((t) => t.key === `s:${id}`);
+      assertEqual(w(id), am ? am.activitiesDelivered : 0, `Monthly ${id}`);
     }
     assertEqual(an.trainers.find((t) => t.key === `g:${fx.gp}`).activitiesDelivered, 1, "Guest");
     assertEqual(an.trainers.find((t) => t.key === `e:${fx.ep}`).activitiesDelivered, 1, "External");
   });
-  await test("Weekly Reports' week picker counts W as 3, like the report itself", async () => {
+  await test("Monthly Reports' month picker counts the month like the report itself", async () => {
     const h = (await get("/master-trainer/reports/weekly/history?count=8", P)).body;
-    const w = h.weeks.find((x) => x.start === fx.F);
-    assert(w, "W is in the picker");
-    assertEqual(w.sessionsCount, 3);
+    const w = h.weeks.find((x) => x.start === M0);
+    assert(w, "the month is in the picker");
+    assertEqual(w.end, M1, "last day");
+    assertEqual(w.sessionsCount, wr.executiveSummary.sessionsTotal, "count");
   });
   await test("A co-Master Trainer of P sees the very same week", async () => {
     const an2 = (await get(`/master-trainer/analytics?${W}`, P2)).body;
@@ -253,8 +263,10 @@ async function main() {
   await test("Q: 2 activities (A3 logged by P's ToT for Q's trainee, and A7) on both pages", async () => {
     const qa = (await get(`/master-trainer/analytics?${W}`, Q)).body;
     const qw = (await get(`/master-trainer/reports/weekly?week=${fx.F}`, Q)).body;
+    const qm = (await get(`/master-trainer/analytics?from=${M0}&to=${M1}`, Q)).body;
     assertEqual(qa.activities.total, 2, "Analytics");
-    assertEqual(qw.executiveSummary.sessionsTotal, 2, "Weekly");
+    assertEqual(qw.executiveSummary.sessionsTotal, qm.activities.total, "Monthly");
+    assertEqual(qm.activities.total, 2, "both of Q's activities are in that month too");
     assertEqual(qa.assignments.recipients, 1, "Q's one assignment");
   });
   await test("A ToT can't open any of these pages (403)", async () => {
@@ -319,7 +331,7 @@ async function main() {
   });
 
   console.log("\nEmpty period");
-  await test("A week with nothing: zeros on Analytics and Weekly Reports, null rates on both", async () => {
+  await test("A period with nothing: zeros on Analytics and Monthly Reports, null rates on both", async () => {
     const e = (await get("/master-trainer/analytics?from=2019-01-04&to=2019-01-10", P)).body;
     const ew = (await get("/master-trainer/reports/weekly?week=2019-01-04", P)).body;
     assertEqual(e.activities.total, 0);

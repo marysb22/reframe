@@ -1,4 +1,6 @@
-// Trainer (ToT) Weekly Reports -- migration 046, routes/weeklyReports.js.
+// Trainer (ToT) Monthly Reports -- migration 046, routes/weeklyReports.js.
+// One report per calendar month (the code keeps its "week" names; a period
+// starting on the 1st is a month, anything else is a legacy weekly report).
 //
 //   WeeklyReports.mountTot(el, opts)     ToT: write, attach, submit, follow up
 //   WeeklyReports.mountReview(el, opts)  Master Trainer: overview, archive, review
@@ -29,13 +31,15 @@
   };
   const size = (b) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
   const plural = (n, w) => `${num(n)} ${w}${Number(n) === 1 ? "" : "s"}`;
+  // "month" for a monthly report (starts on the 1st), "week" for a legacy weekly one.
+  const unitOf = (start) => (String(start || "").slice(8, 10) === "01" || !start ? "month" : "week");
 
   const FIELDS = [
-    { key: "summary", label: "Summary of the week", hint: "What happened this week, in a few sentences. Required to submit (at least 10 characters).", rows: 4, wide: true },
+    { key: "summary", label: "Summary of the month", hint: "What happened this month, in a few sentences. Required to submit (at least 10 characters).", rows: 4, wide: true },
     { key: "activitiesText", label: "Activities and how they went", hint: "Sessions, workshops, follow-ups: what worked and what didn't.", rows: 3 },
     { key: "outcomes", label: "Outcomes and achievements", hint: "Progress you saw in the trainees, milestones reached.", rows: 3 },
     { key: "challenges", label: "Challenges", hint: "Obstacles, absences, logistics, anything that got in the way.", rows: 3 },
-    { key: "nextWeekPlan", label: "Plan for next week", hint: "What you will focus on next.", rows: 3 },
+    { key: "nextWeekPlan", label: "Plan for next month", hint: "What you will focus on next.", rows: 3 },
     { key: "followUp", label: "Follow-up or support needed", hint: "Anything you need from your Master Trainer.", rows: 3, wide: true },
   ];
   const MAX_TEXT = 10000;
@@ -363,8 +367,9 @@
     const act = a.activities || {};
     const att = a.attendance || {};
     const asg = a.assignments || {};
+    const unit = unitOf(a.period && a.period.from);
     if (compact) {
-      // Side column: four figures + a short list of the week's activities.
+      // Side column: four figures + a short list of the period's activities.
       const items = act.items || [];
       return `<section class="wr-card wr-doc-section">
         <h3><i class="fa fa-chart-simple" aria-hidden="true"></i>From the records</h3>
@@ -376,7 +381,7 @@
           ${metric(num(asg.assignments), "Assignments", asg.assignments ? `${num(asg.completed)} of ${num(asg.recipients)} done` : "")}
         </div>
         ${items.length ? `<ul class="wr-mini-list">${items.slice(0, 8).map((i) => `<li><span class="wr-muted">${esc(day(i.date))}</span><span class="wr-grow" dir="auto">${esc(i.title || i.type || "Session")}</span><span class="wr-muted">${esc(ACT_STATUS[i.status] || i.status)}</span></li>`).join("")}${items.length > 8 ? `<li class="wr-muted">+ ${num(items.length - 8)} more</li>` : ""}</ul>`
-                       : `<p class="wr-muted" style="margin:12px 0 0;">No training activities this week.</p>`}
+                       : `<p class="wr-muted" style="margin:12px 0 0;">No training activities this ${unit}.</p>`}
       </section>`;
     }
     const rows = (act.items || []).map((i) => `<tr>
@@ -396,8 +401,8 @@
           ${metric(num(asg.assignments), "Assignments due", asg.assignments ? `${num(asg.completed)} of ${num(asg.recipients)} completed` : "")}
         </div>
         ${rows ? `<div class="wr-table-wrap" style="margin-top:14px;"><table class="wr-table"><thead><tr><th>Date</th><th>Activity</th><th class="wr-hide-sm">Trainees</th><th class="wr-hide-sm">Length</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>`
-               : `<p class="wr-muted" style="margin:12px 0 0;">No training activities credited to this trainer in the Group this week.</p>`}
-        ${next.length ? `<p class="wr-muted" style="margin:14px 0 6px;font-weight:700;">Already scheduled for next week</p><ul style="margin:0;padding-inline-start:18px;font-size:13.5px;line-height:1.7;">${next.map((i) => `<li>${esc(day(i.date))}${i.time ? ` ${esc(i.time)}` : ""} &middot; <span dir="auto">${esc(i.title || i.type || "Session")}</span></li>`).join("")}</ul>` : ""}
+               : `<p class="wr-muted" style="margin:12px 0 0;">No training activities credited to this trainer in the Group this ${unit}.</p>`}
+        ${next.length ? `<p class="wr-muted" style="margin:14px 0 6px;font-weight:700;">Already scheduled for next ${unit}</p><ul style="margin:0;padding-inline-start:18px;font-size:13.5px;line-height:1.7;">${next.map((i) => `<li>${esc(day(i.date))}${i.time ? ` ${esc(i.time)}` : ""} &middot; <span dir="auto">${esc(i.title || i.type || "Session")}</span></li>`).join("")}</ul>` : ""}
       </section>`;
   }
 
@@ -413,7 +418,7 @@
     const statusLine = latest && d.status === "reviewed" ? `Reviewed${d.reviewedByName ? ` by ${esc(d.reviewedByName)}` : ""}${d.reviewedAt ? `, ${esc(stamp(d.reviewedAt))}` : ""}` : "";
     return `<div class="wr-doc">
       <header class="wr-doc-cover">
-        <div class="wr-eyebrow">Weekly Training Report</div>
+        <div class="wr-eyebrow">${unitOf(d.weekStart) === "month" ? "Monthly" : "Weekly"} Training Report</div>
         <h2 dir="auto">${esc(d.authorName || "")}</h2>
         <div class="wr-row">${chip(d.live ? d.status || "draft" : d.version < d.latestVersion ? "submitted" : d.status)}${d.version ? `<span class="wr-chip neutral" style="background:rgba(255,255,255,.18);color:#fff;border-color:rgba(255,255,255,.35);">Version ${num(d.version)}${d.latestVersion > d.version ? ` of ${num(d.latestVersion)}` : ""}</span>` : ""}</div>
         <div class="wr-meta">
@@ -426,12 +431,12 @@
       </header>
       ${d.reviewComment && latest && ["reviewed", "changes_requested"].includes(d.status) ? `<div class="wr-banner ${d.status === "changes_requested" ? "warn" : "ok"}"><i class="fa fa-comment-dots" aria-hidden="true"></i><div><strong>Master Trainer's comment</strong><div class="wr-quote" dir="auto">${esc(d.reviewComment)}</div></div></div>` : ""}
       <section class="wr-card wr-doc-body wr-doc-section">
-        ${block("summary", "fa-align-left", "Summary of the week")}
+        ${block("summary", "fa-align-left", `Summary of the ${unitOf(d.weekStart)}`)}
         <div class="wr-doc-cols">
           ${block("activitiesText", "fa-person-chalkboard", "Activities and how they went")}
           ${block("outcomes", "fa-trophy", "Outcomes and achievements")}
           ${block("challenges", "fa-triangle-exclamation", "Challenges")}
-          ${block("nextWeekPlan", "fa-route", "Plan for next week")}
+          ${block("nextWeekPlan", "fa-route", `Plan for next ${unitOf(d.weekStart)}`)}
         </div>
         ${block("followUp", "fa-hand-holding-heart", "Follow-up or support needed")}
       </section>
@@ -466,8 +471,8 @@
     const st = { items: [], pages: 1, loaded: 0, ctx: null, counts: null, week: null, data: null, dirty: false, saving: false, popFilter: "all" };
     el.innerHTML = `<div class="wr">
       <div class="wr-card">
-        <div class="wr-row"><div class="wr-grow"><h3 style="margin:0 0 4px;"><i class="fa fa-file-signature" aria-hidden="true"></i>My weekly reports</h3>
-          <div class="wr-muted" data-r="intro">One report per training week (Friday to Thursday), sent to your Master Trainer.</div></div><div class="wr-row" data-r="counts"></div></div>
+        <div class="wr-row"><div class="wr-grow"><h3 style="margin:0 0 4px;"><i class="fa fa-file-signature" aria-hidden="true"></i>My monthly reports</h3>
+          <div class="wr-muted" data-r="intro">One report per month (from the 1st to the last day), sent to your Master Trainer.</div></div><div class="wr-row" data-r="counts"></div></div>
         <div class="wr-switch" data-r="switch"><div class="wr-skel" style="width:320px;"></div></div>
       </div>
       <div data-r="main"><div class="wr-card"><div class="wr-skel"></div><div class="wr-skel"></div></div></div>
@@ -510,7 +515,7 @@
       const pick = selectWeek || st.week || (st.items[0] && st.items[0].weekStart);
       renderSwitcher(pick);
       if (pick) openWeek(pick, { quiet: !!st.week && pick === st.week && !selectWeek });
-      else $("main").innerHTML = `<div class="wr-card wr-empty">No reporting weeks yet.</div>`;
+      else $("main").innerHTML = `<div class="wr-card wr-empty">No reporting months yet.</div>`;
     }
 
     function renderCounts() {
@@ -522,14 +527,14 @@
     function renderSwitcher(week) {
       const i = Math.max(0, indexOf(week));
       const w = st.items[i];
-      if (!w) { $("switch").innerHTML = `<span class="wr-muted">No weeks yet.</span>`; return; }
+      if (!w) { $("switch").innerHTML = `<span class="wr-muted">No months yet.</span>`; return; }
       $("switch").innerHTML = `
-        <button type="button" class="wr-nav" data-nav="1" aria-label="Previous week" title="Previous week" ${i >= st.items.length - 1 && !hasMore() ? "disabled" : ""}><i class="fa fa-chevron-left" aria-hidden="true"></i></button>
+        <button type="button" class="wr-nav" data-nav="1" aria-label="Previous month" title="Previous month" ${i >= st.items.length - 1 && !hasMore() ? "disabled" : ""}><i class="fa fa-chevron-left" aria-hidden="true"></i></button>
         <div class="wr-weekpick">
-          <button type="button" class="wr-weekpick-btn" data-r="pick" aria-haspopup="listbox" aria-expanded="false"><i class="fa fa-calendar-week" aria-hidden="true"></i><span>${esc(w.label)}</span>${w.isCurrent ? `<span class="wr-now">This week</span>` : ""}<i class="fa fa-chevron-down wr-caret" aria-hidden="true"></i></button>
+          <button type="button" class="wr-weekpick-btn" data-r="pick" aria-haspopup="listbox" aria-expanded="false"><i class="fa fa-calendar-week" aria-hidden="true"></i><span>${esc(w.label)}</span>${w.isCurrent ? `<span class="wr-now">This month</span>` : ""}<i class="fa fa-chevron-down wr-caret" aria-hidden="true"></i></button>
           <div class="wr-pop" data-r="pop" hidden></div>
         </div>
-        <button type="button" class="wr-nav" data-nav="-1" aria-label="Next week" title="Next week" ${i <= 0 ? "disabled" : ""}><i class="fa fa-chevron-right" aria-hidden="true"></i></button>
+        <button type="button" class="wr-nav" data-nav="-1" aria-label="Next month" title="Next month" ${i <= 0 ? "disabled" : ""}><i class="fa fa-chevron-right" aria-hidden="true"></i></button>
         <span class="wr-row" data-r="weekstate">${chip(statusOf(w))}</span>
         <span class="wr-grow"></span>
         <span class="wr-row" data-r="weektools"></span>`;
@@ -547,8 +552,8 @@
       const list = st.popFilter === "todo" ? st.items.filter(todo) : st.items;
       return list.length
         ? `<ul class="wr-pop-list" role="listbox" aria-label="Weeks">${list.map((w) => `<li><button type="button" class="wr-pop-item" role="option" data-week="${esc(w.weekStart)}" aria-selected="${w.weekStart === st.week}">
-            <span>${esc(w.label)}</span>${w.isCurrent ? `<span class="wr-now">This week</span>` : ""}${chip(statusOf(w))}</button></li>`).join("")}</ul>`
-        : `<div class="wr-pop-empty">${st.popFilter === "todo" ? "Nothing to do. Every week is submitted." : "No weeks."}</div>`;
+            <span>${esc(w.label)}</span>${w.isCurrent ? `<span class="wr-now">This month</span>` : ""}${chip(statusOf(w))}</button></li>`).join("")}</ul>`
+        : `<div class="wr-pop-empty">${st.popFilter === "todo" ? "Nothing to do. Every month is submitted." : "No months."}</div>`;
     }
     function togglePop(force) {
       const pop = $("pop");
@@ -559,8 +564,8 @@
       btn.setAttribute("aria-expanded", String(open));
       if (!open) return;
       const draw = () => {
-        pop.innerHTML = `<div class="wr-pop-head"><button type="button" class="wr-pop-tab" data-f="all" aria-pressed="${st.popFilter === "all"}">All weeks</button><button type="button" class="wr-pop-tab" data-f="todo" aria-pressed="${st.popFilter === "todo"}">Needs action</button></div>
-          ${popItems()}${hasMore() ? `<button type="button" class="wr-pop-more" data-more>Show older weeks</button>` : ""}`;
+        pop.innerHTML = `<div class="wr-pop-head"><button type="button" class="wr-pop-tab" data-f="all" aria-pressed="${st.popFilter === "all"}">All months</button><button type="button" class="wr-pop-tab" data-f="todo" aria-pressed="${st.popFilter === "todo"}">Needs action</button></div>
+          ${popItems()}${hasMore() ? `<button type="button" class="wr-pop-more" data-more>Show older months</button>` : ""}`;
         pop.querySelectorAll("[data-f]").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); st.popFilter = b.dataset.f; draw(); }));
         pop.querySelectorAll("[data-week]").forEach((b) => b.addEventListener("click", () => { togglePop(false); openWeek(b.dataset.week); }));
         const more = pop.querySelector("[data-more]");
@@ -778,7 +783,7 @@
     async function submit() {
       const v = values();
       if (v.summary.trim().length < 10) {
-        toast("Write a summary of the week (at least 10 characters) before submitting.", "error");
+        toast("Write a summary of the month (at least 10 characters) before submitting.", "error");
         el.querySelector("#wr-summary").focus();
         return;
       }
@@ -837,27 +842,26 @@
     const st = { week: null, ctx: null, overview: null, q: { search: "", status: "", authorId: "", from: "", to: "", sort: "week_desc", page: 1 }, detail: null, scroll: 0 };
     el.innerHTML = `<div class="wr"><div data-r="list"></div><div data-r="detail" hidden></div></div>`;
     const $ = (r) => el.querySelector(`[data-r="${r}"]`);
-    const shift = (w, n) => new Date(Date.parse(`${w}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 
     $("list").innerHTML = `
-      <div class="wr-card"><div class="wr-row"><div class="wr-grow"><h3 style="margin:0 0 4px;"><i class="fa fa-file-signature" aria-hidden="true"></i>Trainer weekly reports</h3>
-        <div class="wr-muted">Reports your ToTs submit each training week (Friday to Thursday). Drafts stay private until they're submitted.</div></div>
-        <div class="wr-row"><button type="button" class="wr-btn sm" data-wk="-7" aria-label="Previous week"><i class="fa fa-chevron-left"></i></button>
+      <div class="wr-card"><div class="wr-row"><div class="wr-grow"><h3 style="margin:0 0 4px;"><i class="fa fa-file-signature" aria-hidden="true"></i>Trainer monthly reports</h3>
+        <div class="wr-muted">Reports your ToTs submit each month (from the 1st to the last day). Drafts stay private until they're submitted.</div></div>
+        <div class="wr-row"><button type="button" class="wr-btn sm" data-wk="-1" aria-label="Previous month"><i class="fa fa-chevron-left"></i></button>
         <strong data-r="wklabel" style="min-width:150px;text-align:center;">&nbsp;</strong>
-        <button type="button" class="wr-btn sm" data-wk="7" aria-label="Next week"><i class="fa fa-chevron-right"></i></button></div></div></div>
+        <button type="button" class="wr-btn sm" data-wk="1" aria-label="Next month"><i class="fa fa-chevron-right"></i></button></div></div></div>
       <div class="wr-kpis" data-r="kpis"></div>
-      <section class="wr-card"><h3><i class="fa fa-users" aria-hidden="true"></i>This week, trainer by trainer</h3><div data-r="trainers"><div class="wr-skel"></div></div></section>
+      <section class="wr-card"><h3><i class="fa fa-users" aria-hidden="true"></i>This month, trainer by trainer</h3><div data-r="trainers"><div class="wr-skel"></div></div></section>
       <section class="wr-card"><h3><i class="fa fa-box-archive" aria-hidden="true"></i>All submitted reports</h3>
         <div class="wr-filters">
           <input class="wr-input" type="search" data-f="search" placeholder="Search trainer, member code or text" aria-label="Search">
           <select class="wr-select" data-f="status" aria-label="Status"><option value="">All statuses</option><option value="submitted">Submitted</option><option value="under_review">Under review</option><option value="changes_requested">Changes requested</option><option value="reviewed">Reviewed</option></select>
-          <input class="wr-input" type="date" data-f="from" aria-label="Weeks from">
-          <input class="wr-input" type="date" data-f="to" aria-label="Weeks to">
-          <select class="wr-select" data-f="sort" aria-label="Sort"><option value="week_desc">Newest week first</option><option value="week_asc">Oldest week first</option><option value="submitted_desc">Last submitted</option><option value="author">Trainer A-Z</option></select>
+          <input class="wr-input" type="date" data-f="from" aria-label="Reports from">
+          <input class="wr-input" type="date" data-f="to" aria-label="Reports to">
+          <select class="wr-select" data-f="sort" aria-label="Sort"><option value="week_desc">Newest month first</option><option value="week_asc">Oldest month first</option><option value="submitted_desc">Last submitted</option><option value="author">Trainer A-Z</option></select>
         </div>
         <div data-r="archive"><div class="wr-skel"></div></div></section>`;
 
-    el.querySelectorAll("[data-wk]").forEach((b) => b.addEventListener("click", () => loadOverview(shift(st.week, Number(b.dataset.wk)))));
+    el.querySelectorAll("[data-wk]").forEach((b) => b.addEventListener("click", () => { const o = st.overview; const to = o && (Number(b.dataset.wk) < 0 ? o.prevWeek : o.nextWeek); if (to) loadOverview(to); }));
     let deb;
     el.querySelectorAll("[data-f]").forEach((i) => i.addEventListener(i.tagName === "INPUT" && i.type === "search" ? "input" : "change", () => {
       // the value is taken at once; only the request waits (typing)
@@ -877,13 +881,13 @@
       st.week = o.week;
       st.ctx = o.context;
       $("wklabel").textContent = o.label;
-      el.querySelector('[data-wk="7"]').disabled = o.week >= o.context.currentWeek;
-      el.querySelector('[data-wk="-7"]').disabled = o.week <= o.context.startWeek;
+      el.querySelector('[data-wk="1"]').disabled = !o.nextWeek;
+      el.querySelector('[data-wk="-1"]').disabled = !o.prevWeek;
       const k = o.counts;
       $("kpis").innerHTML = [
         ["expected", "Expected", k.expected, ""], ["submitted", "Submitted", k.submitted, ""], ["awaiting", "Awaiting review", k.awaitingReview, k.awaitingReview ? "warn" : ""],
         ["changes", "Changes requested", k.changesRequested, ""], ["reviewed", "Reviewed", k.reviewed, k.reviewed ? "ok" : ""],
-        // the current week isn't over: not submitted *yet*, not missing
+        // the current month isn't over: not submitted *yet*, not missing
         o.week === o.context.currentWeek ? ["missing", "Not submitted yet", k.missing, ""] : ["missing", "Missing", k.missing, k.missing ? "danger" : ""],
       ].map(([id, l, n, tone]) => `<div class="wr-kpi ${tone}" data-k="${id}"><span class="wr-kpi-n">${num(n)}</span><span class="wr-kpi-l">${esc(l)}</span></div>`).join("");
       const isCur = o.week === o.context.currentWeek;
@@ -892,7 +896,7 @@
           const s = t.report ? t.report.status : t.expected ? (isCur ? "none" : "missing") : "none";
           return `<tr ${t.report ? `class="wr-click" data-open="${t.report.id}" tabindex="0"` : ""}><td><strong dir="auto">${esc(t.name)}</strong><br><span class="wr-muted">${esc(t.memberCode || "")}${t.accountActive === false ? " &middot; account inactive" : ""}${t.accountActive === null ? " &middot; no longer in the Group" : ""}</span></td>
             <td>${chip(s)}${t.report && t.report.version > 1 ? ` <span class="wr-muted">v${num(t.report.version)}</span>` : ""}</td>
-            <td class="wr-hide-sm">${t.report ? esc(stamp(t.report.submittedAt)) : `<span class="wr-muted">${isCur && t.expected ? "Week in progress" : "&ndash;"}</span>`}</td>
+            <td class="wr-hide-sm">${t.report ? esc(stamp(t.report.submittedAt)) : `<span class="wr-muted">${isCur && t.expected ? "Month in progress" : "&ndash;"}</span>`}</td>
             <td style="text-align:end;">${t.report ? `<button type="button" class="wr-btn sm" data-open="${t.report.id}">Open</button>` : ""}</td></tr>`;
         }).join("")}</tbody></table></div>` : `<div class="wr-empty">No ToTs in your Group.</div>`;
       wireOpen($("trainers"));
@@ -906,7 +910,7 @@
       try { d = await c.call(`/weekly-reports/review/reports?${q}`); }
       catch (e) { $("archive").innerHTML = `<div class="wr-banner danger"><i class="fa fa-circle-exclamation"></i><div>${esc(e.message)}</div></div>`; return; }
       if (d.noGroup) { $("archive").innerHTML = ""; return; }
-      $("archive").innerHTML = d.items.length ? `<div class="wr-table-wrap"><table class="wr-table"><thead><tr><th>Week</th><th>Trainer</th><th>Status</th><th class="wr-hide-sm">Submitted</th><th class="wr-hide-sm">Files</th></tr></thead><tbody>
+      $("archive").innerHTML = d.items.length ? `<div class="wr-table-wrap"><table class="wr-table"><thead><tr><th>Period</th><th>Trainer</th><th>Status</th><th class="wr-hide-sm">Submitted</th><th class="wr-hide-sm">Files</th></tr></thead><tbody>
         ${d.items.map((i) => `<tr class="wr-click" data-open="${i.id}" tabindex="0"><td style="white-space:nowrap;">${esc(i.label)}</td><td><strong dir="auto">${esc(i.authorName)}</strong><br><span class="wr-muted">${esc(i.memberCode || "")}</span></td>
           <td>${chip(i.status)}${i.version > 1 ? ` <span class="wr-muted">v${num(i.version)}</span>` : ""}</td><td class="wr-hide-sm">${esc(stamp(i.submittedAt))}</td>
           <td class="wr-hide-sm"><span class="wr-muted"><i class="fa fa-image"></i> ${num(i.photos)} &nbsp; <i class="fa fa-paperclip"></i> ${num(i.documents)}</span></td></tr>`).join("")}</tbody></table></div>

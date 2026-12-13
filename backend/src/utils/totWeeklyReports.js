@@ -1,6 +1,12 @@
-// Trainer (ToT) Weekly Reports (migration 046): one report per ToT per
-// Friday -> Thursday week, written by the ToT and reviewed by their Group's
-// Master Trainers.
+// Trainer (ToT) Monthly Reports (migration 046 tables): one report per ToT
+// per calendar month (1st -> last day), written by the ToT and reviewed by
+// their Group's Master Trainers.
+//
+// Monthly since 2026-12-13 (product owner: "every month a report, not every
+// week"). No new columns: tot_weekly_reports.week_start holds the month's
+// first day ('YYYY-MM-01'). Reports written while they were weekly (a
+// Friday in week_start) are kept as they are: readable history for the ToT
+// and the Master Trainer, no longer editable or submittable (isMonthStart).
 //
 // Lifecycle (every transition is checked on the server):
 //   draft -> submitted -> under_review -> reviewed
@@ -26,7 +32,8 @@
 // report agrees with Analytics and the Group report for the same week.
 
 const mtAnalytics = require("./mtAnalytics");
-const { getCurrentWeekRange, shiftDate } = require("./weekPeriod");
+const { shiftDate } = require("./weekPeriod");
+const { isMonthStart, monthStartOf, shiftMonth, monthEnd, monthLabel } = require("./monthPeriod");
 
 const FIELDS = [
   ["summary", "summary"],
@@ -51,38 +58,53 @@ const isoDay = (v) => (v == null ? null : String(v).slice(0, 10));
 const isDate = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`));
 const isFriday = (s) => new Date(`${s}T00:00:00Z`).getUTCDay() === 5;
 
-/** today, the current week and the first reporting week -- all from the DB. */
+/** The last day of a report's period: the month's, or a legacy week's. */
+const periodEnd = (start) => (isMonthStart(start) ? monthEnd(start) : shiftDate(start, 6));
+/** "December 2026", or "11 Dec – 17 Dec 2026" for a legacy weekly report. */
+function periodLabel(start) {
+  if (isMonthStart(start)) return monthLabel(start);
+  const f = (s, y) => new Date(`${s}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(y ? { year: "numeric" } : {}), timeZone: "UTC" });
+  return `${f(start, false)} – ${f(shiftDate(start, 6), true)}`;
+}
+
+/** today, the current month and the first reporting month -- all from the DB.
+ *  (Property names keep "Week" so the API shape doesn't change.) */
 async function weekContext(db) {
-  const [{ rows: t }, { rows: c }, cur] = await Promise.all([
+  const [{ rows: t }, { rows: c }] = await Promise.all([
     db.query("SELECT CURDATE() AS today, NOW() AS now"),
     db.query("SELECT reports_start_week FROM weekly_report_config WHERE id = 1"),
-    getCurrentWeekRange(db),
   ]);
+  const today = isoDay(t[0].today);
+  const currentWeek = monthStartOf(today);
   return {
-    today: isoDay(t[0].today),
+    period: "month",
+    today,
     now: String(t[0].now),
-    currentWeek: cur.weekStart,
-    startWeek: c.length ? isoDay(c[0].reports_start_week) : cur.weekStart,
+    currentWeek,
+    startWeek: c.length ? monthStartOf(isoDay(c[0].reports_start_week)) : currentWeek,
   };
 }
 
-/** null if `week` is a reportable week, else the reason. */
-function weekError(week, ctx) {
-  if (!isDate(week) || !isFriday(week)) return "The week must be given as its first day, a Friday (YYYY-MM-DD)";
-  if (week > ctx.currentWeek) return "You can't report on a week that hasn't started yet";
-  if (week < ctx.startWeek) return `Weekly reports start with the week of ${ctx.startWeek}`;
+/** null if `month` (its first day) is a reportable month, else the reason. */
+function weekError(month, ctx) {
+  if (!isMonthStart(month)) return "The month must be given as its first day (YYYY-MM-01)";
+  if (month > ctx.currentWeek) return "You can't report on a month that hasn't started yet";
+  if (month < ctx.startWeek) return `Monthly reports start with ${monthLabel(ctx.startWeek)}`;
   return null;
 }
 
-/** The week a ToT is first expected to report: the later of the first
- *  reporting week and the week they joined (their account's creation). */
-function firstExpectedWeek(startWeek, joinedDay) {
+/** The month a ToT is first expected to report: the later of the first
+ *  reporting month and the month they joined (their account's creation). */
+function firstExpectedWeek(startMonth, joinedDay) {
   const j = isoDay(joinedDay);
-  if (!j) return startWeek;
-  const wd = new Date(`${j}T00:00:00Z`).getUTCDay(); // Sun=0 .. Fri=5
-  const joinedWeek = shiftDate(j, -((wd - 5 + 7) % 7));
-  return joinedWeek > startWeek ? joinedWeek : startWeek;
+  if (!j) return startMonth;
+  const joinedMonth = monthStartOf(j);
+  return joinedMonth > startMonth ? joinedMonth : startMonth;
 }
+
+/** Can this report still be written to? Only a draft / sent-back report of a
+ *  month -- a legacy weekly report is read-only history. */
+const isEditable = (row) => EDITABLE.has(row.status) && isMonthStart(isoDay(row.week_start));
 
 /** Validates the editable text. Returns { error } or { values: {column: text|null} }. */
 function parseContent(body) {
@@ -101,22 +123,27 @@ function parseContent(body) {
 /** What a submission needs. Returns a list of problems (empty = ok). */
 function submissionProblems(report) {
   const problems = [];
-  if (!report.summary || report.summary.trim().length < MIN_SUMMARY) problems.push(`Write a summary of the week (at least ${MIN_SUMMARY} characters)`);
+  if (!report.summary || report.summary.trim().length < MIN_SUMMARY) problems.push(`Write a summary of the month (at least ${MIN_SUMMARY} characters)`);
   return problems;
 }
 
 /**
- * The automatic part of a ToT's week, from the records -- never typed in.
- *   activities: the Group's training activities this week credited to the
+ * The automatic part of a ToT's month, from the records -- never typed in.
+ *   activities: the Group's training activities this month credited to the
  *     ToT (their own, or one they co-delivered), each once;
  *   attendance: the trainee rows of those activities (not cancelled, dated
  *     up to today): recorded / attended, exactly like Analytics;
- *   assignments: those the ToT sent that are due this week (or, with no due
- *     date, created this week), with their live status;
- *   nextWeek: activities already scheduled for the following week.
+ *   assignments: those the ToT sent that are due this month (or, with no due
+ *     date, created this month), with their live status;
+ *   nextWeek: activities already scheduled for the following month (the key
+ *     keeps its name so the API shape doesn't change).
+ * A legacy weekly report (weekStart a Friday) is computed over its week.
  */
 async function automaticData(db, { groupId, authorId, weekStart, today }) {
-  const to = shiftDate(weekStart, 6);
+  const to = periodEnd(weekStart);
+  const monthly = isMonthStart(weekStart);
+  const nextFrom = monthly ? shiftMonth(weekStart, 1) : shiftDate(weekStart, 7);
+  const nextTo = monthly ? monthEnd(nextFrom) : shiftDate(weekStart, 13);
   const empty = {
     period: { from: weekStart, to },
     activities: { total: 0, completed: 0, upcoming: 0, notMarked: 0, cancelled: 0, items: [] },
@@ -135,7 +162,7 @@ async function automaticData(db, { groupId, authorId, weekStart, today }) {
   };
   const [acts, next, asg] = await Promise.all([
     mineOf(weekStart, to),
-    mineOf(shiftDate(weekStart, 7), shiftDate(weekStart, 13)),
+    mineOf(nextFrom, nextTo),
     mtAnalytics.assignmentSummary(db, { groupId, from: weekStart, to, today }),
   ]);
   const out = { ...empty };
@@ -220,7 +247,9 @@ function reportToApi(r, { files = [], author = null } = {}) {
     groupId: r.group_id == null ? null : Number(r.group_id),
     groupName: r.group_name || null,
     weekStart: isoDay(r.week_start),
-    weekEnd: shiftDate(isoDay(r.week_start), 6),
+    weekEnd: periodEnd(isoDay(r.week_start)),
+    period: isMonthStart(isoDay(r.week_start)) ? "month" : "week",
+    label: periodLabel(isoDay(r.week_start)),
     status: r.status,
     version: Number(r.version),
     revision: Number(r.revision),
@@ -292,6 +321,10 @@ module.exports = {
   REPORT_SELECT,
   isDate,
   isFriday,
+  isMonthStart,
+  periodEnd,
+  periodLabel,
+  isEditable,
   weekContext,
   weekError,
   firstExpectedWeek,
