@@ -220,8 +220,11 @@ router.post("/conversations/:key/messages/:id/react", limited("change"), route(a
   const r = await core.reactToMessage(db, conv, conv.me, req.params.id, (req.body || {}).emoji);
   const viewers = await core.viewerIds(db, conv, r.id);
   const io = req.app.get("io");
-  afterCommit(res, () => emitToUsers(io, viewers, "chat:reaction", { conversation: conv.key, id: r.id, reactions: r.reactions }));
-  res.json({ conversation: conv.key, ...r });
+  const emoji = (req.body || {}).emoji || null;
+  afterCommit(res, () => emitToUsers(io, viewers, "chat:reaction", {
+    conversation: conv.key, id: r.id, reactions: r.reactions, by: conv.me, emoji, senderId: r.senderId, preview: r.preview,
+  }));
+  res.json({ conversation: conv.key, id: r.id, reactions: r.reactions });
 }));
 
 router.get("/conversations/:key/messages/:id/info", route(async (req, res, db) => {
