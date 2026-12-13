@@ -1341,7 +1341,9 @@
     } catch (e) {
       return hint("Allow the microphone in your browser to send voice messages.", true);
     }
-    const type = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"].find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || "";
+    // MP4/AAC first: it plays everywhere (iPhones cannot play WebM voice notes
+    // from computers/Android). Browsers without it fall back to WebM/Ogg.
+    const type = ["audio/mp4;codecs=mp4a.40.2", "audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"].find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || "";
     let rec;
     try {
       rec = type ? new MediaRecorder(stream, { mimeType: type }) : new MediaRecorder(stream);
