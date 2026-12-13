@@ -47,8 +47,9 @@ function request(method, urlPath, token, body) {
 const { hashPassword } = require(path.join(__dirname, "..", "src", "utils", "authUtils"));
 const al = require(path.join(__dirname, "..", "src", "utils", "activityLog"));
 
-// "Your activity" in Settings (GET /api/profile/activity-log): sign-ins with
-// the device, security changes, your own changes; pages; only your own.
+// "Your activity" in Settings (GET /api/profile/activity-log): the devices
+// that signed in (each once, this one marked) and your own changes; pages;
+// only your own.
 // Isolated ZZAL fixtures, all removed at the end.
 const UA = {
   winChrome: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -84,6 +85,12 @@ const audit = (actor, action, type, entity, at, newValues) => pool.query(
   "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, new_values, created_at) VALUES (?, ?, ?, ?, ?, ?)",
   [actor, action, type, entity, newValues ? JSON.stringify(newValues) : null, at]);
 const log = (tok, q = "") => request("GET", "/profile/activity-log" + q, tok);
+function logWithUa(tok, ua) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(BASE + "/api/profile/activity-log", { headers: { Authorization: `Bearer ${tok}`, "User-Agent": ua } }, (res) => { let raw = ""; res.on("data", (c) => (raw += c)); res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(raw) })); });
+    req.on("error", reject); req.end();
+  });
+}
 
 async function main() {
   console.log("Setting up isolated ZZAL fixtures...\n");
@@ -97,7 +104,7 @@ async function main() {
   fx.mt = await cred("ZZALMT", "supervisor"); await pool.query("INSERT INTO supervisors (id, full_name, supervisor_type, group_id) VALUES (?, 'ZZAL Master', 'primary', ?)", [fx.mt, fx.g]);
   fx.mt2 = await cred("ZZALMT2", "supervisor"); await pool.query("INSERT INTO supervisors (id, full_name, supervisor_type, group_id) VALUES (?, 'ZZAL Master', 'primary', ?)", [fx.mt2, fx.g2]);
 
-  console.log("Sign-ins");
+  console.log("Your devices");
   let tokA1, tokA2;
   await test("signing in records the browser; the token knows which sign-in it is", async () => {
     const r = await login("ZZALA", "ZZal-pass-123", UA.winChrome);
@@ -108,28 +115,37 @@ async function main() {
     const { rows } = await pool.query("SELECT action, actor_id, JSON_UNQUOTE(JSON_EXTRACT(new_values, '$.userAgent')) AS ua FROM audit_logs WHERE id = ?", [sid]);
     assertEqual(rows[0].action + "|" + rows[0].actor_id + "|" + rows[0].ua, `login|${fx.a}|${UA.winChrome}`, "row");
   });
-  await test("your activity shows each sign-in with its device, and marks this device", async () => {
-    tokA2 = (await login("ZZALA", "ZZal-pass-123", UA.iphone)).body.token;
-    const r = await log(tokA1, "?type=signins");
-    assertEqual(r.status, 200, r.raw);
-    const [newest, older] = r.body.items;
-    assertEqual(JSON.stringify([newest.text, newest.device, !!newest.current]), JSON.stringify(["Signed in", { name: "Safari on iPhone", type: "mobile" }, false]), "iPhone sign-in");
-    assertEqual(JSON.stringify([older.device, older.current]), JSON.stringify([{ name: "Chrome on Windows", type: "desktop" }, true]), "this device = the Windows one");
-    const r2 = await log(tokA2, "?type=signins");
-    assert(r2.body.items[0].current && !r2.body.items[1].current, "from the phone, the phone is this device");
+  await test("each device shows ONCE with its last sign-in, however many times it signed in", async () => {
+    for (let i = 0; i < 6; i++) tokA2 = (await login("ZZALA", "ZZal-pass-123", UA.iphone)).body.token;
+    const r = await log(tokA1);
+    assertEqual(r.status, 200, JSON.stringify(r.body));
+    assertEqual(JSON.stringify(r.body.devices.map((d) => [d.name, d.type, !!d.current])), JSON.stringify([["Chrome on Windows", "desktop", true], ["Safari on iPhone", "mobile", false]]), "two devices, this one first");
+    assert(r.body.devices[1].lastAt, "last sign-in time of the phone");
+    const r2 = await log(tokA2);
+    assertEqual(r2.body.devices.map((d) => d.name + (d.current ? "*" : "")).join(","), "Safari on iPhone*,Chrome on Windows", "from the phone, the phone is this device");
+  });
+  await test("sign-ins are never listed one by one in your changes", async () => {
+    const r = await log(tokA1);
+    assert(!r.body.items.some((x) => x.text === "Signed in"), JSON.stringify(r.body.items.map((x) => x.text)));
+  });
+  await test("old sign-ins (no device recorded) and ones older than 30 days are left out", async () => {
+    await audit(fx.a, "login", "user_credentials", fx.a, "2026-01-05 09:00:00", { userAgent: UA.macFirefox });
+    const { insertId } = await audit(fx.a, "login", "user_credentials", fx.a, new Date(Date.now() - 864e5).toISOString().slice(0, 19).replace("T", " "));
+    assert(insertId, "row");
+    const r = await log(tokA1);
+    assertEqual(r.body.devices.length, 2, JSON.stringify(r.body.devices));
+  });
+  await test("a session from before devices were recorded: this browser is still shown as This device", async () => {
+    const tok = jwt.sign({ id: fx.mt, role: "supervisor" }, cfg.jwtSecret, { expiresIn: "1h" }); // no sid, no sign-ins
+    const r = await logWithUa(tok, UA.edge);
+    assertEqual(JSON.stringify(r.body.devices), JSON.stringify([{ name: "Edge on Windows", type: "desktop", lastAt: null, current: true }]), "this device");
   });
   await test("the raw browser string and stored values never leave the server", async () => {
-    const r = await log(tokA1);
+    const r = await request("GET", "/profile/activity-log", tokA1);
     assert(!/Mozilla|AppleWebKit|new_values|old_values|userAgent/.test(r.raw), r.raw.slice(0, 300));
   });
-  await test("sign-ins from before this change still show, just without a device", async () => {
-    await audit(fx.a, "login", "user_credentials", fx.a, "2026-01-05 09:00:00");
-    const r = await log(tokA1, "?type=signins");
-    const old = r.body.items.find((x) => x.at.startsWith("2026-01-05"));
-    assertEqual(JSON.stringify([old.text, old.device]), JSON.stringify(["Signed in", null]), "old row");
-  });
 
-  console.log("\nWhat you changed");
+  console.log("\nYour changes");
   await test("changes read as sentences, with what they were about", async () => {
     const mid = (await pool.query("INSERT INTO meetings (supervisor_id, title, platform, meeting_url, scheduled_at) VALUES (?, 'ZZAL Calibration', 'zoom', 'https://zoom.us/j/1', '2027-01-10 10:00:00')", [fx.mt])).insertId;
     await audit(fx.mt, "meeting scheduled", "meetings", mid, "2026-12-01 10:00:00");
@@ -143,16 +159,9 @@ async function main() {
     assertEqual(by("Scheduled a meeting").subject, "ZZAL Calibration", "meeting title");
     assertEqual(by("Changed a trainee's status").subject, "ZZAL Amal", "trainee name");
     assert(by("Updated your profile") && !by("Updated your profile").subject, "own profile, no name");
-    assertEqual(by("Changed your password").kind, "security", "security");
+    assertEqual(by("Changed your password").kind, "security", "security changes stay in the list");
     assert(by("Some future action"), "unknown actions still read as words");
     assert(!JSON.stringify(r.body).includes("paused"), "stored values are not sent");
-  });
-  await test("tabs: sign-ins & security vs. changes", async () => {
-    const tok = jwt.sign({ id: fx.mt, role: "supervisor" }, cfg.jwtSecret, { expiresIn: "1h" });
-    const s = await log(tok, "?type=signins");
-    const c = await log(tok, "?type=changes");
-    assert(s.body.items.length === 1 && s.body.items[0].text === "Changed your password", JSON.stringify(s.body.items.map((x) => x.text)));
-    assert(c.body.items.length === 4 && c.body.items.every((x) => x.kind === "change"), JSON.stringify(c.body.items.map((x) => x.text)));
   });
   await test("a Master Trainer's other Group account is the same person: one history", async () => {
     await pool.query("INSERT INTO master_trainer_group_accounts (account_id, owner_id) VALUES (?, ?)", [fx.mt2, fx.mt]);
@@ -162,37 +171,37 @@ async function main() {
       const r = await log(jwt.sign({ id, role: "supervisor" }, cfg.jwtSecret, { expiresIn: "1h" }));
       const texts = r.body.items.map((x) => x.text);
       assert(texts.includes("Deleted a meeting") && texts.includes("Scheduled a meeting"), `account ${id}: ${texts}`);
-      assertEqual(r.body.items.find((x) => x.text === "Switched to another Group").subject, "ZZAL Second Group", "group name");
+      assert(!texts.includes("Switched to another Group"), "switching Group is not a change");
     }
   });
 
   console.log("\nLong histories and privacy");
-  await test("pages of 30, newest first, nothing missed or repeated (even same-second entries)", async () => {
+  await test("pages of 20, newest first, nothing missed or repeated (even same-second entries)", async () => {
     const vals = [];
     for (let i = 0; i < 75; i++) vals.push([fx.b, "assignment_submitted", "assignment_submissions", i, `2026-11-${String(1 + Math.floor(i / 5)).padStart(2, "0")} 12:00:00`]);
     await pool.query("INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, created_at) VALUES ?", [vals]);
     const tok = jwt.sign({ id: fx.b, role: "trainee" }, cfg.jwtSecret, { expiresIn: "1h" });
-    const seen = []; let next = null; const sizes = [];
+    const seen = []; let next = null; const sizes = []; let devicesOnLater = false;
     do {
       const r = await log(tok, next ? "?before=" + encodeURIComponent(next) : "");
+      if (next && r.body.devices) devicesOnLater = true;
       sizes.push(r.body.items.length); seen.push(...r.body.items); next = r.body.next;
     } while (next && sizes.length < 10);
-    assertEqual(sizes.join(","), "30,30,15", "page sizes");
+    assertEqual(sizes.join(","), "20,20,20,15", "page sizes");
     assertEqual(new Set(seen.map((x) => x.id)).size, 75, "all distinct");
     assert(seen.every((x, i) => i === 0 || seen[i - 1].at > x.at || (seen[i - 1].at === x.at && seen[i - 1].id > x.id)), "newest first");
+    assert(!devicesOnLater, "devices only with the first page");
   });
   await test("only your own: someone else's activity never shows", async () => {
     const tok = jwt.sign({ id: fx.b, role: "trainee" }, cfg.jwtSecret, { expiresIn: "1h" });
-    const r = await log(tok, "?type=signins");
-    assertEqual(r.body.items.length, 0, "B has no sign-ins (A's are not shown)");
-    const r2 = await request("GET", `/profile/activity-log?userId=${fx.a}&actorId=${fx.a}`, tok);
-    assert(r2.body.items.every((x) => x.text === "Submitted an assignment"), "ids in the URL are ignored");
+    const r = await request("GET", `/profile/activity-log?userId=${fx.a}&actorId=${fx.a}`, tok);
+    assertEqual(r.body.devices.length, 0, "A's devices are not B's");
+    assert(r.body.items.every((x) => x.text === "Submitted an assignment"), "ids in the URL are ignored");
     assertEqual((await request("GET", "/profile/activity-log")).status, 401, "signed out");
   });
-  await test("bad tab or cursor values are handled safely", async () => {
+  await test("a bad cursor is ignored safely", async () => {
     const tok = jwt.sign({ id: fx.b, role: "trainee" }, cfg.jwtSecret, { expiresIn: "1h" });
-    assertEqual((await log(tok, "?type=DROP")).status, 200, "type");
-    assertEqual((await log(tok, "?before=" + encodeURIComponent("'; DROP TABLE x; --"))).body.items.length, 30, "cursor ignored");
+    assertEqual((await log(tok, "?before=" + encodeURIComponent("'; DROP TABLE x; --"))).body.items.length, 20, "cursor ignored");
   });
   await test("device names for common browsers", async () => {
     const n = (k) => al.deviceOf(UA[k]);
