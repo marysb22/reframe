@@ -2403,13 +2403,22 @@ router.put("/assignments/:id", async (req, res) => {
         // title, deadline and creation minute). Moving only the edited row
         // split it in two -- the edited copy looked like a new assignment.
         const { rows: siblings } = await db.query(
-          `SELECT id FROM assignments
+          `SELECT id, student_id, recipient_supervisor_id FROM assignments
             WHERE batch_id IS NULL AND supervisor_id = ? AND title = ? AND due_date <=> ?
               AND DATE_FORMAT(created_at, '%Y-%m-%d %H:%i') = ?
+            ORDER BY id
             FOR UPDATE`,
           [row.supervisor_id, row.title, row.due_date, String(row.created_at).slice(0, 16)]
         );
-        const groupIds = [...new Set([id, ...siblings.map((s) => Number(s.id))])];
+        // One row per recipient: a batch can hold each trainee / ToT once
+        // (uniq_assignments_batch_student / _supervisor). An old duplicate
+        // (the same assignment sent twice to one person, e.g. a double
+        // click) stays as it is, outside the batch -- nothing is deleted.
+        // The edited row always represents its own recipient.
+        const who = (r) => (r.student_id != null ? `t:${r.student_id}` : r.recipient_supervisor_id != null ? `s:${r.recipient_supervisor_id}` : `id:${r.id}`);
+        const pick = new Map([[who(row), Number(id)]]);
+        for (const s of siblings) if (!pick.has(who(s))) pick.set(who(s), Number(s.id));
+        const groupIds = [...pick.values()];
         await db.query("UPDATE assignments SET batch_id = ? WHERE id IN (?) AND batch_id IS NULL", [batchId, groupIds]);
       }
       const { rows: batchRows } = await db.query("SELECT * FROM assignment_batches WHERE id = ? FOR UPDATE", [batchId]);
