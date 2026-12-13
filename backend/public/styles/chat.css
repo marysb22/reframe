@@ -142,11 +142,21 @@
 .rc-unsent i { margin-right: 5px; }
 .rc-edited { font-style: italic; }
 
-.rc-file { display: flex; align-items: center; gap: 10px; padding: 8px 10px; background: rgba(11, 20, 26, .05); border-radius: 8px; margin: 2px 0 4px; max-width: 320px; }
-.rc-file i { font-size: 22px; color: var(--rc-accent); }
+/* File: the whole card downloads (WhatsApp style) */
+.rc-file { display: flex; align-items: center; gap: 10px; width: 290px !important; max-width: 100%; padding: 10px 10px !important; margin: 2px 0 4px !important; border: 0; background: rgba(11, 20, 26, .05); border-radius: 8px; text-align: left; font: inherit; color: inherit; cursor: pointer; height: auto; box-shadow: none; }
+.rc-file:hover { background: rgba(11, 20, 26, .08); }
+.rc-file:focus-visible { outline: 2px solid var(--rc-accent); outline-offset: 2px; }
+.rc-file-icon { flex: none; position: relative; width: 34px; height: 42px; border-radius: 4px 12px 4px 4px; background: #8696a0; color: #fff; font: 700 9.5px/1 system-ui, sans-serif; letter-spacing: .02em; display: inline-flex; align-items: flex-end; justify-content: center; padding-bottom: 7px; }
+.rc-file-icon::after { content: ""; position: absolute; top: 0; right: 0; width: 11px; height: 11px; border-radius: 0 10px 0 4px; background: rgba(255, 255, 255, .35); }
+.rc-file-icon.pdf { background: #e5484d; }
+.rc-file-icon.doc { background: #2b6cd9; }
+.rc-file-icon.xls { background: #1f9d55; }
+.rc-file-icon.ppt { background: #e8702a; }
+.rc-file-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .rc-file-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rc-file-size { font-size: 11.5px; color: var(--rc-muted); }
-.rc-file button { border: 0; background: transparent; color: #027eb5; padding: 0; font-size: 12.5px; font-weight: 500; }
+.rc-file-dl { flex: none; width: 32px; height: 32px; border-radius: 50%; border: 1.5px solid #8696a0; color: #54656f; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; }
+.rc-file:hover .rc-file-dl { border-color: var(--rc-accent); color: var(--rc-accent); }
 .rc-img { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-user-drag: none; display: block; max-width: 280px; max-height: 280px; border-radius: 8px; margin: 2px 0 4px; cursor: zoom-in; background: rgba(0, 0, 0, .04); min-width: 60px; min-height: 40px; }
 
 .rc-actions { display: none; position: absolute; top: 50%; transform: translateY(-50%); right: auto; left: -8px; translate: -100% 0; background: #fff; border-radius: 999px; box-shadow: 0 2px 8px rgba(11, 20, 26, .15); padding: 2px; }
@@ -219,8 +229,16 @@
 .rc-toast b { display: block; margin-bottom: 2px; }
 .rc-toast span { opacity: .85; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.rc-viewer { position: fixed; inset: 0; background: rgba(0,0,0,.8); z-index: 9998; display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
-.rc-viewer img { max-width: 94vw; max-height: 90vh; border-radius: 8px; }
+.rc-viewer { position: fixed; inset: 0; background: rgba(11, 20, 26, .92); z-index: 9998; display: flex; align-items: center; justify-content: center; cursor: zoom-out; padding-top: 56px; }
+.rc-viewer img { max-width: 94vw; max-height: calc(100vh - 80px); border-radius: 6px; cursor: default; }
+.rc-viewer-bar { position: absolute; top: 0; left: 0; right: 0; height: 56px; display: flex; align-items: center; gap: 6px; padding: 0 12px 0 18px; color: #e9edef; cursor: default; background: linear-gradient(rgba(0, 0, 0, .45), transparent); }
+.rc-viewer-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14.5px; }
+.rc-viewer-bar button { display: inline-flex; align-items: center; gap: 7px; height: 40px; min-width: 40px; width: auto !important; margin: 0 !important; padding: 0 12px !important; border: 0; border-radius: 20px; background: transparent; color: #e9edef; font: inherit; font-size: 14px; cursor: pointer; box-shadow: none; justify-content: center; }
+.rc-viewer-bar button i { font-size: 17px; }
+.rc-viewer-bar button:hover, .rc-viewer-bar button:focus-visible { background: rgba(255, 255, 255, .14); outline: none; }
+/* The viewer lives on <body>, outside the chat's colour variables. */
+.rc-viewer-bar [data-vw="save"] { background: var(--primary-blue, #4D9794); color: #fff; }
+.rc-viewer-bar [data-vw="save"]:hover { background: #357471; }
 
 /* ---------- Mobile: one pane at a time ---------- */
 @media (max-width: 760px) {
@@ -259,10 +277,30 @@
 .rc-quote.missing { cursor: default; }
 .rc-quote-who { font-size: 12.5px; font-weight: 600; color: var(--rc-accent-dark); }
 .rc-quote-text { font-size: 12.8px; color: #54656f; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rc-voice { display: flex; align-items: center; gap: 8px; margin: 2px 0 4px; min-width: 230px; }
-.rc-voice > i { color: var(--rc-accent); font-size: 15px; }
-.rc-voice audio { height: 34px; flex: 1; min-width: 180px; max-width: 280px; }
-.rc-voice-len { font-size: 11.5px; color: var(--rc-muted); white-space: nowrap; }
+/* Voice note, WhatsApp style: [photo + mic | speed] [play] [waveform / time] */
+.rc-voice { display: flex; align-items: center; gap: 10px; margin: 2px 0 2px; width: 280px; max-width: 100%; padding: 2px 2px 0 0; }
+.rc-vside { position: relative; flex: none; width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; order: 0; }
+.rc-row.mine .rc-vside { order: 3; }
+.rc-vside .rc-avatar { width: 44px !important; height: 44px !important; font-size: 18px; }
+.rc-vmic { position: absolute; right: -3px; bottom: -2px; font-size: 13px; color: var(--rc-accent); text-shadow: 0 0 0 #fff, 1px 1px 0 #fff, -1px -1px 0 #fff, 1px -1px 0 #fff, -1px 1px 0 #fff; }
+.rc-vspeed { display: none; position: absolute; inset: 6px 0; margin: 0 !important; padding: 0 !important; width: auto !important; height: auto; border: 0; border-radius: 16px; background: rgba(11, 20, 26, .55); color: #fff; font: 600 13px/1 system-ui, sans-serif; cursor: pointer; box-shadow: none; }
+.rc-voice.started .rc-vspeed { display: block; }
+.rc-voice.started .rc-vside .rc-avatar, .rc-voice.started .rc-vmic { visibility: hidden; }
+.rc-vplay { flex: none; width: 36px !important; height: 36px; margin: 0 !important; padding: 0 !important; border: 0; border-radius: 50%; background: transparent; color: #54656f; font-size: 20px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: none; }
+.rc-vplay:hover { color: var(--rc-text); }
+.rc-vplay:focus-visible, .rc-vwave:focus-visible, .rc-vspeed:focus-visible { outline: 2px solid var(--rc-accent); outline-offset: 2px; }
+.rc-vplay[disabled] { cursor: default; font-size: 16px; }
+.rc-vbody { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.rc-vwave { position: relative; display: flex; align-items: center; gap: 2px; height: 30px; cursor: pointer; touch-action: none; direction: ltr; }
+.rc-vwave i { flex: 1 1 0; min-width: 1.5px; max-width: 4px; border-radius: 2px; background: #b6c0c5; transition: background-color .12s; }
+.rc-row.mine .rc-vwave i { background: #9fbfb9; }
+.rc-vwave i.on { background: var(--rc-accent-dark); }
+.rc-voice.playing .rc-vwave i.on, .rc-voice.started .rc-vwave i.on { background: var(--rc-read); }
+.rc-vknob { position: absolute; top: 50%; left: calc(var(--p, 0) * 100%); width: 13px; height: 13px; margin: -6.5px 0 0 -6.5px; border-radius: 50%; background: var(--rc-read); box-shadow: 0 1px 2px rgba(0, 0, 0, .25); pointer-events: none; }
+.rc-voice:not(.started) .rc-vknob { background: var(--rc-accent-dark); }
+.rc-vfoot { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--rc-muted); font-variant-numeric: tabular-nums; min-height: 14px; }
+.rc-voice.sending { opacity: .75; }
+.rc-voice.sending .rc-vwave { cursor: default; }
 .rc-row.tap .rc-actions { display: flex; }
 .rc-flash .rc-bubble { animation: rc-flash 1.6s ease-out; }
 @keyframes rc-flash { 0%, 35% { box-shadow: 0 0 0 3px rgba(77, 151, 148, .55); } 100% { box-shadow: 0 1px .5px rgba(11, 20, 26, .13); } }
@@ -299,6 +337,15 @@
 
 /* Drop zone + search in chat */
 .rc-main { position: relative; }
+/* Scrolling is managed by the page (it keeps your message in place on redraw). */
+.rc-scroll { overflow-anchor: none; }
+.rc-down { position: absolute; right: 18px; bottom: 84px; z-index: 12; width: 42px !important; height: 42px; margin: 0 !important; padding: 0 !important; border: 0; border-radius: 50%; background: #fff; color: #54656f; box-shadow: 0 2px 8px rgba(11, 20, 26, .22); display: inline-flex; align-items: center; justify-content: center; font-size: 16px; cursor: pointer; animation: rc-down-in .18s ease-out; }
+.rc-down[hidden] { display: none; }
+.rc-down:hover { color: var(--rc-text); }
+.rc-down:focus-visible { outline: 2px solid var(--rc-accent); outline-offset: 2px; }
+.rc-down-n { position: absolute; top: -6px; left: -4px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: var(--rc-accent); color: #fff; font: 600 11.5px/20px system-ui, sans-serif; text-align: center; }
+.rc-down-n[hidden] { display: none; }
+@keyframes rc-down-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 .rc-drop { position: absolute; inset: 64px 0 0; z-index: 15; background: rgba(232, 243, 242, .92); border: 2px dashed var(--rc-accent); border-radius: 12px; margin: 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--rc-accent-dark); font-weight: 600; pointer-events: none; }
 .rc-drop[hidden] { display: none; }
 .rc-drop i { font-size: 34px; }
@@ -315,8 +362,10 @@
 .rc-result-text { font-size: 13.5px; color: #3b4a54; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rc-result mark { background: #fff3b0; color: inherit; border-radius: 2px; }
 @media (max-width: 760px) {
-  .rc-voice { min-width: 200px; }
-  .rc-voice audio { min-width: 150px; }
+  .rc-voice { width: 240px; gap: 8px; }
+  .rc-vwave { gap: 1.5px; }
+  .rc-file { width: 250px !important; }
+  .rc-viewer-bar button span { display: none; }
   .rc-drop { inset: 56px 0 0; }
 }
 /* Reactions, WhatsApp style: one pill hanging off the bubble's bottom edge. */
