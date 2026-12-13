@@ -81,13 +81,14 @@ const TEMPLATES = {
     return { subject: `Assignment Updated: ${assignmentTitle}`, text: plain, html };
   },
 
-  newMeeting({ recipientName, meetingTitle, trainerName, platform, scheduledAt }) {
+  newMeeting({ recipientName, meetingTitle, trainerName, platform, where, scheduledAt }) {
     const { text, html } = wrap(recipientName, [
       "A new meeting has been scheduled on your training account.",
       "",
       field("Meeting", meetingTitle),
       field("Scheduled by", trainerName),
-      field("Platform", platform),
+      // "where" (051): the platform for online meetings, the place for in-person ones.
+      where ? field("Where", where) : field("Platform", platform),
       field("Date & time", scheduledAt ? new Date(scheduledAt).toLocaleString("en-US") : "Not specified"),
     ]);
     return { subject: "New Meeting Scheduled", text, html };

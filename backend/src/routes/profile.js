@@ -1725,6 +1725,11 @@ router.get(
         scheduledAt: r.scheduled_at,
         durationMinutes: r.duration_minutes,
         supervisorName: r.supervisor_name,
+        // Where it happens (migration 051): online / in_person / hybrid + place.
+        locationType: r.location_type || "online",
+        locationName: r.location_name || null,
+        locationAddress: r.location_address || null,
+        locationDetails: r.location_details || null,
       })),
     });
   })

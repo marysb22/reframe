@@ -3132,14 +3132,16 @@ router.get(
 
         const { rows } = await db.query(
             `SELECT m.*, st.full_name AS student_name, sup.full_name AS trainer_name,
-                    tsup.full_name AS target_supervisor_name
+                    tsup.full_name AS target_supervisor_name,
+                    -- this Master Trainer's own (any of their accounts): they may edit / delete it
+                    (m.supervisor_id IN (?)) AS is_mine
        FROM meetings m
        JOIN supervisors sup ON sup.id = m.supervisor_id
        LEFT JOIN students st ON st.id = m.student_id
        LEFT JOIN supervisors tsup ON tsup.id = m.target_supervisor_id
        WHERE sup.group_id = ?
-       ORDER BY (m.scheduled_at IS NULL), m.scheduled_at ASC
-       LIMIT 100`, [groupId]
+       ORDER BY (m.scheduled_at IS NULL), m.scheduled_at DESC
+       LIMIT 300`, [req.masterTrainer.teamIds, groupId]
         );
         res.json({ meetings: rows });
     })

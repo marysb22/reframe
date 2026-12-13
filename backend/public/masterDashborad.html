@@ -3801,6 +3801,7 @@
         }
     </style>
     <link rel="stylesheet" href="styles/chat.css?v=20270107">
+    <link rel="stylesheet" href="styles/meetings.css?v=20270110">
 </head>
 
 <body>
@@ -4356,12 +4357,12 @@
             <section class="dash-section" id="section-meetings" data-title="Meetings" data-eyebrow="Monitoring">
                 <section class="system-card">
                     <div class="card-title">
-                        <div class="card-title-left"><i class="fa fa-video"></i>
+                        <div class="card-title-left"><i class="fa fa-calendar-check"></i>
                             <h2>Meetings across your Group</h2>
                         </div>
                         <button type="button" class="btn" onclick="openAddMeetingModal()"><i class="fa fa-plus"></i>New Meeting</button>
                     </div>
-                    <div class="mt-readonly-note"><i class="fa fa-eye"></i> Meetings created by each Trainer in Training with their own trainees appear here too, view-only.</div>
+                    <p class="card-subtitle">Yours and every Trainer's (ToT's) -- online, in person, or both. You can change the ones you organized; the Trainers' own are view-only.</p>
                     <div id="allMeetingsList">
                         <div class="empty-state">Loading meetings...</div>
                     </div>
@@ -4372,28 +4373,27 @@
             <div class="modal-overlay" id="addMeetingModal">
                 <div class="modal-box">
                     <button class="close-modal" onclick="closeModal('addMeetingModal')">&times;</button>
-                    <h3>New meeting</h3>
+                    <h3 id="addMeetingTitle">New meeting</h3>
                     <form id="addMeetingForm">
                         <label>Title</label>
-                        <input type="text" id="amTitle" dir="auto" required>
+                        <input type="text" id="amTitle" dir="auto" required maxlength="255">
+                        <div id="amTargetWrap">
                         <label>Share with</label>
                         <select id="amTargetType">
                             <option value="group">Whole Group</option>
                             <option value="all-tots">All Trainers (ToTs)</option>
                         </select>
-                        <label>Platform</label>
-                        <select id="amPlatform">
-                            <option value="zoom">Zoom</option>
-                            <option value="teams">Microsoft Teams</option>
-                            <option value="meet">Google Meet</option>
-                            <option value="other">Other</option>
-                        </select>
-                        <label>Meeting link</label>
-                        <input type="url" id="amUrl" required placeholder="https://...">
-                        <label>Date &amp; time <span style="font-weight:400;color:var(--faint);">(optional)</span></label>
-                        <input type="datetime-local" id="amWhen">
-                        <label>Duration (minutes) <span style="font-weight:400;color:var(--faint);">(optional)</span></label>
-                        <input type="number" id="amDuration" min="0">
+                        </div>
+                        <div id="amWhere"></div>
+                        <div class="mtg-row">
+                            <div class="mtg-field"><label for="amWhen">Date &amp; time <span class="mtg-opt">(optional)</span></label>
+                                <input type="datetime-local" id="amWhen"></div>
+                            <div class="mtg-field"><label for="amDuration">Duration</label>
+                                <select id="amDuration">
+                                    <option value="">Not set</option><option value="15">15 min</option><option value="30">30 min</option><option value="45">45 min</option>
+                                    <option value="60">1 hour</option><option value="90">1 h 30 min</option><option value="120">2 hours</option><option value="180">3 hours</option>
+                                </select></div>
+                        </div>
                         <div class="modal-actions">
                             <button type="button" class="btn btn-secondary" onclick="closeModal('addMeetingModal')">Cancel</button>
                             <button type="submit" class="btn">Save meeting</button>
@@ -6583,14 +6583,10 @@
                 return;
             }
             if (totActiveTab === "meetings") {
-                c.innerHTML = currentTot.meetings.length ? currentTot.meetings.map((m) => `
-          <div class="meeting-card"><div>
-            <div class="mplatform">${escapeHtml(m.platform)}</div>
-            <h4>${escapeHtml(m.title)}</h4>
-            <div class="mwhen">${m.scheduled_at ? new Date(m.scheduled_at).toLocaleString() : "No time set"} ${m.student_name ? "&middot; with " + escapeHtml(m.student_name) : ""}</div>
-            <a class="mlink" href="${escapeHtml(m.meeting_url)}" target="_blank" rel="noopener">Join link</a>
-          </div></div>`).join("")
-                    : '<p class="empty-state">No meetings scheduled yet.</p>';
+                Meetings.render(c, currentTot.meetings || [], {
+                    audience: (m) => (m.student_name ? escapeHtml(m.student_name) : "Their trainees"),
+                    empty: "No upcoming meetings",
+                });
                 return;
             }
             if (totActiveTab === "activity") {
@@ -8220,10 +8216,26 @@
             if (!allTots.length) await loadDashboardHours();
         }
 
-        async function openAddMeetingModal() {
+        // editingMeeting: null = new; otherwise the (merged) meeting being
+        // changed -- every copy of it (one per ToT when it went to all
+        // Trainers) is updated together.
+        let editingMeeting = null;
+        async function openAddMeetingModal(meeting) {
             await ensureTotsLoaded();
             const form = document.getElementById("addMeetingForm");
             form.reset();
+            editingMeeting = meeting || null;
+            document.getElementById("addMeetingTitle").textContent = meeting ? "Edit meeting" : "New meeting";
+            document.getElementById("amTargetWrap").hidden = !!meeting;
+            Meetings.mountWhere(document.getElementById("amWhere"), meeting || {});
+            if (meeting) {
+                document.getElementById("amTitle").value = meeting.title || "";
+                document.getElementById("amWhen").value = Meetings.toInputValue(meeting.scheduled_at);
+                const dur = document.getElementById("amDuration");
+                const d = meeting.duration_minutes ? String(meeting.duration_minutes) : "";
+                if (d && ![...dur.options].some((o) => o.value === d)) dur.add(new Option(`${d} min`, d));
+                dur.value = d;
+            }
             openModal("addMeetingModal");
         }
 
@@ -8235,15 +8247,32 @@
             submitBtn.textContent = "Saving…";
 
             const targetType = document.getElementById("amTargetType").value;
+            let where;
+            try { where = Meetings.readWhere(document.getElementById("amWhere")); } catch (err) {
+                submitBtn.disabled = false;
+                submitBtn.textContent = originalLabel;
+                return;
+            }
             const basePayload = {
                 title: document.getElementById("amTitle").value,
-                platform: document.getElementById("amPlatform").value,
-                meetingUrl: document.getElementById("amUrl").value,
+                ...where,
                 scheduledAt: document.getElementById("amWhen").value || null,
-                durationMinutes: document.getElementById("amDuration").value || null,
+                durationMinutes: Number(document.getElementById("amDuration").value) || null,
             };
 
             try {
+                if (editingMeeting) {
+                    const ids = (editingMeeting._copies || [editingMeeting]).map((x) => x.id);
+                    const results = await Promise.all(ids.map((id) => apiRequest(`/supervisor/meetings/${id}`, {
+                        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(basePayload),
+                    })));
+                    if (results.every(Boolean)) {
+                        showSuccessNotification("Meeting Updated", "The meeting has been updated.");
+                        closeModal("addMeetingModal");
+                        loadAllMeetings();
+                    }
+                    return;
+                }
                 // "All Trainers (ToTs)" has no single-record representation
                 // server-side (meetings.target_supervisor_id is one id) --
                 // same existing single-ToT share, just fired once per ToT in
@@ -8280,31 +8309,42 @@
             }
         });
 
+        /** Who a meeting is for, in a few words (HTML-escaped). */
+        function meetingAudience(m) {
+            if (m._targets && m._targets.length > 1) {
+                const names = m._targets.map(escapeHtml);
+                return `${names.length} Trainers: ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` +${names.length - 3}` : ""}`;
+            }
+            if (m.target_supervisor_name) return escapeHtml(m.target_supervisor_name);
+            if (m.student_name) return escapeHtml(m.student_name);
+            if (m.target_group_id) return "Whole Group";
+            return "Their trainees";
+        }
+        let groupMeetings = [];
         async function loadAllMeetings() {
             const wrap = document.getElementById("allMeetingsList");
-            wrap.innerHTML = '<div class="empty-state">Loading meetings...</div>';
+            if (!wrap._mtg) wrap.innerHTML = '<div class="empty-state">Loading meetings...</div>';
             const data = await apiRequest("/master-trainer/meetings");
             if (!data) return;
-            if (!data.meetings.length) {
-                wrap.innerHTML = '<div class="empty-state">No meetings scheduled in your Group yet.</div>';
-                return;
-            }
-            wrap.innerHTML = data.meetings.map((m) => {
-                const withText = m.student_name
-                    ? " &middot; with " + escapeHtml(m.student_name)
-                    : m.target_supervisor_name
-                    ? " &middot; with " + escapeHtml(m.target_supervisor_name)
-                    : m.target_group_id
-                    ? " &middot; whole Group"
-                    : "";
-                return `
-        <div class="meeting-card"><div>
-          <div class="mplatform">${escapeHtml(m.platform)}</div>
-          <h4>${escapeHtml(m.title)}</h4>
-          <div class="mwhen">${m.scheduled_at ? new Date(m.scheduled_at).toLocaleString() : "No time set"} &middot; ${escapeHtml(m.trainer_name)}${withText}</div>
-          <a class="mlink" href="${escapeHtml(m.meeting_url)}" target="_blank" rel="noopener">Join link</a>
-        </div></div>`;
-            }).join("");
+            // A meeting sent to every ToT is stored once per ToT: one row here.
+            groupMeetings = Meetings.mergeCopies(data.meetings || []);
+            Meetings.render(wrap, groupMeetings, {
+                audience: meetingAudience,
+                organizer: (m) => (Number(m.is_mine) ? "You" : `by ${escapeHtml(m.trainer_name)}`),
+                canManage: (m) => !!Number(m.is_mine),
+                onEdit: (m) => openAddMeetingModal(m),
+                onDelete: (m) => {
+                    const ids = (m._copies || [m]).map((x) => x.id);
+                    // This page's plain confirm() convention.
+                    if (!confirm(ids.length > 1 ? `Delete this meeting? It disappears for all ${ids.length} Trainers it was sent to.` : "Delete this meeting? It disappears for everyone it was shared with.")) return;
+                    Promise.all(ids.map((id) => apiRequest(`/supervisor/meetings/${id}`, { method: "DELETE" }))).then((results) => {
+                        if (results.every(Boolean)) showToast("Meeting deleted", "success");
+                        loadAllMeetings();
+                    });
+                },
+                empty: "No upcoming meetings in your Group",
+                emptyHint: 'Use "New Meeting" to plan one online, in person, or both.',
+            });
         }
 
         // ---- Learning materials: compact searchable/filterable/sortable list ----
@@ -10494,7 +10534,7 @@
             if (item.type === "material") openMaterialPreview(item.id);
             else if (item.type === "document") openGroupDocumentPreview(item.id);
             else if (item.type === "assignment") showToast(`${item.title} — assignments are graded by the Trainer; this view is read-only`, "info");
-            else if (item.type === "meeting") showToast(`${item.title} — open from Meetings for details`, "info");
+            else if (item.type === "meeting") Meetings.focus(document.getElementById("allMeetingsList"), item.id);
         }
 
         function renderCalendar() {
@@ -11102,6 +11142,7 @@ async function deleteLibraryBook(id) {
 }
     </script>
     <script src="scripts/chat.js?v=20270107"></script>
+    <script src="scripts/meetings.js?v=20270110"></script>
     <script>
         // Chat 2027: the unified chat replaces this page's previous chat
         // screens. Every place that used to open or count chats (the

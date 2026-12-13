@@ -3608,6 +3608,7 @@
         }
     </style>
     <link rel="stylesheet" href="styles/chat.css?v=20270107">
+    <link rel="stylesheet" href="styles/meetings.css?v=20270110">
 </head>
 
 <body>
@@ -4044,10 +4045,11 @@
             <section class="dash-section" id="section-meetings" data-title="Meetings" data-eyebrow="Learning">
                 <section class="system-card">
                     <div class="card-title">
-                        <div class="card-title-left"><i class="fa fa-video"></i>
-                            <h2>Online meetings</h2>
+                        <div class="card-title-left"><i class="fa fa-calendar-check"></i>
+                            <h2>Meetings</h2>
                         </div>
                     </div>
+                    <p class="card-subtitle">Meetings your trainers planned with you -- online, in person, or both.</p>
                     <div id="meetingsList">
                         <div class="empty-state">Loading meetings...</div>
                     </div>
@@ -5828,19 +5830,12 @@ async function loadMeetings() {
     wrap.innerHTML = '<div class="empty-state">Couldn\'t load meetings.</div>';
     return;
   }
-  const meetings = data.meetings || [];
-  if (!meetings.length) { wrap.innerHTML = '<div class="empty-state">No meetings scheduled yet.</div>'; return; }
-  wrap.innerHTML = meetings
-    .map((m) => `
-      <div class="meeting-card">
-        <div class="mplatform"><i class="fa fa-video"></i> ${escapeHtml(PLATFORM_LABELS[m.platform] || m.platform)}</div>
-        <h4>${escapeHtml(m.title)}</h4>
-        <div class="mwhen">${m.scheduledAt ? new Date(m.scheduledAt).toLocaleString() : "No time set"}</div>
-        <div class="rmeta">Scheduled by: ${escapeHtml(m.supervisorName)}</div>
-        <a class="mlink" href="${escapeHtml(m.meetingUrl)}" target="_blank" rel="noopener">Join meeting <i class="fa fa-arrow-up-right-from-square"></i></a>
-      </div>
-    `)
-    .join("");
+  // The shared agenda (scripts/meetings.js) -- read-only for trainees.
+  Meetings.render(wrap, data.meetings || [], {
+    organizer: (m) => (m.supervisorName ? `with ${escapeHtml(m.supervisorName)}` : ""),
+    empty: "No upcoming meetings",
+    emptyHint: "When your trainer plans a meeting, it shows up here with where it takes place.",
+  });
 }
 
 // ---- Chat -----------------------------------------------------------
@@ -7143,6 +7138,13 @@ async function openCalendarItem(item) {
     openDocumentPreview(item.id);
     return;
   }
+  if (item.type === "meeting") {
+    showSection("meetings");
+    const list = document.getElementById("meetingsList");
+    if (!list._mtg) { loadedSections.add("meetings"); await loadMeetings(); }
+    Meetings.focus(list, item.id);
+    return;
+  }
   if (item.type === "assignment") {
     showSection("assignments");
     if (!loadedSections.has("assignments")) { loadedSections.add("assignments"); if (SECTION_LOADERS.assignments) await SECTION_LOADERS.assignments(); }
@@ -7477,6 +7479,7 @@ function closeBookReader() {
 }
     </script>
     <script src="scripts/chat.js?v=20270107"></script>
+    <script src="scripts/meetings.js?v=20270110"></script>
     <script>
         // Chat 2027: the unified chat replaces this page's previous chat
         // screens. Every place that used to open or count chats (the

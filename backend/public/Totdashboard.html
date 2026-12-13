@@ -4310,6 +4310,7 @@
         }
     </style>
     <link rel="stylesheet" href="styles/chat.css?v=20270107">
+    <link rel="stylesheet" href="styles/meetings.css?v=20270110">
 </head>
 
 <body>
@@ -4929,12 +4930,12 @@
             <section class="dash-section" id="section-meetings" data-title="Meetings" data-eyebrow="Training">
                 <section class="system-card">
                     <div class="card-title">
-                        <div class="card-title-left"><i class="fa fa-video"></i>
-                            <h2>Online meetings</h2>
+                        <div class="card-title-left"><i class="fa fa-calendar-check"></i>
+                            <h2>Meetings</h2>
                         </div>
                         <button class="btn" onclick="openMeetingModal()"><i class="fa fa-plus"></i>New meeting</button>
                     </div>
-                    <p class="card-subtitle">Zoom, Microsoft Teams, or Google Meet links shared with your assigned trainees.</p>
+                    <p class="card-subtitle">Online, in person, or both -- with your trainees, and the ones your Master Trainer invites you to.</p>
                     <div id="meetingsList">
                         <div class="empty-state">Loading meetings...</div>
                     </div>
@@ -5394,17 +5395,16 @@
                 <select id="mtgStudent">
 <option value="">My whole caseload</option>
 </select>
-                <label>Platform</label>
-                <select id="mtgPlatform">
-<option value="zoom">Zoom</option>
-<option value="teams">Microsoft Teams</option>
-<option value="meet">Google Meet</option>
-<option value="other">Other</option>
-</select>
-                <label>Meeting link</label>
-                <input type="url" id="mtgUrl" required placeholder="https://...">
-                <label>Date &amp; time</label>
-                <input type="datetime-local" id="mtgWhen">
+                <div id="mtgWhere"></div>
+                <div class="mtg-row">
+                    <div class="mtg-field"><label for="mtgWhen">Date &amp; time</label>
+                        <input type="datetime-local" id="mtgWhen"></div>
+                    <div class="mtg-field"><label for="mtgDuration">Duration</label>
+                        <select id="mtgDuration">
+                            <option value="">Not set</option><option value="15">15 min</option><option value="30">30 min</option><option value="45">45 min</option>
+                            <option value="60">1 hour</option><option value="90">1 h 30 min</option><option value="120">2 hours</option><option value="180">3 hours</option>
+                        </select></div>
+                </div>
                 <div class="modal-actions">
                     <button type="button" class="btn btn-secondary" onclick="closeModal('meetingModal')">Cancel</button>
                     <button type="submit" class="btn">Save meeting</button>
@@ -8894,30 +8894,19 @@ async function loadMeetings() {
   renderMeetings();
 }
 
-const PLATFORM_LABELS = { zoom: "Zoom", teams: "Microsoft Teams", meet: "Google Meet", other: "Other" };
-
+// The shared agenda (scripts/meetings.js): Upcoming / Past, by day, with
+// where it happens. A meeting someone else (the Master Trainer) set up for
+// this ToT shows who organized it, and only its organizer can change it.
 function renderMeetings() {
-  const wrap = document.getElementById("meetingsList");
-  if (!allMeetings.length) {
-    wrap.innerHTML = '<div class="empty-state">No meetings scheduled yet.</div>';
-    return;
-  }
-  wrap.innerHTML = allMeetings
-    .map((m) => `
-      <div class="meeting-card">
-        <div>
-          <div class="mplatform"><i class="fa fa-video"></i> ${escapeHtml(PLATFORM_LABELS[m.platform] || m.platform)}</div>
-          <h4>${escapeHtml(m.title)}</h4>
-          <div class="mwhen">${m.scheduledAt ? new Date(m.scheduledAt).toLocaleString() : "No time set"} &middot; ${m.studentName ? "with " + escapeHtml(m.studentName) : "Whole caseload"}</div>
-          <a class="mlink" href="${escapeHtml(m.meetingUrl)}" target="_blank" rel="noopener">Join link <i class="fa fa-arrow-up-right-from-square"></i></a>
-        </div>
-        <div class="row-actions">
-          <button class="icon-btn" title="Edit" onclick="editMeeting(${m.id})"><i class="fa fa-pen"></i></button>
-          <button class="icon-btn danger" title="Delete" onclick="confirmDeleteMeeting(${m.id})"><i class="fa fa-trash"></i></button>
-        </div>
-      </div>
-    `)
-    .join("");
+  Meetings.render(document.getElementById("meetingsList"), allMeetings, {
+    audience: (m) => m.organizerName ? (m.isGroupMeeting ? "Your Group" : "You") : m.studentName ? escapeHtml(m.studentName) : "Whole caseload",
+    organizer: (m) => m.organizerName ? `by ${escapeHtml(m.organizerName)}` : "",
+    canManage: (m) => !m.organizerName,
+    onEdit: (m) => openMeetingModal(m),
+    onDelete: (m) => confirmDeleteMeeting(m.id),
+    empty: "No upcoming meetings",
+    emptyHint: 'Use "New meeting" to plan one online, in person, or both.',
+  });
 }
 
 function openMeetingModal(meeting) {
@@ -8925,14 +8914,17 @@ function openMeetingModal(meeting) {
   form.reset();
   document.getElementById("mtgEditId").value = "";
   document.getElementById("meetingModalTitle").textContent = "New meeting";
+  Meetings.mountWhere(document.getElementById("mtgWhere"), meeting || {});
   if (meeting) {
     document.getElementById("mtgEditId").value = meeting.id;
     document.getElementById("meetingModalTitle").textContent = "Edit meeting";
     document.getElementById("mtgTitle").value = meeting.title || "";
     document.getElementById("mtgStudent").value = meeting.studentId || "";
-    document.getElementById("mtgPlatform").value = meeting.platform || "zoom";
-    document.getElementById("mtgUrl").value = meeting.meetingUrl || "";
-    document.getElementById("mtgWhen").value = meeting.scheduledAt ? meeting.scheduledAt.slice(0, 16) : "";
+    document.getElementById("mtgWhen").value = Meetings.toInputValue(meeting.scheduledAt);
+    const dur = document.getElementById("mtgDuration");
+    const d = meeting.durationMinutes ? String(meeting.durationMinutes) : "";
+    if (d && ![...dur.options].some((o) => o.value === d)) dur.add(new Option(`${d} min`, d));
+    dur.value = d;
   }
   openModal("meetingModal");
 }
@@ -8945,12 +8937,14 @@ function editMeeting(id) {
 document.getElementById("meetingModalForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const editId = document.getElementById("mtgEditId").value;
+  let where;
+  try { where = Meetings.readWhere(document.getElementById("mtgWhere")); } catch (err) { return; }
   const payload = {
     title: document.getElementById("mtgTitle").value,
     studentId: document.getElementById("mtgStudent").value || null,
-    platform: document.getElementById("mtgPlatform").value,
-    meetingUrl: document.getElementById("mtgUrl").value,
+    ...where,
     scheduledAt: document.getElementById("mtgWhen").value || null,
+    durationMinutes: Number(document.getElementById("mtgDuration").value) || null,
   };
 
   const url = editId ? `/supervisor/meetings/${editId}` : "/supervisor/meetings";
@@ -8968,7 +8962,7 @@ document.getElementById("meetingModalForm").addEventListener("submit", async (e)
 });
 
 function confirmDeleteMeeting(id) {
-  openConfirm("Delete this meeting?", "Assigned trainees will no longer see this link.", async () => {
+  openConfirm("Delete this meeting?", "It disappears for everyone it was shared with.", async () => {
     const result = await apiRequest(`/supervisor/meetings/${id}`, { method: "DELETE" });
     if (result) {
       showToast("Meeting deleted", "success");
@@ -10699,7 +10693,12 @@ async function openCalendarItem(item) {
   if (item.type === "material") openMaterialPreview(item.id);
   else if (item.type === "document") openAllDocumentsPreview(item.id);
   else if (item.type === "assignment") editAssignment(item.id);
-  else if (item.type === "meeting") editMeeting(item.id);
+  else if (item.type === "meeting") {
+    // Your own: edit it. One your Master Trainer set up: show it in the list.
+    const m = allMeetings.find((x) => x.id === item.id);
+    if (m && !m.organizerName) editMeeting(item.id);
+    else Meetings.focus(document.getElementById("meetingsList"), item.id);
+  }
 }
 
 document.getElementById("calPrev").addEventListener("click", () => {
@@ -11289,6 +11288,7 @@ async function deleteLibraryBook(id) {
 }
     </script>
     <script src="scripts/chat.js?v=20270107"></script>
+    <script src="scripts/meetings.js?v=20270110"></script>
     <script>
         // Chat 2027: the unified chat replaces this page's previous chat
         // screens. Every place that used to open or count chats (the

@@ -47,6 +47,7 @@ const { kickOutbox, kickOutboxAfter } = require("../utils/emailOutbox");
 const LEGACY_ASSIGNMENT_STATUSES = ["pending", "submitted", "completed"];
 const { resolveWeekRange } = require("../utils/weekPeriod");
 const { teamIds } = require("../utils/groupTeam");
+const meetingLoc = require("../utils/meetingLocation");
 const {
   createSessionOccasion,
   recordSessionOccasionAttendance,
@@ -4323,7 +4324,13 @@ function toMeeting(row) {
     targetSupervisorName: row.target_supervisor_name || null,
     isGroupMeeting: row.target_group_id != null,
     createdAt: row.created_at,
+    ...meetingLoc.locationOf(row),
   };
+}
+const PLATFORM_LABELS = { zoom: "Zoom", teams: "Microsoft Teams", meet: "Google Meet", other: "Online" };
+/** "Zoom" / "Reframe Center, Hamra" / "Zoom or in person: ..." for the email. */
+function meetingWhere(loc) {
+  return meetingLoc.locationLine(loc, PLATFORM_LABELS[loc.platform] || "Online");
 }
 
 // GET /api/supervisor/meetings -- every meeting the caller organized,
@@ -4351,19 +4358,6 @@ router.get(
   })
 );
 
-/** True for a real, absolute http(s) URL -- a plain string like "call me"
- *  or a bare word was previously accepted here and rendered directly as a
- *  clickable "Join" link, which resolves as a broken relative path (e.g.
- *  https://app.example.com/call%20me) when clicked instead of failing
- *  validation up front. */
-function isValidMeetingUrl(value) {
-  try {
-    const url = new URL(value);
-    return url.protocol === "http:" || url.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
 
 // POST /api/supervisor/meetings  { title, studentId, platform, meetingUrl, scheduledAt, durationMinutes }
 // -- or, for a meeting with no trainee at all: { targetSupervisorId } (one
@@ -4374,14 +4368,21 @@ function isValidMeetingUrl(value) {
 router.post(
   "/meetings",
   asyncRoute(async (req, res, db) => {
-    const { title, studentId, platform, meetingUrl, scheduledAt, durationMinutes, targetSupervisorId, shareWithGroup } = req.body || {};
-    if (!title || !meetingUrl) return res.status(400).json({ error: "title and meetingUrl are required" });
-    if (!isValidMeetingUrl(meetingUrl)) {
-      return res.status(400).json({ error: "meetingUrl must be a valid http:// or https:// link" });
+    const { title: rawTitle, studentId, scheduledAt, durationMinutes, targetSupervisorId, shareWithGroup } = req.body || {};
+    const title = String(rawTitle || "").trim();
+    if (!title) return res.status(400).json({ error: "title is required" });
+    if (title.length > 255) return res.status(400).json({ error: "title must be at most 255 characters" });
+    // Where: online (link), in person (place) or both -- see utils/meetingLocation.js.
+    const hasLoc = await meetingLoc.hasLocationColumns(db);
+    let loc;
+    try {
+      loc = meetingLoc.readMeetingLocation(req.body || {}, null, { columns: hasLoc });
+    } catch (err) {
+      if (err instanceof meetingLoc.MeetingInputError) return res.status(err.status).json({ error: err.message });
+      throw err;
     }
-    if (!["zoom", "teams", "meet", "other"].includes(platform)) {
-      return res.status(400).json({ error: "platform must be one of: zoom, teams, meet, other" });
-    }
+    const { platform, meetingUrl } = loc;
+    const where = meetingWhere(loc);
 
     let finalStudentId = null;
     let finalTargetGroupId = null;
@@ -4411,11 +4412,19 @@ router.post(
     }
     // else: no target at all given -> the existing "my whole caseload" default.
 
-    const insert = await db.query(
-      `INSERT INTO meetings (supervisor_id, student_id, target_group_id, target_supervisor_id, title, platform, meeting_url, scheduled_at, duration_minutes)
-       VALUES (?,?,?,?,?,?,?,?,?)`,
-      [req.user.id, finalStudentId, finalTargetGroupId, finalTargetSupervisorId, title, platform, meetingUrl, scheduledAt || null, durationMinutes || null]
-    );
+    const insert = hasLoc
+      ? await db.query(
+          `INSERT INTO meetings (supervisor_id, student_id, target_group_id, target_supervisor_id, title, platform, meeting_url, scheduled_at, duration_minutes,
+                                 location_type, location_name, location_address, location_details)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          [req.user.id, finalStudentId, finalTargetGroupId, finalTargetSupervisorId, title, platform, meetingUrl, scheduledAt || null, durationMinutes || null,
+            loc.locationType, loc.locationName, loc.locationAddress, loc.locationDetails]
+        )
+      : await db.query(
+          `INSERT INTO meetings (supervisor_id, student_id, target_group_id, target_supervisor_id, title, platform, meeting_url, scheduled_at, duration_minutes)
+           VALUES (?,?,?,?,?,?,?,?,?)`,
+          [req.user.id, finalStudentId, finalTargetGroupId, finalTargetSupervisorId, title, platform, meetingUrl, scheduledAt || null, durationMinutes || null]
+        );
     await db.query(
       "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id) VALUES (?, 'meeting scheduled', 'meetings', ?)",
       [req.user.id, insert.insertId]
@@ -4431,7 +4440,7 @@ router.post(
           title: `New meeting scheduled: ${title}`,
           relatedEntityType: "meeting",
           relatedEntityId: insert.insertId,
-          email: { template: "newMeeting", data: { meetingTitle: title, trainerName, platform, scheduledAt } },
+          email: { template: "newMeeting", data: { meetingTitle: title, trainerName, platform, where, scheduledAt } },
         });
       } else if (finalTargetGroupId) {
         const { rows: totRows } = await db.query(
@@ -4446,7 +4455,7 @@ router.post(
               title: `New meeting scheduled: ${title}`,
               relatedEntityType: "meeting",
               relatedEntityId: insert.insertId,
-              email: { template: "newMeeting", data: { meetingTitle: title, trainerName, platform, scheduledAt } },
+              email: { template: "newMeeting", data: { meetingTitle: title, trainerName, platform, where, scheduledAt } },
             })
           )
         );
@@ -4465,7 +4474,7 @@ router.post(
             title: `New meeting scheduled: ${title}`,
             relatedEntityType: "meeting",
             relatedEntityId: insert.insertId,
-            email: { template: "newMeeting", data: { meetingTitle: title, trainerName, platform, scheduledAt } },
+            email: { template: "newMeeting", data: { meetingTitle: title, trainerName, platform, where, scheduledAt } },
           });
         }
       }
@@ -4492,9 +4501,17 @@ router.put(
     ]);
     if (!existingRows.length) return res.status(404).json({ error: "Meeting not found" });
 
-    const { title, studentId, platform, meetingUrl, scheduledAt, durationMinutes } = req.body || {};
-    if (meetingUrl && !isValidMeetingUrl(meetingUrl)) {
-      return res.status(400).json({ error: "meetingUrl must be a valid http:// or https:// link" });
+    const { title, studentId, scheduledAt, durationMinutes } = req.body || {};
+    if (title !== undefined && !String(title || "").trim()) return res.status(400).json({ error: "title is required" });
+    // The location is checked as a whole (fields left out keep their stored
+    // value): switching to "in person" clears the link, and so on.
+    const hasLoc = await meetingLoc.hasLocationColumns(db);
+    let loc;
+    try {
+      loc = meetingLoc.readMeetingLocation(req.body || {}, existingRows[0], { columns: hasLoc });
+    } catch (err) {
+      if (err instanceof meetingLoc.MeetingInputError) return res.status(err.status).json({ error: err.message });
+      throw err;
     }
 
     // Same caseload check POST enforces -- without it, a meeting could be
@@ -4508,19 +4525,21 @@ router.put(
       if (!assignRows.length) return res.status(403).json({ error: "You are not assigned to this trainee" });
     }
 
+    // scheduledAt / durationMinutes: left out = unchanged, null = cleared.
     await db.query(
       `UPDATE meetings SET
-        title = COALESCE(?, title), student_id = ?, platform = COALESCE(?, platform),
-        meeting_url = COALESCE(?, meeting_url), scheduled_at = COALESCE(?, scheduled_at),
-        duration_minutes = COALESCE(?, duration_minutes), updated_at = NOW()
+        title = COALESCE(?, title), student_id = ?, platform = ?, meeting_url = ?,
+        scheduled_at = IF(?, ?, scheduled_at), duration_minutes = IF(?, ?, duration_minutes), updated_at = NOW()
+        ${hasLoc ? ", location_type = ?, location_name = ?, location_address = ?, location_details = ?" : ""}
        WHERE id = ?`,
       [
-        title ?? null,
+        title != null ? String(title).trim() : null,
         studentId !== undefined ? studentId || null : existingRows[0].student_id,
-        platform ?? null,
-        meetingUrl ?? null,
-        scheduledAt ?? null,
-        durationMinutes ?? null,
+        loc.platform,
+        loc.meetingUrl,
+        scheduledAt !== undefined ? 1 : 0, scheduledAt || null,
+        durationMinutes !== undefined ? 1 : 0, durationMinutes || null,
+        ...(hasLoc ? [loc.locationType, loc.locationName, loc.locationAddress, loc.locationDetails] : []),
         meetingId,
       ]
     );
