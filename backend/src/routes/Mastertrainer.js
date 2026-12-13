@@ -42,6 +42,7 @@ const {
     existingProvidersForOccasion,
     existingProvidersForSeries,
     providerNameSql,
+    providerSupervisorIdSql,
     findOrCreateGroupGuest,
     updateGuestDetails,
     addGroupAssociation,
@@ -1472,24 +1473,26 @@ router.get(
                 s.supervisor_id, sup.full_name AS supervisor_name, s.title, s.session_date AS record_date, s.session_time AS record_time,
                 s.duration_minutes, s.notes AS content, s.status, s.session_type AS hour_type_code,
                 ${providerNameSql("s")} AS provided_by_name,
-                att.status AS attendance_status, att.minutes_completed AS attendance_minutes_completed, s.created_at
+                att.status AS attendance_status, att.minutes_completed AS attendance_minutes_completed, s.created_at,
+                s.provided_by_guest_trainer_id AS pb_guest, s.provided_by_external_trainer_id AS pb_external,
+                CASE WHEN s.provided_by_guest_trainer_id IS NULL AND s.provided_by_external_trainer_id IS NULL THEN ${providerSupervisorIdSql("s")} END AS pb_supervisor
            FROM sessions s
            LEFT JOIN supervisors sup ON sup.id = s.supervisor_id
            LEFT JOIN attendance att ON att.id = (SELECT MAX(a1.id) FROM attendance a1 WHERE a1.session_id = s.id AND a1.student_id = s.student_id)
           WHERE s.student_id = ?
          UNION ALL
          SELECT att.id, 'attendance', att.supervisor_id, sup.full_name, NULL, att.attendance_date, NULL,
-                NULL, att.notes, att.status, NULL, NULL, att.status, att.minutes_completed, att.created_at
+                NULL, att.notes, att.status, NULL, NULL, att.status, att.minutes_completed, att.created_at, NULL, NULL, NULL
            FROM attendance att LEFT JOIN supervisors sup ON sup.id = att.supervisor_id
           WHERE att.student_id = ? AND att.session_id IS NULL
          UNION ALL
          SELECT a.id, 'assignment', a.supervisor_id, sup.full_name, a.title, COALESCE(a.due_date, DATE(a.created_at)), NULL,
-                NULL, a.description, a.status, NULL, NULL, NULL, NULL, a.created_at
+                NULL, a.description, a.status, NULL, NULL, NULL, NULL, a.created_at, NULL, NULL, NULL
            FROM assignments a LEFT JOIN supervisors sup ON sup.id = a.supervisor_id
           WHERE a.student_id = ?
          UNION ALL
          SELECT e.id, 'evaluation', e.supervisor_id, sup.full_name, e.title, e.evaluation_date, NULL,
-                NULL, e.content, NULL, NULL, NULL, NULL, NULL, e.created_at
+                NULL, e.content, NULL, NULL, NULL, NULL, NULL, e.created_at, NULL, NULL, NULL
            FROM evaluations e LEFT JOIN supervisors sup ON sup.id = e.supervisor_id
           WHERE e.student_id = ?
        ) x
@@ -1512,21 +1515,23 @@ router.get(
                   SELECT SUM(CASE WHEN a2.status = 'present' THEN s.duration_minutes ELSE COALESCE(a2.minutes_completed, 0) END)
                     FROM attendance a2 WHERE a2.session_id = s.id AND a2.status IN ('present', 'partial')
                 ), 0) / 60 END AS hours,
-                ${providerNameSql("s")} AS provided_by_name, NULL AS note, s.created_at
+                ${providerNameSql("s")} AS provided_by_name, NULL AS note, s.created_at,
+                s.provided_by_guest_trainer_id AS pb_guest, s.provided_by_external_trainer_id AS pb_external,
+                CASE WHEN s.provided_by_guest_trainer_id IS NULL AND s.provided_by_external_trainer_id IS NULL THEN ${providerSupervisorIdSql("s")} END AS pb_supervisor
            FROM sessions s
            LEFT JOIN attendance att ON att.id = (SELECT MAX(a1.id) FROM attendance a1 WHERE a1.session_id = s.id AND a1.student_id = s.student_id)
           WHERE s.student_id = ?
          UNION ALL
          SELECT 'legacy', NULL, th.hour_date, NULL, th.description, 'training', NULL, ROUND(th.hours * 60), NULL, NULL, th.hours,
-                sup.full_name, NULL, th.created_at
+                sup.full_name, NULL, th.created_at, NULL, NULL, th.supervisor_id
            FROM training_hours th LEFT JOIN supervisors sup ON sup.id = th.supervisor_id WHERE th.student_id = ?
          UNION ALL
          SELECT 'legacy', NULL, sh.hour_date, NULL, sh.description, 'supervision', NULL, ROUND(sh.hours * 60), NULL, NULL, sh.hours,
-                sup.full_name, NULL, sh.created_at
+                sup.full_name, NULL, sh.created_at, NULL, NULL, sh.supervisor_id
            FROM supervision_hours sh LEFT JOIN supervisors sup ON sup.id = sh.supervisor_id WHERE sh.student_id = ?
          UNION ALL
          SELECT 'adjustment', NULL, DATE(tha.created_at), NULL, NULL, tha.hour_type, NULL, NULL, NULL, NULL, tha.hours,
-                sup.full_name, tha.reason, tha.created_at
+                sup.full_name, tha.reason, tha.created_at, NULL, NULL, tha.added_by
            FROM trainee_hour_adjustments tha LEFT JOIN supervisors sup ON sup.id = tha.added_by WHERE tha.student_id = ?
        ) x
        ORDER BY date DESC, created_at DESC`, Array(4).fill(studentId)
@@ -1549,6 +1554,9 @@ router.get(
                 minutesAttended: h.minutes_completed == null ? null : Number(h.minutes_completed),
                 hours: Math.round(Number(h.hours || 0) * 100) / 100,
                 providedByName: h.provided_by_name || null,
+                providedByGuestTrainerId: h.pb_guest == null ? null : Number(h.pb_guest),
+                providedByExternalTrainerId: h.pb_external == null ? null : Number(h.pb_external),
+                providedBySupervisorId: h.pb_supervisor == null ? null : Number(h.pb_supervisor),
                 note: h.note || null,
             })),
             (h) => h.sessionId
@@ -1590,7 +1598,12 @@ router.get(
             tots,
             hours,
             assignments: { total: progress.assignmentsTotal, completed: progress.assignmentsCompleted },
-            records: await attachToSessionRows(db, recordRows.map(toRecord), (r) => (["training_session", "supervision_session", "hour_session"].includes(r.recordType) ? r.id : null)),
+            records: await attachToSessionRows(db, recordRows.map((row) => ({
+                ...toRecord(row),
+                providedByGuestTrainerId: row.pb_guest == null ? null : Number(row.pb_guest),
+                providedByExternalTrainerId: row.pb_external == null ? null : Number(row.pb_external),
+                providedBySupervisorId: row.pb_supervisor == null ? null : Number(row.pb_supervisor),
+            })), (r) => (["training_session", "supervision_session", "hour_session"].includes(r.recordType) ? r.id : null)),
             documents: documents.map(toDocument),
             milestones,
         });

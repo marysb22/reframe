@@ -61,8 +61,13 @@ const tokenFor = (id, role) => jwt.sign({ id, role }, cfg.jwtSecret, { expiresIn
 //   standalone training 60 min by T, X present (Group H)  0 in G
 //   legacy training_hours by T for A, 2h                2.00     2.00
 //   adjustment +1 supervision by T for B                1.00              1.00
+//   Group day training 60 min, Guest "Wael" 30 + External "Jawad" 30,
+//     A present                                          0        1.00
+//   standalone training 30 min by External "Jawad", A present  0  0.50
 //   -> T in G: 8.00 (training 6.50, supervision 1.50)
-//   -> A: 9.00 (training 8.50, supervision 0.50); B: 4.00 (3.00 + 1.00)
+//   -> A: 10.50 (training 10.00, supervision 0.50); B: 4.00 (3.00 + 1.00)
+//   Every trainer shows with their kind: Wael = Guest Trainer, Jawad =
+//   External Trainer, T = ToT, the MT = Master Trainer.
 //   T received from MT: ToT session 120 min present -> 2.00
 
 const fx = {};
@@ -70,6 +75,7 @@ const CODES = "SELECT id FROM user_credentials WHERE member_code LIKE 'ZZPH%'";
 async function cleanup() {
   await pool.query(`DELETE FROM session_contributions WHERE supervisor_id IN (${CODES})
                       OR occasion_id IN (SELECT id FROM session_occasions WHERE supervisor_id IN (${CODES}))`);
+  await pool.query("DELETE FROM session_contributions WHERE guest_trainer_id IN (SELECT id FROM guest_trainers WHERE full_name LIKE 'ZZPH%') OR external_trainer_id IN (SELECT id FROM external_trainers WHERE full_name LIKE 'ZZPH%')");
   await pool.query(`DELETE FROM attendance WHERE supervisor_id IN (${CODES}) OR student_id IN (${CODES})`);
   await pool.query(`DELETE FROM sessions WHERE supervisor_id IN (${CODES}) OR student_id IN (${CODES})`);
   await pool.query(`DELETE FROM session_occasions WHERE supervisor_id IN (${CODES})`);
@@ -84,6 +90,9 @@ async function cleanup() {
   await pool.query(`DELETE FROM supervisors WHERE id IN (${CODES})`);
   await pool.query(`DELETE FROM students WHERE id IN (${CODES})`);
   await pool.query("DELETE FROM user_credentials WHERE member_code LIKE 'ZZPH%'");
+  await pool.query("DELETE FROM group_guest_trainers WHERE guest_trainer_id IN (SELECT id FROM guest_trainers WHERE full_name LIKE 'ZZPH%')");
+  await pool.query("DELETE FROM guest_trainers WHERE full_name LIKE 'ZZPH%'");
+  await pool.query("DELETE FROM external_trainers WHERE full_name LIKE 'ZZPH%'");
   await pool.query("DELETE FROM trainer_groups WHERE name LIKE 'ZZPH%'");
 }
 async function cred(code, role) {
@@ -132,6 +141,14 @@ async function setup() {
   await session({ by: fx.tot, student: fx.x, minutes: 60, date: "2026-11-07" });
   await pool.query("INSERT INTO training_hours (student_id, supervisor_id, hours, hour_date) VALUES (?, ?, 2.00, '2026-10-01')", [fx.a, fx.tot]);
   await pool.query("INSERT INTO trainee_hour_adjustments (student_id, hour_type, hours, reason, added_by) VALUES (?, 'supervision', 1.00, 'ZZPH make-up', ?)", [fx.b, fx.tot]);
+  fx.wael = (await pool.query("INSERT INTO guest_trainers (full_name, name_key, owner_group_id) VALUES ('ZZPH Wael', 'zzph wael', ?)", [fx.gG])).insertId;
+  await pool.query("INSERT INTO group_guest_trainers (group_id, guest_trainer_id) VALUES (?, ?)", [fx.gG, fx.wael]);
+  fx.jawad = (await pool.query("INSERT INTO external_trainers (full_name, name_key, owner_group_id) VALUES ('ZZPH Jawad', 'zzph jawad', ?)", [fx.gG])).insertId;
+  const occ = await groupDay({ by: fx.tot, minutes: 60, date: "2026-11-09", trainees: [{ student: fx.a, att: "present" }] });
+  await pool.query("INSERT INTO session_contributions (occasion_id, guest_trainer_id, minutes) VALUES (?, ?, 30)", [occ, fx.wael]);
+  await pool.query("INSERT INTO session_contributions (occasion_id, external_trainer_id, minutes) VALUES (?, ?, 30)", [occ, fx.jawad]);
+  const ext = await session({ by: fx.tot, student: fx.a, minutes: 30, date: "2026-11-10", title: "ZZPH external" });
+  await pool.query("UPDATE sessions SET provided_by_external_trainer_id = ? WHERE id = ?", [fx.jawad, ext]);
   const ts = (await pool.query("INSERT INTO tot_training_sessions (tot_id, master_trainer_id, title, session_date, duration_minutes, status) VALUES (?, ?, 'ZZPH ToT', '2026-11-08', 120, 'completed')", [fx.tot, fx.mt])).insertId;
   await pool.query("INSERT INTO tot_training_attendance (session_id, tot_id, status, recorded_by) VALUES (?, ?, 'present', ?)", [ts, fx.tot, fx.mt]);
 }
@@ -178,7 +195,7 @@ async function main() {
   });
 
   console.log("\nTrainee profile (Master Trainer) = trainee's own dashboard");
-  for (const [key, total, training, sup] of [["a", 9, 8.5, 0.5], ["b", 4, 3, 1]]) {
+  for (const [key, total, training, sup] of [["a", 10.5, 10, 0.5], ["b", 4, 3, 1]]) {
     await test(`Trainee ${key.toUpperCase()}: total ${total} (training ${training}, supervision ${sup}), detail adds up`, async () => {
       const r = await request("GET", `/master-trainer/trainees/${fx[key]}`, mt);
       assertEqual(r.status, 200, r.raw);
@@ -202,6 +219,25 @@ async function main() {
     assertEqual(s.attendanceStatus, "present", "attendance");
     const shared = r.body.hours.detail.find((x) => x.date === "2026-11-06");
     assert(shared.contributions && shared.contributions.length === 2, "both trainers of the shared day listed");
+  });
+
+  await test("Every trainer comes with their kind: Guest, External, ToT, Master Trainer", async () => {
+    const r = await request("GET", `/master-trainer/trainees/${fx.a}`, mt);
+    const day = r.body.hours.detail.find((x) => x.date === "2026-11-09");
+    assertEqual(JSON.stringify(day.contributions.map((c) => [c.name, c.kind, c.hours])), JSON.stringify([["ZZPH Wael", "guest", 0.5], ["ZZPH Jawad", "external", 0.5]]), "shared day trainers");
+    const solo = r.body.hours.detail.find((x) => x.date === "2026-11-10");
+    assertEqual(solo.providedByName, "ZZPH Jawad", "single external provider");
+    assertEqual(solo.providedByExternalTrainerId, fx.jawad, "external id sent");
+    const own = r.body.hours.detail.find((x) => x.date === "2026-11-02");
+    assertEqual(own.providedBySupervisorId, fx.tot, "ToT's own session: supervisor id sent");
+    const rec = r.body.records.find((x) => x.title === "ZZPH external");
+    assertEqual(rec.providedByExternalTrainerId, fx.jawad, "records carry the provider too");
+    const roster = (await request("GET", "/supervisor/me/eligible-providers", mt)).body.providers;
+    const role = (k) => (roster.find((p) => p.key === k) || {}).role;
+    assertEqual(role(`g:${fx.wael}`), "Guest Trainer", "Wael");
+    assertEqual(role(`e:${fx.jawad}`), "External Trainer", "Jawad");
+    assertEqual(role(`s:${fx.tot}`), "ToT", "ToT");
+    assertEqual(role(`s:${fx.mt}`), "Master Trainer", "MT");
   });
 
   await cleanup();

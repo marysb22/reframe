@@ -1867,6 +1867,17 @@
             max-width: 900px;
         }
 
+        /* ---- Trainer name + kind badge (GuestProviders.trainersHtml) ------- */
+        .tr-person { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; margin: 1px 10px 1px 0; }
+        .tr-role { display: inline-block; font-size: 10.5px; font-weight: 700; letter-spacing: .02em; padding: 1px 7px; border-radius: 999px; line-height: 1.6; white-space: nowrap; }
+        .tr-role-mt { background: #E3F0EF; color: var(--primary-dark); }
+        .tr-role-tot { background: #E8F1FB; color: #2563a8; }
+        .tr-role-guest { background: #EEE9FB; color: #5B3FA8; }
+        .tr-role-external { background: #FCF0DC; color: #95600C; }
+        .tr-role-other { background: var(--border-soft); color: var(--muted); }
+        .tr-title { color: var(--muted); font-size: 12px; }
+        .tr-hours { color: var(--muted); font-size: 12px; font-weight: 600; }
+
         /* ---- Trainee / ToT profile (Master Trainer) ---------------------- */
         .modal-box.profile { max-width: 1060px; padding: 0; }
         .modal-box.profile .close-modal { z-index: 2; }
@@ -5171,7 +5182,7 @@
     <script src="scripts/assignments-v2.js?v=20261212"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
-    <script src="scripts/guest-providers.js?v=20261213"></script>
+    <script src="scripts/guest-providers.js?v=20261214"></script>
     <script src="scripts/trainer-space.js?v=20261208"></script>
     <script src="scripts/charts.js?v=20261104"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.1/socket.io.min.js"></script>
@@ -5588,7 +5599,9 @@
                 const k = String(p.name || "").normalize("NFC").replace(/\s+/g, " ").trim().toLocaleLowerCase();
                 const r = rows.get(k);
                 if (r) r.hours += Number(p.hours) || 0;
-                else rows.set(k, { name: p.name, hours: Number(p.hours) || 0 });
+                else rows.set(k, { name: p.name, hours: Number(p.hours) || 0, roles: [] });
+                const row = rows.get(k);
+                if (p.role && !row.roles.includes(p.role)) row.roles.push(p.role);
             }
             return [...rows.values()];
         }
@@ -5604,7 +5617,7 @@
         <div style="display:flex;flex-direction:column;gap:2px;">
           ${byName(data.breakdown).map((p) => `
             <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 2px;border-bottom:1px solid var(--border-soft);">
-              <span dir="auto">${escapeHtml(p.name)}</span>
+              <span class="tr-person" style="margin:0;"><span dir="auto">${escapeHtml(p.name)}</span>${p.roles.map((r) => GuestProviders.roleBadge(r)).join("")}</span>
               <strong>${(Math.round(p.hours * 100) / 100)}h</strong>
             </div>`).join("")}
           <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 2px 2px;font-weight:700;">
@@ -5620,7 +5633,7 @@
         function deliveredByHtml(item) {
             if (!item || !item.providedByName) return "";
             if (!item.providedByIsGuest && !item.providedByIsExternal && item.providedByName === item.trainerName) return "";
-            return ` <span style="color:var(--muted);font-size:11.5px;" dir="auto">&middot; delivered by ${escapeHtml(GuestProviders.deliveredByText(item))}</span>`;
+            return ` <span style="color:var(--muted);font-size:11.5px;">&middot; delivered by ${GuestProviders.trainersHtml(item)}</span>`;
         }
 
         /** "Training", "Supervision", or the activity's own hour type (e.g. "Application"). */
@@ -5630,6 +5643,7 @@
         }
 
         async function loadSchedule() {
+            await GuestProviders.loadProviders(); // trainer kinds for the name badges
             const data = await apiRequest("/master-trainer/schedule");
             const list = document.getElementById("scheduleList");
             if (!data) return;
@@ -6374,6 +6388,7 @@
         }
 
         async function openTot(totId) {
+            await GuestProviders.loadProviders(); // trainer kinds for the name badges
             const data = await apiRequest(`/master-trainer/tots/${totId}`);
             if (!data) return;
             currentTot = data;
@@ -6561,6 +6576,7 @@
         // its attendance together (hours are computed from these, never
         // typed), plus an audited manual-adjustment ledger for exceptions.
         async function renderTotTrainingPanel(c) {
+            await GuestProviders.loadProviders(); // trainer kinds for the name badges
             c.innerHTML = '<div class="empty-state">Loading...</div>';
             const [sessionsRes, adjRes] = await Promise.all([
                 apiRequest(`/master-trainer/tots/${currentTot.trainer.id}/sessions`),
@@ -6604,7 +6620,7 @@
             <li class="record-item">
               <div>
                 <strong dir="auto">${escapeHtml(s.title || "Training activity")}</strong>
-                ${s.contributions && s.contributions.length ? `<div class="rmeta" dir="auto">Delivered by ${escapeHtml(GuestProviders.contributionsText(s.contributions))}</div>` : ""}
+                ${s.contributions && s.contributions.length ? `<div class="rmeta">Delivered by ${GuestProviders.trainersHtml(s)}</div>` : ""}
                 <div class="rmeta">${escapeHtml(s.session_date)} ${s.session_time ? escapeHtml(s.session_time) : ""} &middot; ${s.duration_minutes} min &middot; <span class="pill ${s.attendance_status || ""}">${escapeHtml(s.attendance_status || "—")}</span> ${s.status === "cancelled" ? '<span class="pill absent">cancelled</span>' : ""}</div>
                 ${s.notes ? `<div class="rcontent" dir="auto">${escapeHtml(s.notes)}</div>` : ""}
               </div>
@@ -6796,6 +6812,7 @@
         };
 
         async function loadWeeklyReport(week) {
+            await GuestProviders.loadProviders(); // trainer kinds for the name badges
             currentReportWeek = week;
             const container = document.getElementById("reportContent");
             container.innerHTML = '<div class="empty-state">Loading report...</div>';
@@ -7579,6 +7596,7 @@
         let gsExpandedSeriesId = null;
 
         async function loadSessionOccasions() {
+            await GuestProviders.loadProviders(); // trainer kinds for the name badges
             const [occData, seriesData] = await Promise.all([
                 apiRequest("/master-trainer/group-sessions"),
                 apiRequest("/master-trainer/group-session-series"),
@@ -7626,7 +7644,7 @@
         function sessionOccasionRowHtml(o) {
             return `
         <tr>
-          <td dir="auto">${escapeHtml(o.title || "Untitled")} <span style="color:var(--faint);font-size:11px;">(Single-Day Session)</span>${o.providedByName ? `<div style="color:var(--faint);font-size:11px;font-weight:400;">Hours provided by: ${escapeHtml(GuestProviders.deliveredByText(o))}</div>` : ""}</td>
+          <td dir="auto">${escapeHtml(o.title || "Untitled")} <span style="color:var(--faint);font-size:11px;">(Single-Day Session)</span>${o.providedByName ? `<div style="color:var(--faint);font-size:11px;font-weight:400;">Hours provided by: ${GuestProviders.trainersHtml(o)}</div>` : ""}</td>
           <td>${escapeHtml(o.sessionTypeLabel)}</td>
           <td>${new Date(o.date).toLocaleDateString()}${o.time ? " " + o.time.slice(0, 5) : ""}</td>
           <td>${(o.durationMinutes / 60).toFixed(2)}h</td>
@@ -7646,7 +7664,7 @@
                 : `${new Date(s.startDate).toLocaleDateString()} – ${new Date(s.endDate).toLocaleDateString()}`;
             const mainRow = `
         <tr class="gs-series-row" onclick="toggleSessionSeriesExpand(${s.id})" style="cursor:pointer;">
-          <td dir="auto"><i class="fa fa-chevron-${expanded ? "down" : "right"}" style="width:12px;color:var(--faint);margin-right:6px;"></i>${escapeHtml(s.title || "Untitled")} <span style="color:var(--faint);font-size:11px;">(${s.dayCount}-day Session)</span>${s.providedByName ? `<div style="color:var(--faint);font-size:11px;font-weight:400;">Hours provided by: ${escapeHtml(GuestProviders.deliveredByText(s))}</div>` : ""}</td>
+          <td dir="auto"><i class="fa fa-chevron-${expanded ? "down" : "right"}" style="width:12px;color:var(--faint);margin-right:6px;"></i>${escapeHtml(s.title || "Untitled")} <span style="color:var(--faint);font-size:11px;">(${s.dayCount}-day Session)</span>${s.providedByName ? `<div style="color:var(--faint);font-size:11px;font-weight:400;">Hours provided by: ${GuestProviders.trainersHtml(s)}</div>` : ""}</td>
           <td>${escapeHtml(s.sessionTypeLabel)}</td>
           <td>${dateRange}</td>
           <td>${(s.totalMinutes / 60).toFixed(2)}h total</td>
@@ -7682,7 +7700,7 @@
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;background:var(--surface-2);border-radius:8px;flex-wrap:wrap;">
             <div>
               <div><strong>${new Date(d.date).toLocaleDateString()}</strong>${d.time ? " " + d.time.slice(0, 5) : ""} &middot; ${(d.durationMinutes / 60).toFixed(2)}h &middot; ${d.traineeCount} expected</div>
-              ${d.providedByName ? `<div style="font-size:12px;color:var(--muted);margin-top:2px;" dir="auto">Hours provided by: ${escapeHtml(GuestProviders.deliveredByText(d))}</div>` : ""}
+              ${d.providedByName ? `<div style="font-size:12px;color:var(--muted);margin-top:2px;" dir="auto">Hours provided by: ${GuestProviders.trainersHtml(d)}</div>` : ""}
               <div style="font-size:12px;color:var(--muted);margin-top:2px;">
                 Present: ${d.presentOnlyCount} &middot; Partial: ${d.partialCount} &middot; Absent: ${d.absentCount}${d.excusedCount ? ` &middot; Excused: ${d.excusedCount}` : ""}${d.pendingCount ? ` &middot; Pending: ${d.pendingCount}` : ""}
                 &middot; Attendance: <strong>${d.attendanceRate != null ? d.attendanceRate.toFixed(2) + "%" : "&mdash;"}</strong> (${d.presentCount}/${d.traineeCount})
@@ -7696,6 +7714,7 @@
         }
 
         async function loadTotSessionOccasions() {
+            await GuestProviders.loadProviders(); // trainer kinds for the name badges
             const tbody = document.getElementById("totSessionOccasionsBody");
             const data = await apiRequest("/master-trainer/group-tot-sessions");
             if (!data) return;
@@ -7708,7 +7727,7 @@
                 .map(
                     (o) => `
         <tr>
-          <td dir="auto">${escapeHtml(o.title || "Untitled")}${o.providedByName ? `<div style="color:var(--faint);font-size:11px;font-weight:400;">Hours provided by: ${escapeHtml(GuestProviders.deliveredByText(o))}</div>` : ""}</td>
+          <td dir="auto">${escapeHtml(o.title || "Untitled")}${o.providedByName ? `<div style="color:var(--faint);font-size:11px;font-weight:400;">Hours provided by: ${GuestProviders.trainersHtml(o)}</div>` : ""}</td>
           <td>${new Date(o.date).toLocaleDateString()}${o.time ? " " + o.time.slice(0, 5) : ""}</td>
           <td>${(o.durationMinutes / 60).toFixed(2)}h</td>
           <td>${o.recordedCount}/${o.attendeeCount} recorded</td>
@@ -7868,6 +7887,7 @@
         }
 
         async function openTrainee(studentId) {
+            await GuestProviders.loadProviders(); // trainer kinds for the name badges
             const data = await apiRequest(`/master-trainer/trainees/${studentId}`);
             if (!data) return;
             currentTrainee = data;
@@ -7951,7 +7971,7 @@
                            <div class="m" dir="auto">${d.durationMinutes && d.source === "session" ? pfDuration(d.durationMinutes) : ""}${d.note ? escapeHtml(d.note) : ""}</div></td>
                        <td class="hide-sm">${pfTypeTag(d.type, d.typeLabel)}</td>
                        <td>${attCell(d)}</td>
-                       <td class="hide-sm" dir="auto">${escapeHtml(deliveredByText(d)) || "&mdash;"}</td>`,
+                       <td class="hide-sm">${GuestProviders.trainersHtml(d) || "&mdash;"}</td>`,
                 h.total) : '<p class="empty-state">No hours yet.</p>'}`;
         }
 
@@ -7980,7 +8000,7 @@
                     if (r.time) meta.push(`<span><i class="fa fa-clock"></i>${escapeHtml(String(r.time).slice(0, 5))}</span>`);
                     if (r.durationMinutes) meta.push(`<span><i class="fa fa-hourglass-half"></i>${pfDuration(r.durationMinutes)}</span>`);
                     const by = deliveredByText(r);
-                    if (by) meta.push(`<span dir="auto"><i class="fa fa-user-tie"></i>Delivered by ${escapeHtml(by)}</span>`);
+                    if (by) meta.push(`<span><i class="fa fa-user-tie"></i>Delivered by ${GuestProviders.trainersHtml(r)}</span>`);
                     if (r.supervisorName && r.supervisorName !== by) meta.push(`<span dir="auto"><i class="fa fa-pen"></i>Logged by ${escapeHtml(r.supervisorName)}</span>`);
                     const hrs = r.status === "cancelled" ? 0
                         : r.attendanceStatus === "present" ? Number(r.durationMinutes || 0) / 60
@@ -8101,6 +8121,7 @@
         let allSessions = [];
 
         async function loadAllSessions() {
+            await GuestProviders.loadProviders(); // trainer kinds for the name badges
             const body = document.getElementById("allSessionsBody");
             body.innerHTML = '<tr class="loading-row"><td colspan="8">Loading training activities...</td></tr>';
             const data = await apiRequest("/master-trainer/sessions");

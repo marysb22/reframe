@@ -363,6 +363,56 @@
   }
 
   /** "Karim (Master Trainer) 3h · Sami (External Trainer) 2h" for a day's contributions; callers still escape. */
+  // ---- Who delivered, with what kind of trainer they are --------------
+  // "Jawad [External] · Wael [Guest]": the kind comes from the Group's
+  // provider list (Master Trainer / ToT / Guest Trainer / External
+  // Trainer) -- the same list the trainer picker uses -- so it is never
+  // typed in by hand. The chosen title still shows when it says something
+  // the badge doesn't.
+  const SHORT_ROLE = { "Master Trainer": "Master Trainer", ToT: "ToT", "Guest Trainer": "Guest", "External Trainer": "External", "Other Trainer": "Other" };
+  const ROLE_CLASS = { "Master Trainer": "mt", ToT: "tot", "Guest Trainer": "guest", "External Trainer": "external", "Other Trainer": "other" };
+  const norm = (s) => String(s || "").normalize("NFC").replace(/\s+/g, " ").trim().toLocaleLowerCase();
+
+  /** "Master Trainer" / "ToT" / "Guest Trainer" / "External Trainer", or "". */
+  function roleOf(sel, name) {
+    const k = typeof sel === "string" ? sel : providerKey(sel);
+    const list = roster || [];
+    let p = k ? list.find((x) => x.key === k) : null;
+    if (!p && name) p = list.find((x) => norm(x.name) === norm(name));
+    if (p && p.role) return p.role;
+    if (sel && typeof sel === "object") {
+      if (sel.kind === "external" || sel.providedByIsExternal || sel.externalTrainerId != null || sel.providedByExternalTrainerId != null) return "External Trainer";
+      if (sel.kind === "guest" || sel.providedByIsGuest || sel.guestTrainerId != null || sel.providedByGuestTrainerId != null) return "Guest Trainer";
+    }
+    if (k && k[0] === "e") return "External Trainer";
+    if (k && k[0] === "g") return "Guest Trainer";
+    return "";
+  }
+
+  function roleBadge(role) {
+    if (!role) return "";
+    return `<span class="tr-role tr-role-${ROLE_CLASS[role] || "other"}">${escapeHtml(SHORT_ROLE[role] || role)}</span>`;
+  }
+
+  function personHtml(name, role, titleLabel, hours) {
+    const t = titleLabel && !norm(titleLabel).includes(norm(SHORT_ROLE[role] || role || "\u0000")) ? ` <span class="tr-title">(${escapeHtml(titleLabel)})</span>` : "";
+    return `<span class="tr-person"><span dir="auto">${escapeHtml(name || "")}</span>${roleBadge(role)}${t}${hours != null ? ` <span class="tr-hours">${hours}h</span>` : ""}</span>`;
+  }
+
+  /** HTML: every trainer of an item, each with their kind badge. */
+  function trainersHtml(item) {
+    if (!item) return "";
+    if (Array.isArray(item.contributions) && item.contributions.length) {
+      const many = item.contributions.length > 1;
+      return item.contributions.map((c) => personHtml(c.name, roleOf(c.key || c, c.name), c.titleLabel, many ? c.hours : null)).join("");
+    }
+    if (item.mixedProviders && Array.isArray(item.providers) && item.providers.length > 1) {
+      return item.providers.map((p) => personHtml(p.name, roleOf(p.key || p, p.name), null, p.hours)).join("");
+    }
+    if (!item.providedByName) return "";
+    return personHtml(item.providedByName, roleOf(item, item.providedByName), null, null);
+  }
+
   function contributionsText(list) {
     if (!Array.isArray(list) || !list.length) return "";
     return list.map((c) => `${c.name}${c.titleLabel ? ` (${c.titleLabel})` : ""} ${c.hours}h`).join(" · ");
@@ -376,6 +426,10 @@
     providerDisplayName,
     deliveredByText,
     contributionsText,
+    roleOf,
+    roleBadge,
+    personHtml,
+    trainersHtml,
   };
 
   // ---- Several trainers on one day (migration 040) -------------------------
