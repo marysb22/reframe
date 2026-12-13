@@ -3065,6 +3065,75 @@
             font-size: 12.5px;
             margin-bottom: 10px;
         }
+        /* A Trainer's "Return for editing" notes -- kept on the attempt they
+           were about, shown at every step of the resubmission. */
+        .asg-revnote {
+            border-left: 3px solid var(--warning, #c27a14);
+            background: rgba(194, 122, 20, .07);
+            border-radius: 0 10px 10px 0;
+            padding: 10px 12px;
+            margin: 8px 0 10px;
+            font-size: 13px;
+            line-height: 1.55;
+        }
+        .asg-revnote-h {
+            font-size: 11.5px;
+            font-weight: 700;
+            color: var(--muted);
+            margin-bottom: 4px;
+        }
+        .asg-revnote-b { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+
+        /* Dashboard "Notes this week" -- one Friday->Thursday week at a
+           time (renews every Friday; older weeks stay one click away). */
+        .wn-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+        .wn-head h3 { margin: 0; font-size: 14.5px; font-weight: 700; display: flex; align-items: center; gap: 9px; }
+        .wn-head h3 i { color: var(--primary); font-size: 13px; }
+        .wn-count { font-size: 11px; font-weight: 700; color: var(--primary-dark); background: rgba(46,125,120,.1); padding: 3px 8px; border-radius: 20px; }
+        .wn-nav { display: inline-flex; align-items: center; gap: 2px; background: var(--surface-2); border: 1px solid var(--border-soft); border-radius: 999px; padding: 3px; }
+        .wn-nav button { width: 28px; height: 28px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; display: grid; place-items: center; }
+        .wn-nav button:hover:not(:disabled) { background: var(--surface); color: var(--primary); box-shadow: 0 1px 3px rgba(15,27,30,.08); }
+        .wn-nav button:disabled { opacity: .35; cursor: default; }
+        .wn-week { font-size: 12px; font-weight: 600; color: var(--text); padding: 0 8px; white-space: nowrap; text-align: center; min-width: 150px; }
+        .wn-week small { display: block; font-size: 10px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); line-height: 1.2; }
+        .wn-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+        .wn-chip { border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 5px 11px; font-size: 12px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+        .wn-chip b { font-weight: 700; color: var(--faint); }
+        .wn-chip[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
+        .wn-chip[aria-pressed="true"] b { color: rgba(255,255,255,.7); }
+        .wn-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+        .wn-item { display: grid; grid-template-columns: 34px 1fr; gap: 12px; padding: 13px 2px; border-top: 1px solid var(--border-soft); }
+        .wn-item:first-child { border-top: 0; padding-top: 2px; }
+        .wn-ico { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; font-size: 13px; }
+        .wn-k-trainer .wn-ico { background: rgba(46,125,120,.1); color: var(--primary); }
+        .wn-k-revision .wn-ico { background: var(--warning-bg); color: var(--warning); }
+        .wn-k-feedback .wn-ico { background: var(--success-bg); color: var(--success); }
+        .wn-main { min-width: 0; }
+        .wn-meta { display: flex; align-items: baseline; gap: 6px 8px; flex-wrap: wrap; font-size: 12px; color: var(--faint); }
+        .wn-kind { font-weight: 700; font-size: 11.5px; }
+        .wn-k-trainer .wn-kind { color: var(--primary-dark); }
+        .wn-k-revision .wn-kind { color: var(--warning); }
+        .wn-k-feedback .wn-kind { color: var(--success); }
+        .wn-src { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+        .wn-time { margin-left: auto; white-space: nowrap; }
+        .wn-text { margin-top: 4px; font-size: 13px; line-height: 1.55; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+        .wn-item.is-open .wn-text { display: block; -webkit-line-clamp: unset; }
+        .wn-foot { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; margin-top: 6px; font-size: 12px; color: var(--faint); }
+        .wn-link { border: 0; background: none; padding: 0; color: var(--primary); font: inherit; font-weight: 600; cursor: pointer; }
+        .wn-link:hover { text-decoration: underline; }
+        .wn-score { font-size: 11px; font-weight: 700; color: var(--success); background: var(--success-bg); border-radius: 6px; padding: 1px 6px; }
+        .wn-more { width: 100%; margin-top: 8px; border: 1px dashed var(--border); background: var(--surface-2); color: var(--muted); border-radius: 10px; padding: 9px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+        .wn-more:hover { color: var(--primary); border-color: var(--primary-light); }
+        .wn-empty { text-align: center; padding: 18px 10px 10px; color: var(--muted); }
+        .wn-empty i { font-size: 20px; color: var(--faint); display: block; margin-bottom: 8px; }
+        .wn-empty strong { display: block; color: var(--text); font-size: 13.5px; margin-bottom: 3px; }
+        .wn-empty span { font-size: 12.5px; }
+        .wn-bottom { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-soft); font-size: 11.5px; color: var(--faint); }
+        @media (max-width: 560px) {
+            .wn-nav { width: 100%; justify-content: space-between; }
+            .wn-week { min-width: 0; flex: 1; }
+            .wn-time { margin-left: 0; width: 100%; }
+        }
         
         .submit-row {
             display: flex;
@@ -3736,8 +3805,20 @@
                 </section>
 
                 <section class="widget" id="trainerNoteWidget" style="margin-bottom:20px;">
-                    <div class="widget-title"><h3><i class="fa fa-note-sticky"></i>Trainer Note</h3></div>
-                    <div id="trainerNoteContent" class="empty-state">Loading...</div>
+                    <div class="wn-head">
+                        <h3><i class="fa fa-note-sticky"></i>Notes this week <span class="wn-count" id="wnCount" hidden></span></h3>
+                        <div class="wn-nav" role="group" aria-label="Choose week">
+                            <button type="button" id="wnPrev" aria-label="Previous week" title="Previous week"><i class="fa fa-chevron-left"></i></button>
+                            <span class="wn-week" id="wnWeek" aria-live="polite">&mdash;</span>
+                            <button type="button" id="wnNext" aria-label="Next week" title="Next week" disabled><i class="fa fa-chevron-right"></i></button>
+                        </div>
+                    </div>
+                    <div class="wn-chips" id="wnChips" hidden></div>
+                    <div id="trainerNoteContent"><div class="empty-state">Loading...</div></div>
+                    <div class="wn-bottom">
+                        <span><i class="fa fa-rotate"></i> A new week starts every Friday</span>
+                        <button type="button" class="wn-link" id="wnAll">All trainer notes <i class="fa fa-arrow-right"></i></button>
+                    </div>
                 </section>
 
                 <section class="widget-row" style="grid-template-columns:1fr;">
@@ -4156,7 +4237,7 @@
     <script src="scripts/api-config.js?v=20261104"></script>
     <script src="scripts/activity-log.js?v=20270113"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
-    <script src="scripts/assignments-v2.js?v=20261212"></script>
+    <script src="scripts/assignments-v2.js?v=20270114"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
     <script src="scripts/my-profile.js?v=20261225"></script>
@@ -4854,22 +4935,128 @@
             document.getElementById("kpiAssignments").textContent = nc(p.assignmentsTotal, 0);
         }
 
-        async function loadTrainerNote() {
-            const wrap = document.getElementById("trainerNoteContent");
-            const data = await apiRequest("/profile/records?type=note");
+        // ---- Notes this week ------------------------------------------------
+        // Trainer notes + assignment notes (changes requested / feedback) for
+        // one Friday->Thursday week, from GET /profile/weekly-notes. Shows a
+        // few at a time; each note's text is clamped to two lines.
+        const WN_KINDS = {
+            trainer: { label: "Trainer note", icon: "fa-comment-dots" },
+            revision: { label: "Changes requested", icon: "fa-pen-to-square" },
+            feedback: { label: "Feedback", icon: "fa-circle-check" },
+        };
+        const WN_PAGE = 3;
+        const wnState = { week: null, data: null, filter: "all", showAll: false, open: new Set(), seq: 0 };
+
+        function wnParseAt(at) {
+            const m = String(at || "").match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+            return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) : null;
+        }
+        function wnWhen(at) {
+            const d = wnParseAt(at);
+            if (!d) return "";
+            const day = d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+            return day + " \u00b7 " + d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+        }
+
+        async function loadTrainerNote(week) {
+            const seq = ++wnState.seq;
+            const data = await apiRequest("/profile/weekly-notes" + (week ? "?week=" + encodeURIComponent(week) : ""));
+            if (!data || seq !== wnState.seq) return;
+            wnState.week = data.weekStart;
+            wnState.data = data;
+            wnState.filter = "all";
+            wnState.showAll = false;
+            wnState.open = new Set();
+            renderWeeklyNotes();
+        }
+
+        function renderWeeklyNotes() {
+            const data = wnState.data;
             if (!data) return;
-            const latest = (data.records || [])[0];
-            if (!latest) {
-                wrap.className = "empty-state";
-                wrap.textContent = "No trainer note yet.";
+            const notes = data.notes || [];
+            const counts = { trainer: 0, revision: 0, feedback: 0 };
+            notes.forEach((n) => { if (counts[n.kind] != null) counts[n.kind]++; });
+            const kindsPresent = Object.keys(counts).filter((k) => counts[k]);
+            if (wnState.filter !== "all" && !counts[wnState.filter]) wnState.filter = "all";
+
+            document.getElementById("wnWeek").innerHTML =
+                `<small>${data.isCurrentWeek ? "This week" : "Past week"}</small>${escapeHtml(data.label || "")}`;
+            document.getElementById("wnNext").disabled = !data.nextWeek;
+            const count = document.getElementById("wnCount");
+            count.hidden = !notes.length;
+            count.textContent = notes.length;
+
+            const chips = document.getElementById("wnChips");
+            chips.hidden = kindsPresent.length < 2;
+            chips.innerHTML = kindsPresent.length < 2 ? "" : [["all", "All", notes.length], ...kindsPresent.map((k) => [k, WN_KINDS[k].label, counts[k]])]
+                .map(([k, label, c]) => `<button type="button" class="wn-chip" data-wn-filter="${k}" aria-pressed="${wnState.filter === k}">${escapeHtml(label)} <b>${c}</b></button>`)
+                .join("");
+
+            const wrap = document.getElementById("trainerNoteContent");
+            if (!notes.length) {
+                wrap.innerHTML = data.isCurrentWeek
+                    ? `<div class="wn-empty"><i class="fa fa-inbox"></i><strong>No notes this week</strong><span>Notes from your trainer and feedback on your assignments will appear here.</span></div>`
+                    : `<div class="wn-empty"><i class="fa fa-inbox"></i><strong>No notes that week</strong><span>Use the arrows to see another week.</span></div>`;
                 return;
             }
-            wrap.className = "";
-            wrap.innerHTML = `
-              <div style="color:var(--faint);font-size:11.5px;">${escapeHtml(latest.supervisorName || "")}${latest.date ? " \u00b7 " + formatPaymentDate(latest.date) : ""}</div>
-              <div style="margin-top:6px;font-size:13px;line-height:1.6;">${escapeHtml(latest.content || "")}</div>
-            `;
+            const shown = notes.filter((n) => wnState.filter === "all" || n.kind === wnState.filter);
+            const visible = wnState.showAll ? shown : shown.slice(0, WN_PAGE);
+            wrap.innerHTML = `<ul class="wn-list">${visible.map((n) => {
+                const kind = WN_KINDS[n.kind] || WN_KINDS.trainer;
+                const key = n.kind + ":" + n.id;
+                const src = n.kind === "trainer" ? (n.by || "Your trainer") : (n.assignmentTitle || "Assignment");
+                const score = n.score != null ? `<span class="wn-score">${n.score}${n.maxScore ? " / " + n.maxScore : ""}</span>` : "";
+                const by = n.kind !== "trainer" && n.by ? `<span>by ${escapeHtml(n.by)}</span>` : "";
+                const attach = n.attachmentName ? `<span><i class="fa fa-paperclip"></i> ${escapeHtml(n.attachmentName)}</span>` : "";
+                const open = n.assignmentId ? `<button type="button" class="wn-link" data-wn-asg="${Number(n.assignmentId)}">Open assignment <i class="fa fa-arrow-right"></i></button>` : "";
+                return `<li class="wn-item wn-k-${escapeHtml(n.kind)}${wnState.open.has(key) ? " is-open" : ""}" data-wn-key="${escapeHtml(key)}">
+                  <span class="wn-ico"><i class="fa ${kind.icon}"></i></span>
+                  <div class="wn-main">
+                    <div class="wn-meta"><span class="wn-kind">${kind.label}</span><span class="wn-src" title="${escapeHtml(src)}">${escapeHtml(src)}</span>${score}<span class="wn-time">${escapeHtml(wnWhen(n.at))}</span></div>
+                    <div class="wn-text">${escapeHtml(n.text)}</div>
+                    <div class="wn-foot"><button type="button" class="wn-link" data-wn-toggle hidden>${wnState.open.has(key) ? "Show less" : "Read more"}</button>${open}${by}${attach}</div>
+                  </div>
+                </li>`;
+            }).join("")}</ul>${shown.length > WN_PAGE
+                ? `<button type="button" class="wn-more" id="wnMore">${wnState.showAll ? "Show fewer" : "Show all " + shown.length + " notes"}</button>`
+                : ""}`;
+            // "Read more" only where the two-line clamp actually cut text off.
+            wrap.querySelectorAll(".wn-item").forEach((li) => {
+                const text = li.querySelector(".wn-text");
+                const needs = li.classList.contains("is-open") || text.scrollHeight > text.clientHeight + 2;
+                li.querySelector("[data-wn-toggle]").hidden = !needs;
+            });
         }
+
+        async function wnOpenAssignment(id) {
+            if (!allAssignments.length) {
+                loadedSections.add("assignments");
+                await loadAssignments();
+            }
+            showSection("assignments");
+            openAssignmentDetail(id);
+        }
+
+        document.getElementById("trainerNoteWidget").addEventListener("click", (e) => {
+            const t = e.target.closest("button");
+            if (!t) return;
+            if (t.id === "wnPrev" && wnState.data) return loadTrainerNote(wnState.data.previousWeek);
+            if (t.id === "wnNext" && wnState.data && wnState.data.nextWeek) return loadTrainerNote(wnState.data.nextWeek);
+            if (t.id === "wnMore") { wnState.showAll = !wnState.showAll; return renderWeeklyNotes(); }
+            if (t.id === "wnAll") {
+                document.getElementById("sessionTypeFilter").value = "note";
+                showSection("sessions");
+                if (typeof renderSessions === "function") renderSessions();
+                return;
+            }
+            if (t.dataset.wnFilter) { wnState.filter = t.dataset.wnFilter; wnState.showAll = false; return renderWeeklyNotes(); }
+            if (t.dataset.wnAsg) return wnOpenAssignment(Number(t.dataset.wnAsg));
+            if (t.hasAttribute("data-wn-toggle")) {
+                const key = t.closest(".wn-item").dataset.wnKey;
+                wnState.open.has(key) ? wnState.open.delete(key) : wnState.open.add(key);
+                renderWeeklyNotes();
+            }
+        });
 
         // Upcoming schedule is derived from /profile/records (training_session /
         // supervision_session entries with a date today or later) rather than a
@@ -5563,6 +5750,16 @@ function videoEmbedSrc(url) {
   return null;
 }
 
+/** "Original submission" / "Resubmission 1, 2..." -- by the attempt's place in the history. */
+function asgAttemptLabel(a, s) {
+  const i = (a.submissions || []).findIndex((x) => x.id === s.id);
+  return i <= 0 ? "Original submission" : `Resubmission ${i}`;
+}
+/** The Trainer's notes when they returned an attempt for editing. */
+function asgRevisionNoteHtml(feedback, heading) {
+  return `<div class="asg-revnote"><div class="asg-revnote-h"><i class="fa fa-rotate-left"></i> ${escapeHtml(heading || "Changes requested")}</div><div class="asg-revnote-b" dir="auto">${escapeHtml(feedback)}</div></div>`;
+}
+
 function openAssignmentDetail(id) {
   const a = allAssignments.find((x) => x.id === id);
   if (!a) return;
@@ -5585,6 +5782,9 @@ function openAssignmentDetail(id) {
   // Every attached file (migration 042: several per assignment).
   const attachmentSection = AssignmentsV2.attachmentsHtml(a);
 
+  // The latest earlier attempt that was sent back with notes: still shown
+  // while the new version waits for review.
+  const lastReturned = (a.submissions || []).filter((x) => !x.isCurrent && x.status === "returned" && x.feedback).pop() || null;
   let submissionSection;
   if (a.submission) {
     const s = a.submission;
@@ -5593,7 +5793,7 @@ function openAssignmentDetail(id) {
         <div class="atop">
           <div>
             <h4><i class="fa fa-file-circle-check"></i> ${escapeHtml(s.originalName)}</h4>
-            <div class="adeadline">Submitted ${new Date(s.submittedAt).toLocaleString()}</div>
+            <div class="adeadline">${escapeHtml(asgAttemptLabel(a, s))} &middot; Submitted ${new Date(s.submittedAt).toLocaleString()}</div>
           </div>
           <span class="pill ${ASSIGNMENT_STATUS_PILL[s.status] || "submitted"}">${escapeHtml(s.status === "graded" && asgIsUngraded(a) ? "Reviewed" : ASSIGNMENT_STATUS_LABEL[s.status] || s.status)}</span>
         </div>
@@ -5602,6 +5802,11 @@ function openAssignmentDetail(id) {
           <i class="fa fa-download"></i> View my submitted file
         </a>
       </div>
+      ${s.status === "submitted" && lastReturned ? `
+        <div class="assignment-detail-section">
+          <h5>Changes you were asked to make</h5>
+          ${asgRevisionNoteHtml(lastReturned.feedback, `On your ${asgAttemptLabel(a, lastReturned).toLowerCase()}`)}
+        </div>` : ""}
       ${s.status === "graded" && asgIsUngraded(a) ? `
         <div class="assignment-detail-section">
           <h5>Feedback</h5>
@@ -5619,7 +5824,7 @@ function openAssignmentDetail(id) {
       ${s.status === "returned" ? `
         <div class="assignment-detail-section">
           <h5>Requested Changes</h5>
-          ${s.feedback ? `<div class="acontent">${escapeHtml(s.feedback)}</div>` : `<div class="empty-state">No written feedback.</div>`}
+          ${s.feedback ? asgRevisionNoteHtml(s.feedback, "Your trainer's notes: make these changes, then resubmit") : `<div class="empty-state">No written feedback.</div>`}
         </div>
         <div class="submit-row">
           <input type="file" id="submitFileDetail">
@@ -5648,7 +5853,7 @@ function openAssignmentDetail(id) {
             <div class="atop">
               <div>
                 <h4><i class="fa fa-file"></i> ${escapeHtml(s.originalName)}</h4>
-                <div class="adeadline">Submitted ${new Date(s.submittedAt).toLocaleString()}</div>
+                <div class="adeadline">${escapeHtml(asgAttemptLabel(a, s))} &middot; Submitted ${new Date(s.submittedAt).toLocaleString()}</div>
               </div>
               <span class="pill ${ASSIGNMENT_STATUS_PILL[s.status] || "submitted"}">${escapeHtml(s.status === "graded" && asgIsUngraded(a) ? "Reviewed" : ASSIGNMENT_STATUS_LABEL[s.status] || s.status)}</span>
             </div>
@@ -5664,6 +5869,7 @@ function openAssignmentDetail(id) {
                 </div>
                 ${s.feedback ? `<div class="acontent">${escapeHtml(s.feedback)}</div>` : ""}
               </div>` : ""}
+            ${s.status === "returned" && s.feedback ? asgRevisionNoteHtml(s.feedback, "Changes requested on this version") : ""}
           </div>`).join("")}
       </div>`
     : "";

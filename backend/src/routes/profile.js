@@ -25,7 +25,7 @@ const { buildRecordsQuery } = require("../utils/recordsQuery");
 const { createNotification } = require("../utils/notifications");
 const { broadcastDirectMessage } = require("../realtime/chatSocket");
 const chatCore = require("../utils/chatCore");
-const { resolveWeekRange, listRecentWeeks } = require("../utils/weekPeriod");
+const { resolveWeekRange, listRecentWeeks, getCurrentWeekRange, shiftDate, formatWeekLabel } = require("../utils/weekPeriod");
 const { ASSIGNMENT_WITH_SUBMISSION_SELECT, assignmentRowToApi, attachSubmissionHistories } = require("../utils/assignmentsQuery");
 const { attachBatchInfo } = require("../utils/assignmentBatches");
 const { attachMaterialFiles } = require("../utils/materialFiles");
@@ -755,6 +755,79 @@ router.get(
     // for a multi-trainer day (migration 040).
     const recordItems = rows.map((r) => toRecord({ ...r, supervisor_name: names[r.supervisor_id] }));
     res.json({ records: await attachToSessionRows(db, recordItems, (r) => (["training_session", "supervision_session", "hour_session"].includes(r.recordType) ? r.id : null)) });
+  })
+);
+
+// GET /api/profile/weekly-notes?week=YYYY-MM-DD -- the trainee dashboard's
+// "Notes this week" box: every note written TO this trainee during one
+// Friday->Thursday week (see weekPeriod.js), newest first --
+//   * trainer notes (supervisor_notes, by when the trainer posted them)
+//   * assignment notes: "changes requested" on a returned attempt, and
+//     feedback on a graded one (assignment_submissions, by graded_at).
+// Read-only; nothing is deleted when a week ends -- an older week is one
+// ?week= away. Any date is snapped back to its own week's Friday.
+router.get(
+  "/weekly-notes",
+  requireStudent,
+  asyncRoute(async (req, res, db) => {
+    const current = await getCurrentWeekRange(db);
+    let { weekStart } = await resolveWeekRange(db, req.query.week);
+    const wd = new Date(weekStart + "T00:00:00Z").getUTCDay(); // Fri = 5
+    weekStart = shiftDate(weekStart, -((wd - 5 + 7) % 7));
+    if (weekStart > current.weekStart) weekStart = current.weekStart;
+    const weekEnd = shiftDate(weekStart, 7);
+
+    const { rows: trainerRows } = await db.query(
+      `SELECT n.id, n.content, n.created_at, n.attachment_original_name, sup.full_name AS by_name
+         FROM supervisor_notes n LEFT JOIN supervisors sup ON sup.id = n.supervisor_id
+        WHERE n.student_id = ? AND n.created_at >= ? AND n.created_at < ?`,
+      [req.user.id, weekStart, weekEnd]
+    );
+    const { rows: asgRows } = await db.query(
+      `SELECT sub.id, sub.assignment_id, sub.status, sub.feedback, sub.score, sub.graded_at,
+              a.title, a.max_score, sup.full_name AS by_name
+         FROM assignment_submissions sub
+         JOIN assignments a ON a.id = sub.assignment_id
+         LEFT JOIN supervisors sup ON sup.id = sub.graded_by
+        WHERE sub.student_id = ? AND a.student_id = sub.student_id
+          AND sub.status IN ('returned', 'graded')
+          AND sub.feedback IS NOT NULL AND TRIM(sub.feedback) <> ''
+          AND sub.graded_at >= ? AND sub.graded_at < ?`,
+      [req.user.id, weekStart, weekEnd]
+    );
+
+    const notes = [
+      ...trainerRows.map((r) => ({
+        kind: "trainer",
+        id: r.id,
+        by: r.by_name || null,
+        text: r.content || "",
+        at: r.created_at,
+        attachmentName: r.attachment_original_name || null,
+      })),
+      ...asgRows.map((r) => ({
+        kind: r.status === "returned" ? "revision" : "feedback",
+        id: r.id,
+        by: r.by_name || null,
+        text: r.feedback,
+        at: r.graded_at,
+        assignmentId: r.assignment_id,
+        assignmentTitle: r.title || null,
+        score: r.status === "graded" && r.score != null ? Number(r.score) : null,
+        maxScore: r.max_score != null ? Number(r.max_score) : null,
+      })),
+    ].sort((x, y) => String(y.at).localeCompare(String(x.at)) || y.id - x.id);
+
+    res.set("Cache-Control", "no-store");
+    res.json({
+      weekStart,
+      weekEnd,
+      label: formatWeekLabel(weekStart, weekEnd),
+      isCurrentWeek: weekStart === current.weekStart,
+      previousWeek: shiftDate(weekStart, -7),
+      nextWeek: weekStart === current.weekStart ? null : shiftDate(weekStart, 7),
+      notes,
+    });
   })
 );
 
