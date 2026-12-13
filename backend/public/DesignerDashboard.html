@@ -161,6 +161,7 @@ tr:hover td{background:var(--surface-2);}
   table{display:block;overflow-x:auto;white-space:nowrap;}
 }
 </style>
+    <link rel="stylesheet" href="styles/activity-log.css?v=20270111">
 </head>
 <body>
 <!-- Centered success confirmation -- see showSuccessNotification() in the script below. -->
@@ -368,6 +369,8 @@ tr:hover td{background:var(--surface-2);}
 
     </div>
 
+      <!-- Your activity: sign-ins and changes (scripts/activity-log.js) -->
+      <div class="system-card" id="activityLog"></div>
   </section>
 
 </main>
@@ -386,6 +389,7 @@ tr:hover td{background:var(--surface-2);}
 </div>
 
 <script src="scripts/api-config.js?v=20261104"></script>
+<script src="scripts/activity-log.js?v=20270111"></script>
 <script>
 const API_BASE = window.API_BASE;
 const API = API_BASE + "/api";

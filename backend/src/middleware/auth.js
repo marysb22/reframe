@@ -35,6 +35,9 @@ async function requireAuth(req, res, next) {
     if (user.status !== "active") {
       return res.status(403).json({ error: "This account has been suspended. Contact your administrator." });
     }
+    // Which sign-in this token came from ("Your activity" marks it as
+    // "This device"); tokens issued before it was added have none.
+    user.sessionId = Number(payload.sid) || null;
     req.user = user;
     next();
   } catch (err) {

@@ -3609,6 +3609,7 @@
     </style>
     <link rel="stylesheet" href="styles/chat.css?v=20270107">
     <link rel="stylesheet" href="styles/meetings.css?v=20270110">
+    <link rel="stylesheet" href="styles/activity-log.css?v=20270111">
 </head>
 
 <body>
@@ -3739,20 +3740,12 @@
                     <div id="trainerNoteContent" class="empty-state">Loading...</div>
                 </section>
 
-                <section class="widget-row">
+                <section class="widget-row" style="grid-template-columns:1fr;">
                     <div class="widget">
                         <div class="widget-title">
                             <h3><i class="fa fa-calendar-day"></i>Upcoming training activities &amp; meetings</h3><span class="tag" id="schedCount">&mdash;</span></div>
                         <ul class="sched-list" id="scheduleList">
                             <li class="empty-state">Loading schedule...</li>
-                        </ul>
-                    </div>
-                    <div class="widget">
-                        <div class="widget-title">
-                            <h3><i class="fa fa-clock-rotate-left"></i>Recent activity</h3>
-                        </div>
-                        <ul class="activity-feed" id="activityFeed">
-                            <li class="empty-state">Loading activity...</li>
                         </ul>
                     </div>
                 </section>
@@ -4153,12 +4146,15 @@
                     </div>
 
                 </div>
+                <!-- Your activity: sign-ins and changes (scripts/activity-log.js) -->
+                <div class="system-card" id="activityLog"></div>
             </section>
 
         </main>
     </div>
 
     <script src="scripts/api-config.js?v=20261104"></script>
+    <script src="scripts/activity-log.js?v=20270111"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
     <script src="scripts/assignments-v2.js?v=20261212"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
@@ -4759,7 +4755,6 @@
             loadHourTypes();
             loadDashboardProgress();
             loadDashboardSchedule();
-            loadDashboardActivity();
             loadTrainerNote();
         }
 
@@ -4874,19 +4869,6 @@
               <div style="color:var(--faint);font-size:11.5px;">${escapeHtml(latest.supervisorName || "")}${latest.date ? " \u00b7 " + formatPaymentDate(latest.date) : ""}</div>
               <div style="margin-top:6px;font-size:13px;line-height:1.6;">${escapeHtml(latest.content || "")}</div>
             `;
-        }
-
-        async function loadDashboardActivity() {
-            const rows = await apiRequest("/profile/activity");
-            const feed = document.getElementById("activityFeed");
-            if (!rows) return;
-            if (!rows.length) {
-                feed.innerHTML = '<li class="empty-state">No activity yet this week.</li>';
-                return;
-            }
-            feed.innerHTML = rows
-                .map((r) => `<li><div class="activity-dot"></div><div><div class="atext">${escapeHtml(r.action)}</div><div class="atime">${new Date(r.created_at).toLocaleString()}</div></div></li>`)
-                .join("");
         }
 
         // Upcoming schedule is derived from /profile/records (training_session /
