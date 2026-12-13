@@ -11,7 +11,7 @@ const mtMilestones = require("../utils/mtMilestones");
 const mtNeedsAttention = require("../utils/mtNeedsAttention");
 const { resolveRange: resolveAnalyticsRange, groupAnalytics } = mtAnalytics;
 const { hoursByGroupForPerson, individualHours, parseRange } = require("../utils/personHours");
-const { toRecord, toDocument, toMaterial, toMessage, computeTrainingProgress, computeHoursByType } = require("../utils/serializers");
+const { toRecord, toDocument, toMaterial, toMessage, computeTrainingProgress, computeHoursByType, computeProgressSummary } = require("../utils/serializers");
 const { attachMaterialFiles } = require("../utils/materialFiles");
 const { broadcastMessage } = require("../realtime/chatSocket");
 const chatCore = require("../utils/chatCore");
@@ -42,6 +42,7 @@ const {
     existingProvidersForOccasion,
     existingProvidersForSeries,
     providerNameSql,
+    providerSupervisorIdSql,
     findOrCreateGroupGuest,
     updateGuestDetails,
     addGroupAssociation,
@@ -815,7 +816,12 @@ router.get(
         // this is purely extra detail for any future UI that wants it.
         const { rows: hourRows } = await db.query(
             `SELECT sup.id AS supervisor_id, ht.code, ht.label, ht.is_primary,
-              COALESCE((SELECT SUM(hours) FROM training_hours WHERE supervisor_id = sup.id AND student_id IN (SELECT gs.id FROM students gs WHERE gs.group_id = sup.group_id)), 0) AS legacy_hours,
+              -- Typed legacy rows belong to their own type only (this used to
+              -- add the training rows to EVERY type).
+              CASE ht.code
+                WHEN 'training' THEN COALESCE((SELECT SUM(hours) FROM training_hours WHERE supervisor_id = sup.id AND student_id IN (SELECT gs.id FROM students gs WHERE gs.group_id = sup.group_id)), 0)
+                WHEN 'supervision' THEN COALESCE((SELECT SUM(hours) FROM supervision_hours WHERE supervisor_id = sup.id AND student_id IN (SELECT gs.id FROM students gs WHERE gs.group_id = sup.group_id)), 0)
+                ELSE 0 END AS legacy_hours,
               -- Session-derived hours are added in JS from the shared credit
               -- rows (utils/contributions.js), see derivedByTot below.
               0 AS derived_hours,
@@ -905,22 +911,25 @@ router.get(
           (SELECT COUNT(*) FROM session_occasions so WHERE so.supervisor_id = ? AND so.session_type = 'supervision' AND so.series_id IS NULL) +
           (SELECT COUNT(DISTINCT ss.id) FROM session_series ss WHERE ss.supervisor_id = ? AND ss.session_type = 'supervision')
         ) AS supervision_sessions,
-        ((SELECT COALESCE(SUM(hours), 0) FROM training_hours WHERE supervisor_id = ?) +
-         (SELECT COALESCE(SUM(hours), 0) FROM trainee_hour_adjustments WHERE hour_type = 'training' AND added_by = ?)) AS training_hours,
-        ((SELECT COALESCE(SUM(hours), 0) FROM supervision_hours WHERE supervisor_id = ?) +
-         (SELECT COALESCE(SUM(hours), 0) FROM trainee_hour_adjustments WHERE hour_type = 'supervision' AND added_by = ?)) AS supervision_hours,
+        -- Only hours for THIS Group's trainees, exactly like the Trainers
+        -- table (GET /tots) -- the profile used to count every Group, so it
+        -- could show a different number from the table for the same ToT.
+        ((SELECT COALESCE(SUM(hours), 0) FROM training_hours WHERE supervisor_id = ? AND student_id IN (SELECT gs.id FROM students gs WHERE gs.group_id = ?)) +
+         (SELECT COALESCE(SUM(hours), 0) FROM trainee_hour_adjustments WHERE hour_type = 'training' AND added_by = ? AND student_id IN (SELECT gs.id FROM students gs WHERE gs.group_id = ?))) AS training_hours,
+        ((SELECT COALESCE(SUM(hours), 0) FROM supervision_hours WHERE supervisor_id = ? AND student_id IN (SELECT gs.id FROM students gs WHERE gs.group_id = ?)) +
+         (SELECT COALESCE(SUM(hours), 0) FROM trainee_hour_adjustments WHERE hour_type = 'supervision' AND added_by = ? AND student_id IN (SELECT gs.id FROM students gs WHERE gs.group_id = ?))) AS supervision_hours,
         (SELECT COUNT(*) FROM assignments WHERE student_id IS NOT NULL AND supervisor_id = ?) AS assignments_total,
         (SELECT COUNT(*) FROM assignments WHERE student_id IS NOT NULL AND supervisor_id = ? AND status = 'completed') AS assignments_completed,
         (SELECT COUNT(*) FROM evaluations WHERE supervisor_id = ?) AS evaluation_count,
         (SELECT COUNT(*) FROM meetings WHERE supervisor_id = ?) AS meeting_count,
         (SELECT COUNT(*) FROM learning_materials WHERE supervisor_id = ? AND material_type != 'book' AND visibility <> 'training_team') AS material_count`,
-            Array(15).fill(totId)
+            [...Array(6).fill(totId), totId, groupId, totId, groupId, totId, groupId, totId, groupId, ...Array(5).fill(totId)]
         );
         // Session-derived delivered hours, from the shared credit rows
         // (utils/contributions.js) -- a multi-trainer day credits this ToT
         // only with their own minutes (migration 040).
         {
-            const credits = creditRowsSql({ internalProviderId: true }, { internalProviderId: totId });
+            const credits = creditRowsSql({ internalProviderId: true, studentGroup: true }, { internalProviderId: totId, studentGroup: groupId });
             const { rows: creditTotals } = await db.query(
                 `SELECT code, SUM(hours) AS hours FROM (${credits.sql}) combined GROUP BY code`,
                 credits.params
@@ -966,11 +975,64 @@ router.get(
         // they are, this is purely extra detail for any future UI.
         const hoursByType = await computeHoursByType(db, { supervisorId: totId });
 
+        // Where every delivered hour comes from (this Group's trainees only,
+        // same rules as the totals above): each standalone session with its
+        // trainee, each Group Session day once, typed rows from before
+        // sessions, and manual adjustments. Adds up to the total exactly.
+        const deliveredDetail = [];
+        {
+            const credits = creditRowsSql({ internalProviderId: true, studentGroup: true, detail: true }, { internalProviderId: totId, studentGroup: groupId });
+            const { rows: creditRows } = await db.query(
+                `SELECT c.*, st.full_name AS student_name,
+                        (SELECT COUNT(DISTINCT s2.student_id) FROM sessions s2
+                           JOIN students st2 ON st2.id = s2.student_id AND st2.group_id = ?
+                           JOIN attendance a2 ON a2.session_id = s2.id AND a2.status IN ('present', 'partial')
+                          WHERE c.occasion_id IS NOT NULL AND s2.occasion_id = c.occasion_id AND s2.status != 'cancelled') AS attendees
+                   FROM (${credits.sql}) c LEFT JOIN students st ON st.id = c.student_id`,
+                [groupId, ...credits.params]
+            );
+            creditRows.forEach((c) => deliveredDetail.push({
+                source: c.occasion_id != null ? "group_session" : "session",
+                date: c.date ? String(c.date).slice(0, 10) : null,
+                time: c.time ? String(c.time).slice(0, 5) : null,
+                title: c.title || null,
+                type: c.code,
+                studentName: c.student_name || null,
+                attendees: c.occasion_id != null ? Number(c.attendees || 0) : null,
+                hours: Number(c.hours || 0),
+            }));
+            const { rows: otherRows } = await db.query(
+                `SELECT 'legacy' AS source, th.hour_date AS date, th.description AS title, 'training' AS type, st.full_name AS student_name, th.hours, NULL AS note
+                   FROM training_hours th JOIN students st ON st.id = th.student_id AND st.group_id = ? WHERE th.supervisor_id = ?
+                 UNION ALL
+                 SELECT 'legacy', sh.hour_date, sh.description, 'supervision', st.full_name, sh.hours, NULL
+                   FROM supervision_hours sh JOIN students st ON st.id = sh.student_id AND st.group_id = ? WHERE sh.supervisor_id = ?
+                 UNION ALL
+                 SELECT 'adjustment', DATE(tha.created_at), NULL, tha.hour_type, st.full_name, tha.hours, tha.reason
+                   FROM trainee_hour_adjustments tha JOIN students st ON st.id = tha.student_id AND st.group_id = ? WHERE tha.added_by = ?`,
+                [groupId, totId, groupId, totId, groupId, totId]
+            );
+            otherRows.forEach((o) => deliveredDetail.push({
+                source: o.source,
+                date: o.date ? String(o.date).slice(0, 10) : null,
+                time: null,
+                title: o.title || null,
+                type: o.type,
+                studentName: o.student_name || null,
+                attendees: null,
+                hours: Number(o.hours || 0),
+                note: o.note || null,
+            }));
+            deliveredDetail.forEach((d) => { d.hours = Math.round(d.hours * 100) / 100; });
+            deliveredDetail.sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+        }
+
         res.json({
             trainer: tot,
             students,
             stats: statRows[0],
             hoursByType,
+            deliveredDetail,
             trainingReceived,
             recentRecords: recentRecords.map(toRecord),
             recentActivity,
@@ -1400,24 +1462,120 @@ router.get(
        WHERE ss.student_id = ?`, [studentId]
         );
 
+        // Records: every session WITH its own attendance (one entry, not a
+        // session plus a separate empty "attendance" entry), attendance
+        // recorded without a session, assignments and evaluations -- each
+        // with its date and who logged it (the old query's column names
+        // didn't match toRecord, so date and "logged by" came out empty).
         const { rows: recordRows } = await db.query(
-            `SELECT id, 'training_session' AS record_type, student_id, supervisor_id, title, session_date AS date, session_time AS time, duration_minutes, notes AS content
-         FROM sessions WHERE student_id = ? AND session_type = 'training'
-       UNION ALL
-       SELECT id, 'supervision_session', student_id, supervisor_id, title, session_date, session_time, duration_minutes, notes
-         FROM sessions WHERE student_id = ? AND session_type = 'supervision'
-       UNION ALL
-       SELECT id, 'attendance', student_id, supervisor_id, NULL, attendance_date, NULL, NULL, notes
-         FROM attendance WHERE student_id = ?
-       UNION ALL
-       SELECT id, 'assignment', student_id, supervisor_id, title, due_date, NULL, NULL, description
-         FROM assignments WHERE student_id = ?
-       UNION ALL
-       SELECT id, 'evaluation', student_id, supervisor_id, title, evaluation_date, NULL, NULL, content
-         FROM evaluations WHERE student_id = ?
-       ORDER BY date DESC
-       LIMIT 30`, Array(5).fill(studentId)
+            `SELECT * FROM (
+         SELECT s.id, CASE s.session_type WHEN 'training' THEN 'training_session' WHEN 'supervision' THEN 'supervision_session' ELSE 'hour_session' END AS record_type,
+                s.supervisor_id, sup.full_name AS supervisor_name, s.title, s.session_date AS record_date, s.session_time AS record_time,
+                s.duration_minutes, s.notes AS content, s.status, s.session_type AS hour_type_code,
+                ${providerNameSql("s")} AS provided_by_name,
+                att.status AS attendance_status, att.minutes_completed AS attendance_minutes_completed, s.created_at,
+                s.provided_by_guest_trainer_id AS pb_guest, s.provided_by_external_trainer_id AS pb_external,
+                CASE WHEN s.provided_by_guest_trainer_id IS NULL AND s.provided_by_external_trainer_id IS NULL THEN ${providerSupervisorIdSql("s")} END AS pb_supervisor
+           FROM sessions s
+           LEFT JOIN supervisors sup ON sup.id = s.supervisor_id
+           LEFT JOIN attendance att ON att.id = (SELECT MAX(a1.id) FROM attendance a1 WHERE a1.session_id = s.id AND a1.student_id = s.student_id)
+          WHERE s.student_id = ?
+         UNION ALL
+         SELECT att.id, 'attendance', att.supervisor_id, sup.full_name, NULL, att.attendance_date, NULL,
+                NULL, att.notes, att.status, NULL, NULL, att.status, att.minutes_completed, att.created_at, NULL, NULL, NULL
+           FROM attendance att LEFT JOIN supervisors sup ON sup.id = att.supervisor_id
+          WHERE att.student_id = ? AND att.session_id IS NULL
+         UNION ALL
+         SELECT a.id, 'assignment', a.supervisor_id, sup.full_name, a.title, COALESCE(a.due_date, DATE(a.created_at)), NULL,
+                NULL, a.description, a.status, NULL, NULL, NULL, NULL, a.created_at, NULL, NULL, NULL
+           FROM assignments a LEFT JOIN supervisors sup ON sup.id = a.supervisor_id
+          WHERE a.student_id = ?
+         UNION ALL
+         SELECT e.id, 'evaluation', e.supervisor_id, sup.full_name, e.title, e.evaluation_date, NULL,
+                NULL, e.content, NULL, NULL, NULL, NULL, NULL, e.created_at, NULL, NULL, NULL
+           FROM evaluations e LEFT JOIN supervisors sup ON sup.id = e.supervisor_id
+          WHERE e.student_id = ?
+       ) x
+       ORDER BY record_date DESC, created_at DESC
+       LIMIT 100`, Array(4).fill(studentId)
         );
+
+        // Hours: the SAME numbers the trainee sees on their own dashboard
+        // (computeProgressSummary), plus where every hour comes from --
+        // each session with its attendance and hours (present = the full
+        // length, partial = the minutes attended, absent/not marked = 0),
+        // typed hour rows from before sessions, and manual adjustments.
+        // The detail rows add up exactly to the total.
+        const progress = await computeProgressSummary(db, studentId);
+        const { rows: hourRows } = await db.query(
+            `SELECT * FROM (
+         SELECT 'session' AS source, s.id AS session_id, s.session_date AS date, s.session_time AS time, s.title, s.session_type AS type,
+                s.status AS session_status, s.duration_minutes, att.status AS attendance, att.minutes_completed,
+                CASE WHEN s.status = 'cancelled' THEN 0 ELSE COALESCE((
+                  SELECT SUM(CASE WHEN a2.status = 'present' THEN s.duration_minutes ELSE COALESCE(a2.minutes_completed, 0) END)
+                    FROM attendance a2 WHERE a2.session_id = s.id AND a2.status IN ('present', 'partial')
+                ), 0) / 60 END AS hours,
+                ${providerNameSql("s")} AS provided_by_name, NULL AS note, s.created_at,
+                s.provided_by_guest_trainer_id AS pb_guest, s.provided_by_external_trainer_id AS pb_external,
+                CASE WHEN s.provided_by_guest_trainer_id IS NULL AND s.provided_by_external_trainer_id IS NULL THEN ${providerSupervisorIdSql("s")} END AS pb_supervisor
+           FROM sessions s
+           LEFT JOIN attendance att ON att.id = (SELECT MAX(a1.id) FROM attendance a1 WHERE a1.session_id = s.id AND a1.student_id = s.student_id)
+          WHERE s.student_id = ?
+         UNION ALL
+         SELECT 'legacy', NULL, th.hour_date, NULL, th.description, 'training', NULL, ROUND(th.hours * 60), NULL, NULL, th.hours,
+                sup.full_name, NULL, th.created_at, NULL, NULL, th.supervisor_id
+           FROM training_hours th LEFT JOIN supervisors sup ON sup.id = th.supervisor_id WHERE th.student_id = ?
+         UNION ALL
+         SELECT 'legacy', NULL, sh.hour_date, NULL, sh.description, 'supervision', NULL, ROUND(sh.hours * 60), NULL, NULL, sh.hours,
+                sup.full_name, NULL, sh.created_at, NULL, NULL, sh.supervisor_id
+           FROM supervision_hours sh LEFT JOIN supervisors sup ON sup.id = sh.supervisor_id WHERE sh.student_id = ?
+         UNION ALL
+         SELECT 'adjustment', NULL, DATE(tha.created_at), NULL, NULL, tha.hour_type, NULL, NULL, NULL, NULL, tha.hours,
+                sup.full_name, tha.reason, tha.created_at, NULL, NULL, tha.added_by
+           FROM trainee_hour_adjustments tha LEFT JOIN supervisors sup ON sup.id = tha.added_by WHERE tha.student_id = ?
+       ) x
+       ORDER BY date DESC, created_at DESC`, Array(4).fill(studentId)
+        );
+        const { rows: typeRows } = await db.query("SELECT code, label FROM hour_types");
+        const typeLabel = new Map(typeRows.map((t) => [t.code, t.label]));
+        const detail = await attachToSessionRows(
+            db,
+            hourRows.map((h) => ({
+                source: h.source,
+                sessionId: h.session_id == null ? null : Number(h.session_id),
+                date: h.date ? String(h.date).slice(0, 10) : null,
+                time: h.time ? String(h.time).slice(0, 5) : null,
+                title: h.title || null,
+                type: h.type,
+                typeLabel: typeLabel.get(h.type) || h.type,
+                cancelled: h.session_status === "cancelled",
+                durationMinutes: h.duration_minutes == null ? null : Number(h.duration_minutes),
+                attendance: h.attendance || null,
+                minutesAttended: h.minutes_completed == null ? null : Number(h.minutes_completed),
+                hours: Math.round(Number(h.hours || 0) * 100) / 100,
+                providedByName: h.provided_by_name || null,
+                providedByGuestTrainerId: h.pb_guest == null ? null : Number(h.pb_guest),
+                providedByExternalTrainerId: h.pb_external == null ? null : Number(h.pb_external),
+                providedBySupervisorId: h.pb_supervisor == null ? null : Number(h.pb_supervisor),
+                note: h.note || null,
+            })),
+            (h) => h.sessionId
+        );
+        const byType = (progress.hoursByType || []).filter((t) => t.code !== "training");
+        const otherSum = byType.reduce((s, t) => s + Number(t.hours || 0), 0);
+        const hours = {
+            total: Math.round(Number(progress.trainingHours || 0) * 100) / 100,
+            // 'training' in hoursByType is the grand total (see
+            // computeHoursByType); the training-only part is the rest.
+            byType: [
+                { code: "training", label: typeLabel.get("training") || "Training", hours: Math.round((Number(progress.trainingHours || 0) - otherSum) * 100) / 100 },
+                ...byType.map((t) => ({ code: t.code, label: t.label, hours: Math.round(Number(t.hours || 0) * 100) / 100 })),
+            ].filter((t) => t.code === "training" || t.hours > 0),
+            attendanceRate: progress.attendanceRate,
+            trainingSessions: progress.trainingSessions,
+            supervisionSessions: progress.supervisionSessions,
+            detail,
+        };
 
         const { rows: documents } = await db.query(
             `SELECT d.*, COALESCE(a.full_name, sup.full_name) AS uploaded_by_name FROM documents d
@@ -1438,7 +1596,14 @@ router.get(
         res.json({
             student,
             tots,
-            records: await attachToSessionRows(db, recordRows.map(toRecord), (r) => (["training_session", "supervision_session", "hour_session"].includes(r.recordType) ? r.id : null)),
+            hours,
+            assignments: { total: progress.assignmentsTotal, completed: progress.assignmentsCompleted },
+            records: await attachToSessionRows(db, recordRows.map((row) => ({
+                ...toRecord(row),
+                providedByGuestTrainerId: row.pb_guest == null ? null : Number(row.pb_guest),
+                providedByExternalTrainerId: row.pb_external == null ? null : Number(row.pb_external),
+                providedBySupervisorId: row.pb_supervisor == null ? null : Number(row.pb_supervisor),
+            })), (r) => (["training_session", "supervision_session", "hour_session"].includes(r.recordType) ? r.id : null)),
             documents: documents.map(toDocument),
             milestones,
         });
