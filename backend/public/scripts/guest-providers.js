@@ -67,12 +67,11 @@
     }
   }
 
-  // Only the person's NAME: "Master Trainer" / "ToT" are never shown next
-  // to it. Any other label (e.g. an external trainer's) still follows the name.
+  // Only the person's NAME. The list's group headings already say which
+  // kind of trainer each one is, and the title shown in the results is the
+  // one chosen in the row's own Title box -- never a label added here.
   function optionLabel(p) {
-    const org = p.organization ? `, ${p.organization}` : "";
-    const role = p.role && !/^(Master Trainer|ToT)$/.test(p.role) ? `  ·  ${p.role}` : "";
-    return `${p.name}${role}${org}`;
+    return p.name || "";
   }
 
   /**
@@ -346,11 +345,12 @@
    */
   function deliveredByText(item) {
     if (!item) return "";
-    // A day with its own trainers (migration 040): "Karim (Master Trainer) 3h · Sami (External Trainer) 2h".
+    // A day with its own trainers (migration 040): "Karim (Master Trainer) 3h · Sami (Guest Trainer) 2h"
+    // -- each name with the title chosen for it, nothing else.
     if (Array.isArray(item.contributions) && item.contributions.length) {
       if (item.contributions.length === 1) {
         const c = item.contributions[0];
-        return `${providerDisplayName(c.name, c.kind === "guest", c.kind === "external")}${c.titleLabel ? ` -- ${c.titleLabel}` : ""}`;
+        return `${c.name}${c.titleLabel ? ` (${c.titleLabel})` : ""}`;
       }
       return item.contributions.map((c) => `${c.name}${c.titleLabel ? ` (${c.titleLabel})` : ""} ${c.hours}h`).join(" · ");
     }
