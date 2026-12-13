@@ -126,9 +126,7 @@
       .av2-pick.is-all { max-height: none; overflow: visible; padding: 12px 14px; background: var(--surface-2, #fafbfa); }
       .av2-all-h { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text); }
       .av2-all-h i { color: var(--primary); }
-      .av2-all-sub { font-size: 12px; color: var(--muted); margin: 3px 0 10px; }
-      .av2-names { display: flex; flex-wrap: wrap; gap: 6px; }
-      .av2-names span { background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: 4px 10px; font-size: 12.5px; color: var(--text); }
+      .av2-all-sub { font-size: 12px; color: var(--muted); margin: 3px 0 0; }
       .av2-count { font-size: 12px; color: var(--muted); white-space: nowrap; }
       .av2-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
       .av2-two textarea { min-height: 90px; }
@@ -293,54 +291,32 @@
     renderPick();
   }
 
+  // Every kind means "all of them": no names, no picking. Hidden inputs carry the ids.
   function renderPick() {
     const r = recipients;
     const pick = document.getElementById("av2Pick");
-    pick.classList.remove("is-all");
-    if (state.kind === "master_trainer") {
-      // A Group may have several Master Trainers; each one gets their own copy.
-      pick.innerHTML = masterList(r)
-        .map((m) => `<label><input type="checkbox" checked disabled> <span dir="auto">${esc(m.name)}</span></label>`)
-        .join("");
-      return;
-    }
-    const people = state.kind === "tots" ? r.tots : r.trainees;
-    pick.classList.toggle("is-all", state.kind === "trainees" && people.length > 0);
+    pick.onchange = null;
+    const masters = state.kind === "master_trainer" ? masterList(r) : [];
+    const people = state.kind === "master_trainer" ? masters : state.kind === "tots" ? r.tots : r.trainees;
     if (!people.length) {
+      pick.classList.remove("is-all");
       pick.innerHTML = `<div class="av2-empty">${state.kind === "tots" ? "No ToTs in your Group yet." : "No trainees assigned to you yet."}</div>`;
       return;
     }
-    // Trainees: always every trainee of yours -- no picking.
-    if (state.kind === "trainees") {
-      pick.innerHTML = `
-        <div class="av2-all-h"><i class="fa fa-users" aria-hidden="true"></i> All your trainees (${people.length})</div>
-        <div class="av2-all-sub">Every trainee assigned to you gets this assignment.</div>
-        <div class="av2-names">${people.map((p) => `<span dir="auto">${esc(p.name)}</span><input type="checkbox" class="av2-person" value="${Number(p.id)}" checked hidden>`).join("")}</div>`;
-      return;
-    }
+    pick.classList.add("is-all");
+    const n = people.length;
+    const head =
+      state.kind === "tots" ? `All ToTs in your Group (${n})`
+      : state.kind === "master_trainer" ? (n > 1 ? `All your Master Trainers (${n})` : "Your Master Trainer")
+      : `All your trainees (${n})`;
+    const sub =
+      state.kind === "tots" ? "Every ToT in your Group gets this assignment."
+      : state.kind === "master_trainer" ? (n > 1 ? "Each of your Master Trainers gets this assignment." : "Your Master Trainer gets this assignment.")
+      : "Every trainee assigned to you gets this assignment.";
+    const ids = state.kind === "master_trainer" ? "" : people.map((p) => `<input type="checkbox" class="av2-person" value="${Number(p.id)}" checked hidden>`).join("");
     pick.innerHTML = `
-      <div class="av2-pick-head">
-        <label style="padding:0;"><input type="checkbox" id="av2All" checked> All</label>
-        <input type="search" id="av2Search" placeholder="Search names" aria-label="Search names">
-        <span class="av2-count" id="av2Count"></span>
-      </div>
-      ${people.map((p) => `<label data-name="${esc(p.name.toLowerCase())}"><input type="checkbox" class="av2-person" value="${Number(p.id)}" checked> <span dir="auto">${esc(p.name)}</span></label>`).join("")}`;
-    const count = () => {
-      const all = pick.querySelectorAll(".av2-person");
-      const on = pick.querySelectorAll(".av2-person:checked").length;
-      document.getElementById("av2Count").textContent = `${on} of ${all.length} selected`;
-      document.getElementById("av2All").checked = on === all.length;
-      document.getElementById("av2All").indeterminate = on > 0 && on < all.length;
-    };
-    pick.onchange = (e) => {
-      if (e.target.id === "av2All") pick.querySelectorAll(".av2-person").forEach((c) => (c.checked = e.target.checked));
-      count();
-    };
-    document.getElementById("av2Search").addEventListener("input", (e) => {
-      const q = e.target.value.trim().toLowerCase();
-      pick.querySelectorAll("label[data-name]").forEach((l) => (l.style.display = !q || l.dataset.name.includes(q) ? "" : "none"));
-    });
-    count();
+      <div class="av2-all-h"><i class="fa fa-users" aria-hidden="true"></i> ${head}</div>
+      <div class="av2-all-sub">${sub}</div>${ids}`;
   }
 
   async function openCreate(opts = {}) {
