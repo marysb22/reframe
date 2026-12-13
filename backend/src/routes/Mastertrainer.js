@@ -746,7 +746,15 @@ router.get(
             `SELECT uc.id, uc.member_code, uc.status, uc.created_at,
               sup.full_name, sup.email, sup.phone, sup.photo, sup.bio, sup.specialization,
               (SELECT COUNT(*) FROM supervisor_students ss WHERE ss.supervisor_id = sup.id) AS trainee_count,
-              (SELECT COUNT(*) FROM sessions s WHERE s.supervisor_id = sup.id) AS session_count,
+              -- "Training Activities": one per real activity, never one per
+              -- trainee row -- a Group Session for 19 trainees is 19 sessions
+              -- rows but ONE activity (it showed 334 for 10 activities). Same
+              -- count as the ToT's own Training Activities list
+              -- (utils/activitiesQuery.js): standalone sessions + single-day
+              -- Group Sessions + multi-day Sessions, by who logged them.
+              ((SELECT COUNT(*) FROM sessions s WHERE s.supervisor_id = sup.id AND s.occasion_id IS NULL) +
+               (SELECT COUNT(*) FROM session_occasions so WHERE so.supervisor_id = sup.id AND so.series_id IS NULL) +
+               (SELECT COUNT(*) FROM session_series sr WHERE sr.supervisor_id = sup.id)) AS session_count,
               (SELECT COUNT(*) FROM meetings m WHERE m.supervisor_id = sup.id) AS meeting_count,
               (SELECT COUNT(*) FROM documents d
                  JOIN supervisor_students ss2 ON ss2.student_id = d.student_id

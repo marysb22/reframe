@@ -194,6 +194,16 @@ async function main() {
     assertEqual(d.find((x) => x.source === "adjustment").note, "ZZPH make-up", "adjustment reason");
   });
 
+  await test("Training Activities: each activity once (not once per trainee) = ToT's own list = profile", async () => {
+    // T logged 5 standalone sessions + 3 Group days (5 sessions rows) =
+    // 10 rows but 8 activities.
+    assertEqual(Number(row.session_count), 8, "Trainers table");
+    const own = await request("GET", "/supervisor/activities/summary", tokenFor(fx.tot, "supervisor"));
+    assertEqual(own.status, 200, own.raw);
+    assertEqual(own.body.totalActivities, 8, "ToT's own Training Activities list");
+    assertEqual(Number(prof.stats.training_sessions) + Number(prof.stats.supervision_sessions), 8, "ToT profile");
+  });
+
   console.log("\nTrainee profile (Master Trainer) = trainee's own dashboard");
   for (const [key, total, training, sup] of [["a", 10.5, 10, 0.5], ["b", 4, 3, 1]]) {
     await test(`Trainee ${key.toUpperCase()}: total ${total} (training ${training}, supervision ${sup}), detail adds up`, async () => {
