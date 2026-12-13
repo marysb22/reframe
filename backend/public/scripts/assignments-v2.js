@@ -76,6 +76,12 @@
       .av2-pick label { display: flex; align-items: center; gap: 9px; padding: 8px 12px; margin: 0; font-weight: 500; font-size: 13px; cursor: pointer; }
       .av2-pick label:hover { background: var(--surface-2, #fafbfa); }
       .av2-pick input[type=checkbox] { width: 16px; height: 16px; margin: 0; flex: none; }
+      .av2-pick.is-all { max-height: none; overflow: visible; padding: 12px 14px; background: var(--surface-2, #fafbfa); }
+      .av2-all-h { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text); }
+      .av2-all-h i { color: var(--primary); }
+      .av2-all-sub { font-size: 12px; color: var(--muted); margin: 3px 0 10px; }
+      .av2-names { display: flex; flex-wrap: wrap; gap: 6px; }
+      .av2-names span { background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: 4px 10px; font-size: 12.5px; color: var(--text); }
       .av2-count { font-size: 12px; color: var(--muted); white-space: nowrap; }
       .av2-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
       .av2-two textarea { min-height: 90px; }
@@ -243,6 +249,7 @@
   function renderPick() {
     const r = recipients;
     const pick = document.getElementById("av2Pick");
+    pick.classList.remove("is-all");
     if (state.kind === "master_trainer") {
       // A Group may have several Master Trainers; each one gets their own copy.
       pick.innerHTML = masterList(r)
@@ -251,8 +258,17 @@
       return;
     }
     const people = state.kind === "tots" ? r.tots : r.trainees;
+    pick.classList.toggle("is-all", state.kind === "trainees" && people.length > 0);
     if (!people.length) {
       pick.innerHTML = `<div class="av2-empty">${state.kind === "tots" ? "No ToTs in your Group yet." : "No trainees assigned to you yet."}</div>`;
+      return;
+    }
+    // Trainees: always every trainee of yours -- no picking.
+    if (state.kind === "trainees") {
+      pick.innerHTML = `
+        <div class="av2-all-h"><i class="fa fa-users" aria-hidden="true"></i> All your trainees (${people.length})</div>
+        <div class="av2-all-sub">Every trainee assigned to you gets this assignment.</div>
+        <div class="av2-names">${people.map((p) => `<span dir="auto">${esc(p.name)}</span><input type="checkbox" class="av2-person" value="${Number(p.id)}" checked hidden>`).join("")}</div>`;
       return;
     }
     pick.innerHTML = `
