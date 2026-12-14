@@ -210,14 +210,9 @@
   // Who the person is, beside their name: the Group's own trainers show
   // "Master Trainer" / "ToT"; anyone from outside shows by name only (the
   // same rule as GuestProviders.roleBadge).
-  function tagFor(t) {
-    const tags = [];
-    if (t.kind === "guest" || t.kind === "external") { /* name only */ }
-    else if (t.inGroup === false) tags.push("not in this Group");
-    else if (t.isMasterTrainer) tags.push("Master Trainer");
-    else if (t.kind === "account") tags.push("ToT");
-    if (t.active === false) tags.push("suspended");
-    return tags.map((x) => `<span class="mta-tag">${esc(x)}</span>`).join("");
+  // Name only (client rule): no role, title or kind next to a person.
+  function tagFor() {
+    return "";
   }
 
   function trainersTable(trainers) {

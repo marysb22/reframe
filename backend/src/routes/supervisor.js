@@ -22,7 +22,7 @@ const { createUploadGuard, hashFile } = require("../utils/uploadGuard");
 const { fetchEventChildren, writeEventChildren, generateUniqueSlug } = require("../utils/eventChildren");
 const { optimizeImageIfPossible } = require("../utils/imageOptimize");
 const { checkFileContent } = require("../utils/fileTypeCheck");
-const { getMaterialsInRange, getDocumentsInRange, getAssignmentsInRange, notifyCalendarNoteRecipients } = require("../utils/calendarQuery");
+const { getMaterialsInRange, getDocumentsInRange, getAssignmentsInRange, notifyCalendarNoteRecipients, noteVisibility } = require("../utils/calendarQuery");
 const {
   buildRecordsQuery,
   RECORD_TYPE_TABLES,
@@ -4640,6 +4640,10 @@ function toCalendarEvent(row) {
     studentId: row.student_id,
     studentName: row.student_name || null,
     createdAt: row.created_at,
+    by: row.by_name || null,
+    // Only the writer (and their co-Master Trainers) can change a note;
+    // a ToT sees their Master Trainers' notes read-only.
+    canEdit: row.can_edit == null ? true : !!Number(row.can_edit),
   };
 }
 
@@ -4648,16 +4652,20 @@ router.get(
   "/calendar-events",
   asyncRoute(async (req, res, db) => {
     const { start, end } = req.query;
-    const params = [await teamIds(db, req.user.id)];
+    const own = await teamIds(db, req.user.id);
+    const vis = noteVisibility({ kind: "tot", id: req.user.id, ownIds: own });
+    const params = [own, ...vis.params];
     let dateFilter = "";
     if (start && end) {
       params.push(start, end);
       dateFilter = `AND ce.event_date BETWEEN ? AND ?`;
     }
     const { rows } = await db.query(
-      `SELECT ce.*, st.full_name AS student_name FROM calendar_events ce
-       LEFT JOIN students st ON st.id = ce.student_id
-       WHERE ce.owner_id IN (?) ${dateFilter}
+      `SELECT ce.*, st.full_name AS student_name, w.full_name AS by_name, (ce.owner_id IN (?)) AS can_edit
+         FROM calendar_events ce
+         LEFT JOIN students st ON st.id = ce.student_id
+         LEFT JOIN supervisors w ON w.id = ce.owner_id
+       WHERE ${vis.where} ${dateFilter}
        ORDER BY ce.event_date ASC, (ce.event_time IS NULL), ce.event_time ASC`,
       params
     );

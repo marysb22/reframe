@@ -331,10 +331,9 @@
   }
 
   /** "Name", "Name (Guest Trainer)" or "Name (External Trainer)" for list display; callers still escape. */
-  function providerDisplayName(name, isGuest, isExternal) {
-    if (!name) return "";
-    if (isExternal) return `${name} (External Trainer)`;
-    return isGuest ? `${name} (Guest Trainer)` : name;
+  // Client rule: people are shown by name only -- never a role or title next to it.
+  function providerDisplayName(name) {
+    return name || "";
   }
 
   /**
@@ -350,9 +349,9 @@
     if (Array.isArray(item.contributions) && item.contributions.length) {
       if (item.contributions.length === 1) {
         const c = item.contributions[0];
-        return `${c.name}${c.titleLabel ? ` (${c.titleLabel})` : ""}`;
+        return `${c.name}`;
       }
-      return item.contributions.map((c) => `${c.name}${c.titleLabel ? ` (${c.titleLabel})` : ""} ${c.hours}h`).join(" · ");
+      return item.contributions.map((c) => `${c.name} ${c.hours}h`).join(" · ");
     }
     if (item.mixedProviders && Array.isArray(item.providers) && item.providers.length > 1) {
       return item.providers
@@ -362,15 +361,9 @@
     return providerDisplayName(item.providedByName, item.providedByIsGuest, item.providedByIsExternal);
   }
 
-  /** "Karim (Master Trainer) 3h · Sami (External Trainer) 2h" for a day's contributions; callers still escape. */
-  // ---- Who delivered, with what kind of trainer they are --------------
-  // "Jawad [External] · Wael [Guest]": the kind comes from the Group's
-  // provider list (Master Trainer / ToT / Guest Trainer / External
-  // Trainer) -- the same list the trainer picker uses -- so it is never
-  // typed in by hand. The chosen title still shows when it says something
-  // the badge doesn't.
-  const SHORT_ROLE = { "Master Trainer": "Master Trainer", ToT: "ToT", "Guest Trainer": "Guest", "External Trainer": "External", "Other Trainer": "Other" };
-  const ROLE_CLASS = { "Master Trainer": "mt", ToT: "tot", "Guest Trainer": "guest", "External Trainer": "external", "Other Trainer": "other" };
+  // ---- Who delivered: by name only (the client rule on every page) ----
+  // roleOf still tells the kinds apart for logic (pickers, keys); it is
+  // never printed next to a name.
   const norm = (s) => String(s || "").normalize("NFC").replace(/\s+/g, " ").trim().toLocaleLowerCase();
 
   /** "Master Trainer" / "ToT" / "Guest Trainer" / "External Trainer", or "". */
@@ -389,27 +382,14 @@
     return "";
   }
 
-  // One rule on every page (client request): the Group's own trainers show
-  // their title -- "Master Trainer" / "ToT" -- and anyone from outside
-  // (guest, external, other) shows by name only, never "External Trainer".
-  const BADGED = new Set(["Master Trainer", "ToT"]);
-  function ensureBadgeCss() {
-    if (document.getElementById("gp-badge-css")) return;
-    const st = document.createElement("style");
-    st.id = "gp-badge-css";
-    st.textContent = ".tr-role{display:inline-block;font-size:10.5px;font-weight:700;letter-spacing:.02em;padding:1px 7px;border-radius:999px;line-height:1.6;white-space:nowrap;margin-left:6px}.tr-role-mt{background:#E3F0EF;color:#1f5f5b}.tr-role-tot{background:#E8F1FB;color:#2563a8}";
-    document.head.appendChild(st);
-  }
-  function roleBadge(role) {
-    if (!role || !BADGED.has(role)) return "";
-    ensureBadgeCss();
-    return `<span class="tr-role tr-role-${ROLE_CLASS[role]}">${escapeHtml(SHORT_ROLE[role])}</span>`;
+  // Name only, on every page (client rule, repeated): no "Master Trainer" /
+  // "ToT" / "External" badge. Kept as a function so callers stay unchanged.
+  function roleBadge() {
+    return "";
   }
 
   function personHtml(name, role, titleLabel, hours) {
-    // A typed-in title is shown for the Group's own trainers only.
-    const t = BADGED.has(role) && titleLabel && !norm(titleLabel).includes(norm(SHORT_ROLE[role] || role || "\u0000")) ? ` <span class="tr-title">(${escapeHtml(titleLabel)})</span>` : "";
-    return `<span class="tr-person"><span dir="auto">${escapeHtml(name || "")}</span>${roleBadge(role)}${t}${hours != null ? ` <span class="tr-hours">${hours}h</span>` : ""}</span>`;
+    return `<span class="tr-person"><span dir="auto">${escapeHtml(name || "")}</span>${hours != null ? ` <span class="tr-hours">${hours}h</span>` : ""}</span>`;
   }
 
   /** HTML: every trainer of an item, each with their kind badge. */
@@ -428,7 +408,7 @@
 
   function contributionsText(list) {
     if (!Array.isArray(list) || !list.length) return "";
-    return list.map((c) => `${c.name}${c.titleLabel ? ` (${c.titleLabel})` : ""} ${c.hours}h`).join(" · ");
+    return list.map((c) => `${c.name} ${c.hours}h`).join(" · ");
   }
 
   window.GuestProviders = {
