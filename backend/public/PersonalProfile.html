@@ -4155,7 +4155,7 @@
     <script src="scripts/activity-log.js?v=20270116"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
     <script src="scripts/assignments-v2.js?v=20270119"></script>
-    <script src="scripts/weekly-notes.js?v=20270119"></script>
+    <script src="scripts/weekly-notes.js?v=20270126"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
     <script src="scripts/my-profile.js?v=20261225"></script>
@@ -7109,7 +7109,7 @@ async function loadCalendar(year, month) {
   if (materials && materials.items) materials.items.forEach((it) => calItems.push(it));
   if (documents && documents.items) documents.items.forEach((it) => calItems.push(it));
   if (assignments && assignments.items) assignments.items.forEach((it) => calItems.push(it));
-  if (notes && notes.events) notes.events.forEach((ev) => calItems.push({ id: ev.id, date: ev.date, title: ev.title, type: "note" }));
+  if (notes && notes.events) notes.events.forEach((ev) => calItems.push({ id: ev.id, date: ev.date, time: ev.time, title: ev.title, description: ev.description, by: ev.by, type: "note" }));
 
   renderCalendar();
 }
@@ -7158,7 +7158,9 @@ async function openCalendarItem(item) {
     return;
   }
   if (item.type === "note") {
-    showToast(item.title || "Note", "info");
+    // The whole note -- title, day, who wrote it and its text.
+    if (window.WeeklyNotes && WeeklyNotes.showNote) WeeklyNotes.showNote(item);
+    else showToast(item.title || "Note", "info");
     return;
   }
   showSection(item.type === "meeting" ? "meetings" : "sessions");

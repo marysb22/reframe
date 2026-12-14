@@ -177,44 +177,62 @@ async function getMeetingsInRange(db, scope, start, end) {
  *  only her own) -- Admin/system sees every note, a trainee sees notes
  *  either targeted at them specifically or at their whole caseload/group
  *  (student_id IS NULL, owned by their own assigned supervisor(s)). */
-async function getNotesInRange(db, scope, start, end) {
-  let where, params;
-  if (scope.kind === "supervisor") {
-    where = "ce.owner_id IN (?)";
-    params = [scope.id];
-  } else if (scope.kind === "group") {
-    where = "ce.owner_id IN (SELECT id FROM supervisors WHERE group_id = ?)";
-    params = [scope.groupId];
-  } else if (scope.kind === "student") {
-    where = "(ce.student_id = ? OR (ce.student_id IS NULL AND ce.owner_id IN (SELECT supervisor_id FROM supervisor_students WHERE student_id = ?)))";
-    params = [scope.id, scope.id];
-  } else {
-    where = "1=1";
-    params = [];
+/**
+ * Who can see a calendar note -- ONE rule, used by every Calendar, the
+ * dashboards' "Notes this week" box and the notifications (so "who is told"
+ * never drifts from "who can see it"):
+ *   - trainee: a note written for them; or a note for everyone (no trainee
+ *     chosen) by any trainer of their own Group -- or by a trainer they are
+ *     linked to (supervisor_students), for a trainee without a Group;
+ *   - ToT: their own notes, and every note of their Group's Master Trainers
+ *     (for the whole Group or for one of its trainees).
+ * Returns a WHERE fragment on alias "ce" and its params.
+ */
+function noteVisibility(scope) {
+  if (scope.kind === "student") {
+    return {
+      where: `(ce.student_id = ?
+        OR (ce.student_id IS NULL AND ce.owner_id IN (
+              SELECT s.id FROM supervisors s JOIN students me ON me.id = ? AND me.group_id IS NOT NULL AND s.group_id = me.group_id))
+        OR (ce.student_id IS NULL AND ce.owner_id IN (SELECT supervisor_id FROM supervisor_students WHERE student_id = ?)))`,
+      params: [scope.id, scope.id, scope.id],
+    };
   }
+  if (scope.kind === "tot") {
+    return {
+      where: `(ce.owner_id IN (?) OR ce.owner_id IN (
+              SELECT co.id FROM supervisors me JOIN supervisors co ON co.group_id = me.group_id AND co.supervisor_type = 'primary'
+               WHERE me.id = ? AND me.group_id IS NOT NULL))`,
+      params: [scope.ownIds && scope.ownIds.length ? scope.ownIds : [scope.id], scope.id],
+    };
+  }
+  if (scope.kind === "supervisor") return { where: "ce.owner_id IN (?)", params: [scope.id] };
+  if (scope.kind === "group") return { where: "ce.owner_id IN (SELECT id FROM supervisors WHERE group_id = ?)", params: [scope.groupId] };
+  return { where: "1=1", params: [] };
+}
+
+async function getNotesInRange(db, scope, start, end) {
+  const { where, params } = noteVisibility(scope);
   const { rows } = await db.query(
-    `SELECT ce.id, ce.title, ce.event_date AS date FROM calendar_events ce
+    `SELECT ce.id, ce.title, ce.description, ce.event_date AS date, ce.event_time AS time, uo.full_name AS by_name
+       FROM calendar_events ce
+       LEFT JOIN supervisors uo ON uo.id = ce.owner_id
      WHERE ${where} AND ce.event_date BETWEEN ? AND ?`,
     [...params, start, end]
   );
-  return rows.map((r) => ({ type: "note", id: r.id, date: String(r.date), title: r.title }));
+  return rows.map((r) => ({ type: "note", id: r.id, date: String(r.date), time: r.time ? String(r.time).slice(0, 5) : null, title: r.title, description: r.description || null, by: r.by_name || null }));
 }
 
 /**
  * Notifies (in-app + email, same as notifyMaterialRecipients in
- * supervisor.js) whichever trainee(s) would actually SEE this Note on
- * their own Calendar -- recipient resolution deliberately mirrors
- * getNotesInRange's student-scope WHERE clause above exactly, so "who
- * gets notified" never drifts from "who can see it":
+ * supervisor.js) whoever would actually SEE this Note -- the recipients
+ * mirror noteVisibility() above, so "who gets notified" never drifts from
+ * "who can see it":
  *   - studentId set -> that one trainee.
- *   - studentId null, owner is a supervisor (ToT or Master Trainer) ->
- *     every trainee assigned to that supervisor (their whole caseload --
- *     matches getNotesInRange's `ce.owner_id IN (SELECT supervisor_id
- *     FROM supervisor_students ...)` check).
- *   - studentId null, owner is Admin -> no trainee could see this note
- *     via getNotesInRange's own rule either (Admin never appears in
- *     supervisor_students), so there is nothing to notify -- not a bug,
- *     just nobody to tell.
+ *   - studentId null -> the trainees of the writer's Group (and any linked
+ *     to the writer), plus the Group's ToTs when the writer is a Master
+ *     Trainer. Never the writer.
+ *   - Admin (no Group, nobody linked) -> nobody to tell.
  * Called from inside each POST /calendar-events handler (supervisor.js,
  * Mastertrainer.js, admin.js), with `db` = the request's own transactional
  * client, awaited before the handler returns -- same convention every
@@ -225,8 +243,17 @@ async function notifyCalendarNoteRecipients(db, ownerId, studentId, title, noteI
   if (studentId) {
     recipientIds = [Number(studentId)];
   } else {
-    const { rows } = await db.query("SELECT student_id FROM supervisor_students WHERE supervisor_id = ?", [ownerId]);
-    recipientIds = rows.map((r) => r.student_id);
+    // Everyone noteVisibility() shows a note for the whole Group to: the
+    // trainees of the writer's Group (and any linked to the writer), plus
+    // -- for a Master Trainer's note -- the Group's ToTs.
+    const { rows } = await db.query(
+      `SELECT st.id FROM students st JOIN supervisors w ON w.id = ? AND w.group_id IS NOT NULL AND st.group_id = w.group_id
+       UNION SELECT student_id FROM supervisor_students WHERE supervisor_id = ?
+       UNION SELECT t.id FROM supervisors t JOIN supervisors w ON w.id = ? AND w.supervisor_type = 'primary' AND w.group_id IS NOT NULL
+             AND t.group_id = w.group_id AND t.supervisor_type = 'in_training'`,
+      [ownerId, ownerId, ownerId]
+    );
+    recipientIds = [...new Set(rows.map((r) => Number(r.id)))].filter((id) => id !== Number(ownerId));
   }
   if (!recipientIds.length) return;
 
@@ -257,5 +284,6 @@ module.exports = {
   getAssignmentsInRange,
   getMeetingsInRange,
   getNotesInRange,
+  noteVisibility,
   notifyCalendarNoteRecipients,
 };

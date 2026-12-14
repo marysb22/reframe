@@ -18,7 +18,7 @@ const { hashPassword, verifyPassword } = require("../utils/authUtils");
 const { photoUpload, cvUpload, submissionUpload, documentUpload } = require("../utils/uploads");
 const { checkFileContent, detectImageExtension } = require("../utils/fileTypeCheck");
 const { attachToSessionRows } = require("../utils/contributions");
-const { getSessionsInRange, getMaterialsInRange, getDocumentsInRange, getAssignmentsInRange, getNotesInRange } = require("../utils/calendarQuery");
+const { getSessionsInRange, getMaterialsInRange, getDocumentsInRange, getAssignmentsInRange, getNotesInRange, noteVisibility } = require("../utils/calendarQuery");
 const { optimizeImageIfPossible } = require("../utils/imageOptimize");
 const { createUploadGuard } = require("../utils/uploadGuard");
 const { buildRecordsQuery } = require("../utils/recordsQuery");
@@ -769,7 +769,9 @@ router.get(
 // Assignment notes = "changes requested" on a returned attempt and feedback
 // on a graded one (assignment_submissions, by graded_at). Read-only;
 // nothing is deleted when a week ends -- an older week is one ?week= away.
-// Plus the note sent WITH an assignment (migration 052, by trainer_note_at).
+// Plus the note sent WITH an assignment (migration 052, by trainer_note_at),
+// and Calendar notes written for them (calendar_events, by when they were
+// posted; same visibility rule as the Calendar -- calendarQuery.noteVisibility).
 // Any date is snapped back to its own week's Friday.
 router.get(
   "/weekly-notes",
@@ -820,7 +822,33 @@ router.get(
         )
       : { rows: [] };
 
+    // Calendar notes: a trainee's (see noteVisibility), or a ToT's from their
+    // Master Trainers -- never the reader's own notes.
+    let calRows = [];
+    const { rows: me } = isTrainee ? { rows: [] } : await db.query("SELECT supervisor_type FROM supervisors WHERE id = ?", [req.user.id]);
+    const calScope = isTrainee ? { kind: "student", id: req.user.id } : me.length && me[0].supervisor_type === "in_training" ? { kind: "tot", id: req.user.id } : null;
+    if (calScope) {
+      const vis = noteVisibility(calScope);
+      ({ rows: calRows } = await db.query(
+        `SELECT ce.id, ce.title, ce.description, ce.event_date, ce.event_time, ce.created_at, ce.student_id, w.full_name AS by_name
+           FROM calendar_events ce LEFT JOIN supervisors w ON w.id = ce.owner_id
+          WHERE ${vis.where} AND ce.owner_id <> ? AND ce.created_at >= ? AND ce.created_at < ?`,
+        [...vis.params, req.user.id, weekStart, weekEnd]
+      ));
+    }
+
     const notes = [
+      ...calRows.map((r) => ({
+        kind: "calendar",
+        id: r.id,
+        by: r.by_name || null,
+        title: r.title || "Note",
+        text: r.description || "",
+        at: r.created_at,
+        noteDate: r.event_date ? String(r.event_date).slice(0, 10) : null,
+        noteTime: r.event_time ? String(r.event_time).slice(0, 5) : null,
+        forOne: r.student_id != null,
+      })),
       ...sentRows.map((r) => ({
         kind: "assignment",
         id: r.id,

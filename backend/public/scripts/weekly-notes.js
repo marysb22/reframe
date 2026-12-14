@@ -1,6 +1,7 @@
 // "Notes this week" -- the same box on every dashboard that receives notes
-// (trainee: trainer notes + assignment notes; ToT: notes on the
-// assignments their Master Trainer sent them). One Friday->Thursday week
+// (trainee: trainer notes + assignment notes + Calendar notes; ToT: notes
+// on the assignments their Master Trainer sent them + their Master
+// Trainers' Calendar notes). One Friday->Thursday week
 // at a time: a new week starts every Friday, older weeks stay one click
 // away (nothing is deleted). A few notes at a time, each clamped to two
 // lines. Data: GET /api/profile/weekly-notes?week=YYYY-MM-DD.
@@ -18,6 +19,7 @@
     revision: { label: "Changes requested", icon: "fa-pen-to-square" },
     feedback: { label: "Feedback", icon: "fa-circle-check" },
     assignment: { label: "Assignment note", icon: "fa-note-sticky" },
+    calendar: { label: "Calendar note", icon: "fa-calendar-day" },
   };
   const PAGE = 3;
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -57,6 +59,21 @@
       .wn-k-feedback .wn-kind { color: var(--success, #1D7A4C); }
       .wn-k-assignment .wn-ico { background: rgba(46,125,120,.1); color: var(--primary); }
       .wn-k-assignment .wn-kind { color: var(--primary-dark, var(--primary)); }
+      .wn-k-calendar .wn-ico { background: #EEF2FF; color: #4553B5; }
+      .wn-k-calendar .wn-kind { color: #4553B5; }
+      .wn-on { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; color: var(--text); }
+      .wn-modal-bg { position: fixed; inset: 0; background: rgba(16,33,31,.35); z-index: 2000; display: grid; place-items: center; padding: 16px; animation: wn-fade .18s ease; }
+      .wn-modal { background: var(--surface, #fff); border-radius: 18px; width: min(480px, 100%); max-height: 86vh; overflow: auto; box-shadow: 0 24px 60px -20px rgba(16,33,31,.45); padding: 22px 22px 18px; color: var(--text); }
+      .wn-modal-h { display: flex; gap: 12px; align-items: flex-start; }
+      .wn-modal-h .wn-ico { flex: none; background: #EEF2FF; color: #4553B5; }
+      .wn-modal-h h3 { margin: 0; font-size: 17px; line-height: 1.35; overflow-wrap: anywhere; }
+      .wn-modal-h p { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); }
+      .wn-modal-x { margin-left: auto; border: 0; background: transparent; width: 32px; height: 32px; border-radius: 8px; cursor: pointer; color: var(--muted); font-size: 16px; flex: none; }
+      .wn-modal-x:hover { background: var(--surface-2, #fafbfa); color: var(--text); }
+      .wn-modal-body { margin-top: 14px; font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .wn-modal-empty { margin-top: 14px; font-size: 13px; color: var(--muted); }
+      @keyframes wn-fade { from { opacity: 0; } }
+      @media (prefers-reduced-motion: reduce) { .wn-modal-bg { animation: none; } }
       .wn-src { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
       .wn-time { margin-left: auto; white-space: nowrap; }
       .wn-text { margin-top: 4px; font-size: 13px; line-height: 1.55; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -89,6 +106,37 @@
     if (!d) return "";
     return d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }) + " · " + d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
   }
+  function dayText(date, time) {
+    const m = String(date || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return "";
+    const d = new Date(+m[1], +m[2] - 1, +m[3]);
+    let t = d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+    const tm = String(time || "").match(/^(\d{2}):(\d{2})/);
+    if (tm) t += " · " + new Date(2000, 0, 1, +tm[1], +tm[2]).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+    return t;
+  }
+
+  // A Calendar note, read in full (title, day, who wrote it, every word).
+  function showNote(n) {
+    injectCss();
+    const prev = document.activeElement;
+    const bg = document.createElement("div");
+    bg.className = "wn-modal-bg";
+    const sub = [dayText(n.date, n.time), n.by ? "by " + n.by : ""].filter(Boolean).join(" · ");
+    bg.innerHTML = `<div class="wn-modal" role="dialog" aria-modal="true" aria-labelledby="wn-modal-t">
+      <div class="wn-modal-h"><span class="wn-ico"><i class="fa fa-calendar-day"></i></span>
+        <div style="min-width:0;"><h3 id="wn-modal-t" dir="auto">${esc(n.title || "Note")}</h3>${sub ? `<p>${esc(sub)}</p>` : ""}</div>
+        <button type="button" class="wn-modal-x" aria-label="Close"><i class="fa fa-xmark"></i></button></div>
+      ${n.description ? `<div class="wn-modal-body" dir="auto">${esc(n.description)}</div>` : `<div class="wn-modal-empty">No details were added to this note.</div>`}
+    </div>`;
+    const close = () => { bg.remove(); document.removeEventListener("keydown", onKey); if (prev && prev.focus) prev.focus(); };
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    bg.addEventListener("click", (e) => { if (e.target === bg || e.target.closest(".wn-modal-x")) close(); });
+    document.addEventListener("keydown", onKey);
+    document.body.appendChild(bg);
+    bg.querySelector(".wn-modal-x").focus();
+  }
+
   function token() { return localStorage.getItem("token") || localStorage.getItem("reframe_token") || ""; }
 
   function mount(el, opts = {}) {
@@ -136,7 +184,7 @@
       const data = st.data;
       if (!data) return;
       const notes = data.notes || [];
-      const counts = { assignment: 0, trainer: 0, revision: 0, feedback: 0 };
+      const counts = { calendar: 0, assignment: 0, trainer: 0, revision: 0, feedback: 0 };
       notes.forEach((n) => { if (counts[n.kind] != null) counts[n.kind]++; });
       const kinds = Object.keys(counts).filter((k) => counts[k]);
       if (st.filter !== "all" && !counts[st.filter]) st.filter = "all";
@@ -163,17 +211,18 @@
         const kind = KINDS[n.kind] || KINDS.trainer;
         const key = n.kind + ":" + n.id;
         const open = st.open.has(key);
-        const src = n.kind === "trainer" ? n.by || "Your trainer" : n.assignmentTitle || "Assignment";
+        const src = n.kind === "trainer" ? n.by || "Your trainer" : n.kind === "calendar" ? n.title || "Note" : n.assignmentTitle || "Assignment";
         const score = n.score != null ? `<span class="wn-score">${esc(n.score)}${n.maxScore ? " / " + esc(n.maxScore) : ""}</span>` : "";
         const by = n.kind !== "trainer" && n.by ? `<span>by ${esc(n.by)}</span>` : "";
+        const on = n.kind === "calendar" && n.noteDate ? `<span class="wn-on"><i class="fa fa-calendar"></i> For ${esc(dayText(n.noteDate, n.noteTime))}</span>` : "";
         const attach = n.attachmentName ? `<span><i class="fa fa-paperclip"></i> ${esc(n.attachmentName)}</span>` : "";
         const openAsg = n.assignmentId && opts.onOpenAssignment ? `<button type="button" class="wn-link" data-wn-asg="${Number(n.assignmentId)}">Open assignment <i class="fa fa-arrow-right"></i></button>` : "";
         return `<li class="wn-item wn-k-${esc(n.kind)}${open ? " is-open" : ""}" data-wn-key="${esc(key)}">
           <span class="wn-ico"><i class="fa ${kind.icon}"></i></span>
           <div class="wn-main">
             <div class="wn-meta"><span class="wn-kind">${kind.label}</span><span class="wn-src" dir="auto" title="${esc(src)}">${esc(src)}</span>${score}<span class="wn-time">${esc(when(n.at))}</span></div>
-            <div class="wn-text" dir="auto">${esc(n.text)}</div>
-            <div class="wn-foot"><button type="button" class="wn-link" data-wn-toggle hidden>${open ? "Show less" : "Read more"}</button>${openAsg}${by}${attach}</div>
+            ${n.text ? `<div class="wn-text" dir="auto">${esc(n.text)}</div>` : `<div class="wn-text" hidden></div>`}
+            <div class="wn-foot"><button type="button" class="wn-link" data-wn-toggle hidden>${open ? "Show less" : "Read more"}</button>${on}${openAsg}${by}${attach}</div>
           </div>
         </li>`;
       }).join("")}</ul>${shown.length > PAGE ? `<button type="button" class="wn-more" data-wn="more">${st.showAll ? "Show fewer" : "Show all " + shown.length + " notes"}</button>` : ""}`;
@@ -206,5 +255,5 @@
     return el._wn;
   }
 
-  window.WeeklyNotes = { mount };
+  window.WeeklyNotes = { mount, showNote };
 })();
