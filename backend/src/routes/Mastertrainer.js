@@ -1429,7 +1429,7 @@ router.get(
                 (SELECT JSON_ARRAYAGG(JSON_OBJECT('id', sup.id, 'fullName', sup.full_name))
                  FROM supervisor_students ss
                  JOIN supervisors sup ON sup.id = ss.supervisor_id
-                 WHERE ss.student_id = st.id),
+                 WHERE ss.student_id = st.id AND sup.supervisor_type = 'in_training'),
                 JSON_ARRAY()
               ) AS tots,
               (SELECT COUNT(*) FROM assignments a WHERE a.student_id = st.id) AS assignments_total,
@@ -1468,7 +1468,7 @@ router.get(
             `SELECT sup.id, sup.full_name, sup.email, sup.phone
        FROM supervisor_students ss
        JOIN supervisors sup ON sup.id = ss.supervisor_id
-       WHERE ss.student_id = ?`, [studentId]
+       WHERE ss.student_id = ? AND sup.supervisor_type = 'in_training'`, [studentId]
         );
 
         // Records: every session WITH its own attendance (one entry, not a
