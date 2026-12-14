@@ -3846,7 +3846,7 @@
                 <ul>
                     <li><a data-section="meetings" href="#meetings"><i class="fa fa-video"></i>Meetings</a></li>
                     <li><a data-section="materials" href="#materials"><i class="fa fa-book-open"></i>Materials</a></li>
-                    <li><a data-section="documents" href="#documents"><i class="fa fa-folder-open"></i>Documents</a></li>
+                    <li><a data-section="documents" href="#documents"><i class="fa fa-folder-open"></i>Documents / Forms</a></li>
                     <li><a data-section="activity" href="#activity"><i class="fa fa-clock-rotate-left"></i>Activity</a></li>
                 </ul>
                 <div class="nav-label">Training Team</div>
@@ -4662,11 +4662,11 @@
                     <div id="trainerReportsRoot"></div>
                 </section>
             </section>
-            <section class="dash-section" id="section-documents" data-title="Documents" data-eyebrow="Monitoring">
+            <section class="dash-section" id="section-documents" data-title="Documents / Forms" data-eyebrow="Monitoring">
                 <section class="system-card">
                     <div class="card-title">
                         <div class="card-title-left"><i class="fa fa-folder-open"></i>
-                            <h2>Documents across your Group</h2>
+                            <h2>Documents / Forms across your Group</h2>
                         </div>
                         <button type="button" class="btn" onclick="openAddMtDocumentModal()"><i class="fa fa-plus"></i>Add Document</button>
                     </div>
@@ -7930,7 +7930,7 @@
         }
 
         function renderTraineeTabs() {
-            const tabs = [["hours", "Hours"], ["records", "Activity"], ["milestones", "Milestones"], ["documents", "Documents"], ["health", "Health & Emergency"]];
+            const tabs = [["hours", "Hours"], ["records", "Activity"], ["milestones", "Milestones"], ["documents", "Documents / Forms"], ["health", "Health & Emergency"]];
             document.getElementById("trTabs").innerHTML = tabs.map(([k, label]) =>
                 `<button class="tab-btn ${k === trActiveTab ? "active" : ""}" onclick="switchTraineeTab('${k}')">${label}</button>`
             ).join("");

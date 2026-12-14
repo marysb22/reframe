@@ -4356,7 +4356,7 @@
                 <div class="nav-label">Communication</div>
                 <ul>
                     <li><a data-section="chat" href="#chat"><i class="fa fa-comments"></i>Chat<span class="unread-dot" id="chatNavUnreadBadge" style="display:none;margin-left:auto;"></span></a></li>
-                    <li><a data-section="documents" href="#documents"><i class="fa fa-folder-open"></i>Documents</a></li>
+                    <li><a data-section="documents" href="#documents"><i class="fa fa-folder-open"></i>Documents / Forms</a></li>
                     <li><a data-section="announcements" href="#announcements"><i class="fa fa-bullhorn"></i>Announcements</a></li>
                 </ul>
                 <div class="nav-label">Training Team</div>
@@ -5009,11 +5009,11 @@
                     <div id="trainerReportsRoot"></div>
                 </section>
             </section>
-            <section class="dash-section" id="section-documents" data-title="Documents" data-eyebrow="Communication">
+            <section class="dash-section" id="section-documents" data-title="Documents / Forms" data-eyebrow="Communication">
                 <section class="system-card">
                     <div class="card-title">
                         <div class="card-title-left"><i class="fa fa-folder-open"></i>
-                            <h2>Documents</h2>
+                            <h2>Documents / Forms</h2>
                         </div>
                         <button type="button" class="btn btn-secondary" onclick="openAddDocumentModal()"><i class="fa fa-plus"></i> Add Document</button>
                     </div>
@@ -6504,7 +6504,7 @@
             const labels = {
                 overview: "Overview",
                 milestones: "Milestones",
-                documents: "Documents",
+                documents: "Documents / Forms",
                 health: "Health & Emergency"
             };
             document.getElementById("sdTabs").innerHTML = TAB_ORDER.map((t) => {
