@@ -3911,7 +3911,7 @@
                     </div>
                     <div class="profile-mini">
                         <div class="avatar-circle" id="mtInitials">&mdash;</div>
-                        <div><strong id="mtName">Loading...</strong><span>Master Trainer</span></div>
+                        <div><strong id="mtName">Loading...</strong></div>
                     </div>
                     <button class="logout-btn" type="button" onclick="logout()">Log out</button>
                 </div>
@@ -6360,7 +6360,7 @@
         }
         function recSide(person, role, sections) {
             return `<div class="rec-id"><div class="rec-avatar">${avatarInnerHtml(person)}</div>
-                <div style="min-width:0;"><div class="rec-name" dir="auto">${escapeHtml(person.full_name || "")}</div><div class="rec-role">${escapeHtml(role)}</div></div></div>
+                <div style="min-width:0;"><div class="rec-name" dir="auto">${escapeHtml(person.full_name || "")}</div></div></div>
               ${sections.filter((s) => s && s.html).map((s) => `<div class="rec-h">${s.title}</div>${s.html}`).join("")}`;
         }
         // rows: [label, already-escaped value]; empty values are skipped
@@ -9559,8 +9559,7 @@
         // A roster/members/candidates row's kind is 'trainee' or 'supervisor'.
         // A trainer (Master Trainer or ToT) is shown by name only.
         function gcKindLabel(person) {
-            if (person.kind === "trainee") return "Trainee";
-            return ""; // a trainer (Master Trainer or ToT) is shown by name only
+            return ""; // names only: no role next to anyone's name
         }
 
         // ---- Direct Messages -- the SAME ToT<->Trainee Direct Message
