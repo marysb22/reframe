@@ -389,16 +389,26 @@
     return "";
   }
 
-  // Only people from outside the Group get a badge (Guest / External) --
-  // the Group's own Master Trainer and ToTs show by name alone.
-  const NO_BADGE = new Set(["Master Trainer", "ToT"]);
+  // One rule on every page (client request): the Group's own trainers show
+  // their title -- "Master Trainer" / "ToT" -- and anyone from outside
+  // (guest, external, other) shows by name only, never "External Trainer".
+  const BADGED = new Set(["Master Trainer", "ToT"]);
+  function ensureBadgeCss() {
+    if (document.getElementById("gp-badge-css")) return;
+    const st = document.createElement("style");
+    st.id = "gp-badge-css";
+    st.textContent = ".tr-role{display:inline-block;font-size:10.5px;font-weight:700;letter-spacing:.02em;padding:1px 7px;border-radius:999px;line-height:1.6;white-space:nowrap;margin-left:6px}.tr-role-mt{background:#E3F0EF;color:#1f5f5b}.tr-role-tot{background:#E8F1FB;color:#2563a8}";
+    document.head.appendChild(st);
+  }
   function roleBadge(role) {
-    if (!role || NO_BADGE.has(role)) return "";
-    return `<span class="tr-role tr-role-${ROLE_CLASS[role] || "other"}">${escapeHtml(SHORT_ROLE[role] || role)}</span>`;
+    if (!role || !BADGED.has(role)) return "";
+    ensureBadgeCss();
+    return `<span class="tr-role tr-role-${ROLE_CLASS[role]}">${escapeHtml(SHORT_ROLE[role])}</span>`;
   }
 
   function personHtml(name, role, titleLabel, hours) {
-    const t = titleLabel && !norm(titleLabel).includes(norm(SHORT_ROLE[role] || role || "\u0000")) ? ` <span class="tr-title">(${escapeHtml(titleLabel)})</span>` : "";
+    // A typed-in title is shown for the Group's own trainers only.
+    const t = BADGED.has(role) && titleLabel && !norm(titleLabel).includes(norm(SHORT_ROLE[role] || role || "\u0000")) ? ` <span class="tr-title">(${escapeHtml(titleLabel)})</span>` : "";
     return `<span class="tr-person"><span dir="auto">${escapeHtml(name || "")}</span>${roleBadge(role)}${t}${hours != null ? ` <span class="tr-hours">${hours}h</span>` : ""}</span>`;
   }
 

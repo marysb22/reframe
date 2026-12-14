@@ -1042,7 +1042,7 @@ router.get(
             hoursByType,
             deliveredDetail,
             trainingReceived,
-            recentRecords: recentRecords.map(toRecord),
+            recentRecords: recentRecords.map((r) => ({ ...toRecord(r), recipients: Number(r.recipients) || 1 })),
             recentActivity,
             documents: documents.map(toDocument),
             materials: materials.map(toMaterial),
@@ -3507,30 +3507,35 @@ router.delete(
 
 // ---- Shared query helpers ---------------------------------------------
 
+// One line per thing the trainer did: a Group Session (one occasion, many
+// trainee rows) and an assignment sent to many trainees (one batch, one row
+// per trainee) each show ONCE, with how many trainees it reached -- never
+// one line per trainee. record_date / record_time are the names toRecord()
+// reads (the old date / time aliases left every date blank).
 async function recentRecordsForSupervisor(db, supervisorId, limit) {
     const { rows } = await db.query(
-        `SELECT id, 'training_session' AS record_type, student_id, supervisor_id, title, session_date AS date, session_time AS time, duration_minutes, notes AS content
-       FROM sessions WHERE supervisor_id = ? AND session_type = 'training'
+        `SELECT MIN(id) AS id, IF(session_type = 'training', 'training_session', 'supervision_session') AS record_type,
+            supervisor_id, MIN(title) AS title, MIN(session_date) AS record_date, MIN(session_time) AS record_time,
+            MIN(duration_minutes) AS duration_minutes, MIN(notes) AS content, COUNT(*) AS recipients
+       FROM sessions WHERE supervisor_id = ? AND session_type IN ('training', 'supervision')
+      GROUP BY COALESCE(occasion_id, -id), session_type, supervisor_id
      UNION ALL
-     SELECT id, 'supervision_session', student_id, supervisor_id, title, session_date, session_time, duration_minutes, notes
-       FROM sessions WHERE supervisor_id = ? AND session_type = 'supervision'
-     UNION ALL
-     SELECT id, 'attendance', student_id, supervisor_id, NULL, attendance_date, NULL, NULL, notes
+     SELECT id, 'attendance', supervisor_id, NULL, attendance_date, NULL, NULL, notes, 1
        FROM attendance WHERE supervisor_id = ?
      UNION ALL
-     SELECT id, 'assignment', student_id, supervisor_id, title, due_date, NULL, NULL, description
+     SELECT MIN(id), 'assignment', supervisor_id, MIN(title), MIN(COALESCE(due_date, DATE(created_at))), NULL, NULL, MIN(description), COUNT(*)
        FROM assignments WHERE student_id IS NOT NULL AND supervisor_id = ?
+      GROUP BY COALESCE(batch_id, -id), supervisor_id
      UNION ALL
-     SELECT id, 'evaluation', student_id, supervisor_id, title, evaluation_date, NULL, NULL, content
+     SELECT id, 'evaluation', supervisor_id, title, evaluation_date, NULL, NULL, content, 1
        FROM evaluations WHERE supervisor_id = ?
      UNION ALL
-     SELECT id, 'note', student_id, supervisor_id, NULL, note_date, NULL, NULL, content
+     SELECT id, 'note', supervisor_id, NULL, note_date, NULL, NULL, content, 1
        FROM supervisor_notes WHERE supervisor_id = ?
-     ORDER BY date DESC
-     LIMIT ?`, [...Array(6).fill(supervisorId), limit]
+     ORDER BY record_date DESC
+     LIMIT ?`, [...Array(5).fill(supervisorId), limit]
     );
-    const supNames = await attachSupervisorNamesLocal(db, rows);
-    return supNames;
+    return attachSupervisorNamesLocal(db, rows);
 }
 
 async function attachSupervisorNamesLocal(db, rows) {
