@@ -73,6 +73,7 @@
     st.id = "wr-css";
     st.textContent = `
       .wr { display: flex; flex-direction: column; gap: 18px; color: var(--text); }
+      .wr [hidden] { display: none !important; }
       .wr-card { background: var(--surface); border: 1px solid var(--border-soft, var(--border)); border-radius: var(--radius-lg, 22px); box-shadow: var(--shadow-card); padding: 20px 22px; min-width: 0; }
       .wr-card h3 { margin: 0 0 12px; font-size: 15.5px; display: flex; align-items: center; gap: 9px; }
       .wr-card h3 i { color: var(--primary); }
@@ -93,30 +94,53 @@
       .wr-btn.danger { color: var(--danger, #b42318); }
       .wr-btn.sm { padding: 6px 10px; font-size: 12px; border-radius: 9px; }
       .wr-btn[disabled] { opacity: .5; cursor: not-allowed; pointer-events: none; }
-      /* Week switcher: one control instead of a column of week cards (scales to any number of weeks). */
-      .wr-switch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border-soft, var(--border)); }
-      .wr-nav { all: unset; box-sizing: border-box; cursor: pointer; width: 38px; height: 38px; border-radius: 11px; border: 1px solid var(--border); display: inline-flex; align-items: center; justify-content: center; color: var(--text); background: var(--surface); }
-      .wr-nav:hover { border-color: var(--primary); }
+      /* Month header: the month in large type with arrows either side, its status and tools under it. */
+      .wr .wr-head { padding: 22px 24px 0; overflow: hidden; }
+      .wr-head-top { display: flex; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+      .wr-kicker { font-size: 11px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: var(--primary); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .wr-kicker .wr-kicker-grp { color: var(--muted); letter-spacing: .04em; text-transform: none; font-weight: 700; font-size: 12px; }
+      .wr-kicker .wr-kicker-grp::before { content: ""; display: inline-block; width: 4px; height: 4px; border-radius: 50%; background: var(--border); margin: 0 8px 2px 0; vertical-align: middle; }
+      .wr-mnav { display: flex; align-items: center; gap: 12px; margin-top: 10px; min-width: 0; }
+      .wr-mnav-title { font-family: "Lexend", "Inter", sans-serif; font-size: 30px; font-weight: 600; letter-spacing: -.02em; line-height: 1.15; margin: 0; color: var(--text); min-width: 0; }
+      .wr-nav { all: unset; box-sizing: border-box; cursor: pointer; flex: 0 0 auto; width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--border); display: inline-flex; align-items: center; justify-content: center; color: var(--text); background: var(--surface); font-size: 13px; transition: border-color .15s, background .15s, color .15s; }
+      .wr-nav:hover { border-color: var(--primary); background: var(--primary); color: #fff; }
       .wr-nav:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-      .wr-nav[disabled] { opacity: .4; pointer-events: none; }
-      .wr-weekpick { position: relative; }
-      .wr-weekpick-btn { all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; gap: 10px; height: 38px; padding: 0 14px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface); font-weight: 700; font-size: 14px; min-width: 270px; }
-      .wr-weekpick-btn:hover, .wr-weekpick-btn[aria-expanded="true"] { border-color: var(--primary); }
-      .wr-weekpick-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-      .wr-weekpick-btn > i:first-child { color: var(--primary); }
-      .wr-weekpick-btn .wr-caret { margin-inline-start: auto; color: var(--muted); font-size: 11px; }
-      .wr-now { font-size: 11px; font-weight: 700; color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, transparent); padding: 2px 8px; border-radius: 99px; }
-      .wr-pop { position: absolute; top: calc(100% + 6px); inset-inline-start: 0; z-index: 60; width: min(430px, 90vw); background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 18px 44px rgba(15, 23, 42, .18); padding: 6px; }
-      .wr-pop-head { display: flex; gap: 4px; padding: 4px 4px 8px; border-bottom: 1px solid var(--border-soft, var(--border)); margin-bottom: 4px; }
-      .wr-pop-tab { all: unset; cursor: pointer; font-size: 12.5px; font-weight: 700; color: var(--muted); padding: 5px 10px; border-radius: 99px; }
-      .wr-pop-tab[aria-pressed="true"] { background: color-mix(in srgb, var(--primary) 12%, transparent); color: var(--primary); }
-      .wr-pop-list { list-style: none; margin: 0; padding: 0; max-height: 340px; overflow-y: auto; overscroll-behavior: contain; }
-      .wr-pop-item { all: unset; box-sizing: border-box; cursor: pointer; display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border-radius: 9px; font-size: 13.5px; }
-      .wr-pop-item:hover, .wr-pop-item:focus-visible { background: var(--surface-2); }
-      .wr-pop-item[aria-selected="true"] { background: color-mix(in srgb, var(--primary) 9%, transparent); font-weight: 700; }
-      .wr-pop-item .wr-chip { margin-inline-start: auto; }
-      .wr-pop-more { all: unset; box-sizing: border-box; cursor: pointer; display: block; width: 100%; text-align: center; padding: 9px; margin-top: 4px; border-top: 1px solid var(--border-soft, var(--border)); font-size: 12.5px; font-weight: 700; color: var(--primary); }
-      .wr-pop-empty { padding: 18px; text-align: center; color: var(--muted); font-size: 13px; }
+      .wr-nav[disabled] { opacity: .35; pointer-events: none; }
+      .wr-now { font-size: 11px; font-weight: 700; color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, transparent); padding: 3px 9px; border-radius: 99px; white-space: nowrap; }
+      .wr-mstate { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+      .wr-mclock { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); margin-top: 12px; font-variant-numeric: tabular-nums; }
+      .wr-mclock strong { color: var(--text); font-weight: 700; }
+      .wr-mclock-bar { width: 200px; max-width: 40vw; height: 6px; border-radius: 99px; background: var(--border-soft, var(--border)); overflow: hidden; }
+      .wr-mclock-bar > span { display: block; height: 100%; background: var(--primary); border-radius: 99px; }
+      .wr-tally { display: flex; gap: 8px; flex-wrap: wrap; }
+      .wr-tally > div { display: flex; flex-direction: column; align-items: flex-start; padding: 8px 14px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border-soft, var(--border)); min-width: 86px; }
+      .wr-tally b { font-family: "Lexend", "Inter", sans-serif; font-size: 20px; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
+      .wr-tally span { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+      .wr-tally > div.warn b { color: var(--warning, #b25e09); }
+      /* The month ribbon: every reporting month in one strip, each marked with its report's status. */
+      .wr-ribbon-wrap { margin: 20px -24px 0; padding: 14px 24px 14px; background: var(--surface-2); border-top: 1px solid var(--border-soft, var(--border)); }
+      .wr-ribbon { position: relative; display: flex; gap: 8px; overflow-x: auto; padding: 3px 3px 8px; scrollbar-width: thin; }
+      .wr-mtile { all: unset; box-sizing: border-box; cursor: pointer; position: relative; flex: 0 0 76px; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 9px 11px 10px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); transition: transform .15s, border-color .15s, box-shadow .15s; }
+      .wr-mtile:hover { border-color: var(--primary); transform: translateY(-1px); }
+      .wr-mtile:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+      .wr-mtile-m { font-family: "Lexend", "Inter", sans-serif; font-weight: 600; font-size: 15px; line-height: 1.15; }
+      .wr-mtile-y { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+      .wr-mtile-bar { align-self: stretch; height: 4px; border-radius: 99px; margin-top: 8px; background: var(--wr-st); }
+      .wr-mtile[aria-current="true"] { border: 2px solid var(--primary); padding: 8px 10px 9px; background: color-mix(in srgb, var(--primary) 7%, var(--surface)); box-shadow: 0 6px 16px color-mix(in srgb, var(--primary) 22%, transparent); }
+      .wr-mtile[aria-current="true"] .wr-mtile-m { color: var(--primary-dark, #215E5A); }
+      .wr-mtile-now { position: absolute; top: 9px; inset-inline-end: 9px; width: 7px; height: 7px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 20%, transparent); }
+      .wr-mtile.wr-more-tile { flex: 0 0 auto; align-items: center; justify-content: center; color: var(--primary); font-weight: 700; font-size: 12.5px; border-style: dashed; padding: 0 14px; }
+      .wr-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-top: 6px; font-size: 11.5px; color: var(--muted); }
+      .wr-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+      .wr-legend i { width: 14px; height: 4px; border-radius: 99px; background: var(--wr-st); display: inline-block; }
+      .wr-legend .wr-legend-note { margin-inline-start: auto; }
+      .wr [data-s="reviewed"] { --wr-st: var(--success, #1d7a43); }
+      .wr [data-s="submitted"], .wr [data-s="under_review"] { --wr-st: var(--info, #2563a8); }
+      .wr [data-s="changes_requested"] { --wr-st: var(--warning, #b25e09); }
+      .wr [data-s="missing"] { --wr-st: var(--danger, #b42318); }
+      .wr [data-s="draft"], .wr [data-s="none"] { --wr-st: #A7B3B1; }
+      .wr .wr-mtile[data-s="draft"] .wr-mtile-bar, .wr .wr-mtile[data-s="none"] .wr-mtile-bar, .wr .wr-legend [data-s="draft"] i { background: transparent; box-shadow: inset 0 0 0 1.5px var(--wr-st); }
+      .wr-mnav.sm .wr-mnav-title { font-size: 21px; min-width: 170px; text-align: center; }
 
       /* Content + side column (like a pull request: content left, status/review/history right). */
       .wr-split { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: start; }
@@ -153,7 +177,8 @@
       .wr-count { font-size: 11.5px; color: var(--muted); text-align: end; }
       .wr-count.over { color: var(--danger, #b42318); font-weight: 700; }
       .wr-banner { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border-radius: 14px; font-size: 13.5px; line-height: 1.55; }
-      .wr-banner i { margin-top: 3px; }
+      .wr-banner > i:first-child { flex: 0 0 30px; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.75); font-size: 13px; margin-top: -4px; }
+      .wr-banner > div { padding-top: 1px; }
       .wr-banner.warn { background: var(--warning-bg, #fff4e0); color: var(--warning, #8a4a06); }
       .wr-banner.info { background: var(--info-bg, #e8f1fb); color: var(--info, #1f4f86); }
       .wr-banner.ok { background: var(--success-bg, #e7f6ec); color: var(--success, #1d6b3c); }
@@ -206,11 +231,17 @@
 
       /* the document */
       .wr-doc { display: flex; flex-direction: column; gap: 18px; }
-      .wr-doc-cover { border-radius: var(--radius-lg, 22px); padding: 22px 24px; background: linear-gradient(135deg, color-mix(in srgb, var(--primary) 92%, #000) 0%, var(--primary) 100%); color: #fff; }
-      .wr-doc-cover .wr-eyebrow { font-size: 11.5px; letter-spacing: .12em; text-transform: uppercase; opacity: .85; font-weight: 700; }
-      .wr-doc-cover h2 { margin: 6px 0 4px; font-size: 22px; color: #fff; }
-      .wr-doc-cover .wr-meta { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; opacity: .95; margin-top: 8px; }
-      .wr-doc-cover .wr-chip { background: rgba(255,255,255,.18); color: #fff; border-color: rgba(255,255,255,.35); }
+      .wr-doc-cover { position: relative; overflow: hidden; border-radius: var(--radius-lg, 22px); padding: 24px 28px 22px; color: #fff; background: radial-gradient(120% 140% at 100% 0%, rgba(77, 151, 148, .55) 0%, transparent 55%), linear-gradient(155deg, #173F3C 0%, #215E5A 55%, #2E7D78 100%); }
+      .wr-cover-num { position: absolute; inset-inline-end: 14px; bottom: -40px; font-family: "Lexend", "Inter", sans-serif; font-size: 170px; font-weight: 600; line-height: 1; letter-spacing: -.04em; color: rgba(255,255,255,.07); pointer-events: none; user-select: none; }
+      .wr-cover-top { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+      .wr-doc-cover .wr-eyebrow { font-size: 11px; letter-spacing: .16em; text-transform: uppercase; opacity: .8; font-weight: 700; }
+      .wr-doc-cover h2 { position: relative; margin: 10px 0 2px; font-family: "Lexend", "Inter", sans-serif; font-size: 30px; font-weight: 600; letter-spacing: -.02em; line-height: 1.15; color: #fff; }
+      .wr-cover-by { position: relative; font-size: 14.5px; opacity: .9; }
+      .wr-cover-by strong { font-weight: 700; opacity: 1; }
+      .wr-cover-meta { position: relative; display: flex; flex-wrap: wrap; gap: 12px 36px; margin: 18px 0 0; padding-top: 16px; border-top: 1px solid rgba(255,255,255,.18); }
+      .wr-cover-meta dt { font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; opacity: .7; font-weight: 700; }
+      .wr-cover-meta dd { margin: 3px 0 0; font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
+      .wr-doc-cover .wr-chip { background: rgba(255,255,255,.14); color: #fff; border-color: rgba(255,255,255,.3); }
       .wr-doc-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
       .wr-doc-section { break-inside: avoid; }
       .wr-doc-text { white-space: pre-wrap; unicode-bidi: plaintext; line-height: 1.65; font-size: 14px; overflow-wrap: anywhere; }
@@ -222,7 +253,17 @@
       .wr-doc-block { padding: 18px 22px; border-top: 1px solid var(--border-soft, var(--border)); min-width: 0; }
       .wr-doc-block:first-child { border-top: 0; }
       .wr-doc-block h4 { margin: 0 0 8px; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); display: flex; align-items: center; gap: 8px; }
-      .wr-doc-block h4 i { color: var(--primary); font-size: 13px; }
+      .wr-doc-block h4 i { color: var(--primary); font-size: 12px; width: 26px; height: 26px; border-radius: 8px; display: inline-grid; place-items: center; background: color-mix(in srgb, var(--primary) 10%, transparent); flex: 0 0 26px; }
+      .wr-doc-block.wr-lead { padding: 22px 24px 20px; }
+      .wr-doc-block.wr-lead .wr-doc-text { font-size: 15.5px; line-height: 1.7; border-inline-start: 3px solid var(--primary); padding-inline-start: 14px; }
+      .wr-doc-block.wr-callout { background: color-mix(in srgb, var(--primary) 5%, var(--surface)); }
+      .wr-doc-block .wr-doc-text { padding-inline-start: 34px; }
+      /* Editor: how much of the report is written. */
+      .wr-meter { display: flex; align-items: center; gap: 12px; font-size: 12.5px; color: var(--muted); margin: -2px 0 16px; font-variant-numeric: tabular-nums; }
+      .wr-meter-segs { display: flex; gap: 4px; }
+      .wr-meter-segs i { width: 22px; height: 5px; border-radius: 99px; background: var(--border); transition: background .2s; }
+      .wr-meter-segs i.on { background: var(--primary); }
+      .wr-meter strong { color: var(--text); }
       .wr-doc-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--border-soft, var(--border)); }
       .wr-doc-cols > .wr-doc-block { border-top: 0; }
       .wr-doc-cols > .wr-doc-block:nth-child(n+3) { border-top: 1px solid var(--border-soft, var(--border)); }
@@ -233,7 +274,7 @@
       @media (max-width: 1180px) { .wr-split { grid-template-columns: 1fr; } .wr-split > aside { position: static; } }
       @media (max-width: 1100px) { .wr-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } .wr-filters { grid-template-columns: 1fr 1fr; } }
       @media (max-width: 900px) { .wr-doc-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wr-form-grid, .wr-attach-grid, .wr-doc-cols { grid-template-columns: 1fr; } .wr-doc-cols > .wr-doc-block { border-inline-end: 0 !important; } .wr-doc-cols > .wr-doc-block:nth-child(n+2) { border-top: 1px solid var(--border-soft, var(--border)); } }
-      @media (max-width: 560px) { .wr-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wr-filters { grid-template-columns: 1fr; } .wr-card { padding: 16px; } .wr-doc-block { padding: 14px 16px; } .wr-sticky { margin: 6px -16px -16px; padding: 12px 16px; } .wr-gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wr-table .wr-hide-sm { display: none; } .wr-weekpick { flex: 1 1 0; min-width: 0; } .wr-weekpick-btn { width: 100%; min-width: 0; padding: 0 10px; } .wr-weekpick-btn > span:not(.wr-now) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .wr-weekpick-btn .wr-now { display: none; } [data-r="weekstate"] { flex-basis: 100%; } }
+      @media (max-width: 560px) { .wr-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wr-filters { grid-template-columns: 1fr; } .wr-card { padding: 16px; } .wr-doc-block { padding: 14px 16px; } .wr-sticky { margin: 6px -16px -16px; padding: 12px 16px; } .wr-gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wr-table .wr-hide-sm { display: none; } .wr .wr-head { padding: 18px 16px 0; } .wr-ribbon-wrap { margin: 16px -16px 0; padding: 12px 16px; } .wr-mnav-title { font-size: 23px; } .wr-mnav.sm .wr-mnav-title { font-size: 18px; min-width: 0; } .wr-doc-cover { padding: 20px 18px 18px; } .wr-doc-cover h2 { font-size: 24px; } .wr-cover-num { font-size: 120px; bottom: -28px; } .wr-doc-block .wr-doc-text { padding-inline-start: 0; } .wr-tally > div { min-width: 0; padding: 6px 10px; } .wr-legend .wr-legend-note { margin-inline-start: 0; flex-basis: 100%; } }
     `;
     document.head.appendChild(st);
   }
@@ -411,34 +452,39 @@
       const v = (d.content && d.content[k]) || "";
       return v.trim() ? `<div class="wr-doc-text" dir="auto">${esc(v)}</div>` : `<div class="wr-doc-text empty">Not filled in</div>`;
     };
-    const block = (k, icon, label) => `<div class="wr-doc-block"><h4><i class="fa ${icon}" aria-hidden="true"></i>${esc(label)}</h4>${text(k)}</div>`;
+    const block = (k, icon, label, cls = "") => `<div class="wr-doc-block${cls ? ` ${cls}` : ""}"><h4><i class="fa ${icon}" aria-hidden="true"></i>${esc(label)}</h4>${text(k)}</div>`;
     const photos = d.photos || [];
     const docs = d.documents || [];
     const latest = d.live || !d.latestVersion || d.version === d.latestVersion;
     const statusLine = latest && d.status === "reviewed" ? `Reviewed${d.reviewedByName ? ` by ${esc(d.reviewedByName)}` : ""}${d.reviewedAt ? `, ${esc(stamp(d.reviewedAt))}` : ""}` : "";
+    const unit = unitOf(d.weekStart);
+    const monthNo = unit === "month" && d.weekStart ? String(d.weekStart).slice(5, 7) : "";
     return `<div class="wr-doc">
       <header class="wr-doc-cover">
-        <div class="wr-eyebrow">${unitOf(d.weekStart) === "month" ? "Monthly" : "Weekly"} Training Report</div>
-        <h2 dir="auto">${esc(d.authorName || "")}</h2>
-        <div class="wr-row">${chip(d.live ? d.status || "draft" : d.version < d.latestVersion ? "submitted" : d.status)}${d.version ? `<span class="wr-chip neutral" style="background:rgba(255,255,255,.18);color:#fff;border-color:rgba(255,255,255,.35);">Version ${num(d.version)}${d.latestVersion > d.version ? ` of ${num(d.latestVersion)}` : ""}</span>` : ""}</div>
-        <div class="wr-meta">
-          <span><i class="fa fa-calendar-week" aria-hidden="true"></i> ${esc(d.weekLabel || "")}</span>
-          ${d.groupName ? `<span><i class="fa fa-people-group" aria-hidden="true"></i> <span dir="auto">${esc(d.groupName)}</span></span>` : ""}
-          ${d.memberCode ? `<span><i class="fa fa-id-badge" aria-hidden="true"></i> ${esc(d.memberCode)}</span>` : ""}
-          ${d.submittedAt ? `<span><i class="fa fa-paper-plane" aria-hidden="true"></i> Submitted ${esc(stamp(d.submittedAt))}</span>` : ""}
-          ${statusLine ? `<span><i class="fa fa-circle-check" aria-hidden="true"></i> ${statusLine}</span>` : ""}
+        ${monthNo ? `<span class="wr-cover-num" aria-hidden="true">${monthNo}</span>` : ""}
+        <div class="wr-cover-top">
+          <div class="wr-eyebrow">${unit === "month" ? "Monthly" : "Weekly"} training report</div>
+          <div class="wr-row" style="gap:6px;">${chip(d.live ? d.status || "draft" : d.version < d.latestVersion ? "submitted" : d.status)}${d.version ? `<span class="wr-chip neutral">Version ${num(d.version)}${d.latestVersion > d.version ? ` of ${num(d.latestVersion)}` : ""}</span>` : ""}</div>
         </div>
+        <h2 dir="auto">${esc(d.weekLabel || "")}</h2>
+        ${d.authorName ? `<div class="wr-cover-by">by <strong dir="auto">${esc(d.authorName)}</strong></div>` : ""}
+        <dl class="wr-cover-meta">
+          ${d.groupName ? `<div><dt>Group</dt><dd dir="auto">${esc(d.groupName)}</dd></div>` : ""}
+          ${d.memberCode ? `<div><dt>Member code</dt><dd>${esc(d.memberCode)}</dd></div>` : ""}
+          <div><dt>Submitted</dt><dd>${d.submittedAt ? esc(stamp(d.submittedAt)) : "Not yet"}</dd></div>
+          ${statusLine ? `<div><dt>Review</dt><dd>${statusLine}</dd></div>` : ""}
+        </dl>
       </header>
       ${d.reviewComment && latest && ["reviewed", "changes_requested"].includes(d.status) ? `<div class="wr-banner ${d.status === "changes_requested" ? "warn" : "ok"}"><i class="fa fa-comment-dots" aria-hidden="true"></i><div><strong>Master Trainer's comment</strong><div class="wr-quote" dir="auto">${esc(d.reviewComment)}</div></div></div>` : ""}
       <section class="wr-card wr-doc-body wr-doc-section">
-        ${block("summary", "fa-align-left", `Summary of the ${unitOf(d.weekStart)}`)}
+        ${block("summary", "fa-align-left", `Summary of the ${unitOf(d.weekStart)}`, "wr-lead")}
         <div class="wr-doc-cols">
           ${block("activitiesText", "fa-person-chalkboard", "Activities and how they went")}
           ${block("outcomes", "fa-trophy", "Outcomes and achievements")}
           ${block("challenges", "fa-triangle-exclamation", "Challenges")}
           ${block("nextWeekPlan", "fa-route", `Plan for next ${unitOf(d.weekStart)}`)}
         </div>
-        ${block("followUp", "fa-hand-holding-heart", "Follow-up or support needed")}
+        ${block("followUp", "fa-hand-holding-heart", "Follow-up or support needed", "wr-callout")}
       </section>
       ${withAutomatic ? automaticHtml(d.automatic, { live: d.live }) : ""}
       <section class="wr-card"><h3><i class="fa fa-paperclip" aria-hidden="true"></i>Photos and files <span class="wr-muted" style="font-weight:600;">(${num(photos.length + docs.length)})</span></h3>
@@ -466,14 +512,20 @@
   function mountTot(el, opts = {}) {
     injectCss();
     const c = client(opts);
-    // items: every loaded week, newest first. Weeks load a year at a time.
+    // items: every loaded month, newest first. Months load 52 at a time.
     const PAGE = 52;
-    const st = { items: [], pages: 1, loaded: 0, ctx: null, counts: null, week: null, data: null, dirty: false, saving: false, popFilter: "all" };
+    const st = { items: [], pages: 1, loaded: 0, ctx: null, counts: null, week: null, data: null, dirty: false, saving: false };
     el.innerHTML = `<div class="wr">
-      <div class="wr-card">
-        <div class="wr-row"><div class="wr-grow"><h3 style="margin:0 0 4px;"><i class="fa fa-file-signature" aria-hidden="true"></i>My monthly reports</h3>
-          <div class="wr-muted" data-r="intro">One report per month (from the 1st to the last day), sent to your Master Trainer.</div></div><div class="wr-row" data-r="counts"></div></div>
-        <div class="wr-switch" data-r="switch"><div class="wr-skel" style="width:320px;"></div></div>
+      <div class="wr-card wr-head">
+        <div class="wr-head-top">
+          <div class="wr-grow" style="min-width:260px;">
+            <div class="wr-kicker"><i class="fa fa-file-signature" aria-hidden="true"></i>My monthly report<span class="wr-kicker-grp" data-r="grp" hidden></span></div>
+            <div data-r="switch"><div class="wr-skel" style="width:300px;height:30px;margin-top:12px;"></div></div>
+          </div>
+          <div class="wr-tally" data-r="counts"></div>
+        </div>
+        <div class="wr-banner warn" data-r="intro" style="margin-top:14px;" hidden></div>
+        <div class="wr-ribbon-wrap" data-r="ribbon"><div class="wr-skel" style="height:56px;"></div></div>
       </div>
       <div data-r="main"><div class="wr-card"><div class="wr-skel"></div><div class="wr-skel"></div></div></div>
     </div>`;
@@ -504,13 +556,15 @@
         st.items = [];
         st.loaded = 0;
         await loadMore();
-        // An older week (e.g. opened from a notification) may be on a later page.
+        // An older month (e.g. opened from a notification) may be on a later page.
         while (selectWeek && indexOf(selectWeek) < 0 && hasMore()) await loadMore();
       } catch (e) {
-        $("switch").innerHTML = `<div class="wr-banner danger wr-grow"><i class="fa fa-circle-exclamation"></i><div>${esc(e.message)}</div></div>`;
+        $("switch").innerHTML = `<div class="wr-banner danger" style="margin-top:12px;"><i class="fa fa-circle-exclamation"></i><div>${esc(e.message)}</div></div>`;
+        $("ribbon").hidden = true;
         return;
       }
-      if (!st.ctx.hasGroup) $("intro").textContent = "You aren't in a Group yet, so there is no Master Trainer to send a report to. Ask your administrator.";
+      if (!st.ctx.hasGroup) { $("intro").hidden = false; $("intro").innerHTML = `<i class="fa fa-circle-info" aria-hidden="true"></i><div>You aren't in a Group yet, so there is no Master Trainer to send a report to. Ask your administrator.</div>`; }
+      if (st.ctx.groupName) { $("grp").hidden = false; $("grp").textContent = st.ctx.groupName; $("grp").dir = "auto"; }
       renderCounts();
       const pick = selectWeek || st.week || (st.items[0] && st.items[0].weekStart);
       renderSwitcher(pick);
@@ -520,63 +574,79 @@
 
     function renderCounts() {
       const k = st.counts;
-      $("counts").innerHTML = `${chip("submitted").replace("Submitted", `${num(k.submitted)} submitted`)} ${chip("reviewed").replace("Reviewed", `${num(k.reviewed)} reviewed`)}${k.changesRequested ? ` ${chip("changes_requested").replace("Changes requested", `${num(k.changesRequested)} to correct`)}` : ""}`;
+      $("counts").innerHTML = `<div><b>${num(k.submitted)}</b><span>Submitted</span></div><div><b>${num(k.reviewed)}</b><span>Reviewed</span></div>${k.changesRequested ? `<div class="warn"><b>${num(k.changesRequested)}</b><span>To correct</span></div>` : ""}`;
     }
 
-    // One control for any number of weeks: older / week picker / newer.
+    const utc = (s) => new Date(`${String(s).slice(0, 10)}T00:00:00Z`);
+    const fmt = (s, o) => utc(s).toLocaleDateString("en-GB", { ...o, timeZone: "UTC" }).replace("Sept", "Sep");
+    // "1 – 31 Dec 2026", plus how far into the month we are when it's the current one.
+    function clockHtml(w) {
+      if (!w.weekEnd) return "";
+      const range = `${fmt(w.weekStart, { day: "numeric", month: "short" })} &ndash; ${fmt(w.weekEnd, { day: "numeric", month: "short", year: "numeric" })}`;
+      if (!w.isCurrent || !st.ctx.today) return `<div class="wr-mclock"><span><i class="fa fa-calendar" aria-hidden="true"></i> ${range}</span><span>${w.weekStart < st.ctx.currentWeek ? "Month closed" : ""}</span></div>`;
+      const dayN = Number(String(st.ctx.today).slice(8, 10));
+      const total = Number(String(w.weekEnd).slice(8, 10)) || 30;
+      const left = Math.max(0, total - dayN);
+      return `<div class="wr-mclock"><span><i class="fa fa-calendar" aria-hidden="true"></i> ${range}</span>
+        <span class="wr-mclock-bar" role="img" aria-label="Day ${dayN} of ${total}"><span style="width:${Math.round((dayN / total) * 100)}%"></span></span>
+        <span><strong>Day ${dayN}</strong> of ${total} &middot; ${left ? `${plural(left, "day")} left` : "last day of the month"}</span></div>`;
+    }
+
+    // The month in large type with arrows either side; its status and tools under it.
     function renderSwitcher(week) {
       const i = Math.max(0, indexOf(week));
       const w = st.items[i];
-      if (!w) { $("switch").innerHTML = `<span class="wr-muted">No months yet.</span>`; return; }
+      if (!w) { $("switch").innerHTML = `<p class="wr-muted" style="margin:12px 0 0;">No months yet.</p>`; $("ribbon").hidden = true; return; }
       $("switch").innerHTML = `
-        <button type="button" class="wr-nav" data-nav="1" aria-label="Previous month" title="Previous month" ${i >= st.items.length - 1 && !hasMore() ? "disabled" : ""}><i class="fa fa-chevron-left" aria-hidden="true"></i></button>
-        <div class="wr-weekpick">
-          <button type="button" class="wr-weekpick-btn" data-r="pick" aria-haspopup="listbox" aria-expanded="false"><i class="fa fa-calendar-week" aria-hidden="true"></i><span>${esc(w.label)}</span>${w.isCurrent ? `<span class="wr-now">This month</span>` : ""}<i class="fa fa-chevron-down wr-caret" aria-hidden="true"></i></button>
-          <div class="wr-pop" data-r="pop" hidden></div>
+        <div class="wr-mnav">
+          <button type="button" class="wr-nav" data-nav="1" aria-label="Previous month" title="Previous month" ${i >= st.items.length - 1 && !hasMore() ? "disabled" : ""}><i class="fa fa-chevron-left" aria-hidden="true"></i></button>
+          <h2 class="wr-mnav-title" aria-live="polite">${esc(w.label)}</h2>
+          <button type="button" class="wr-nav" data-nav="-1" aria-label="Next month" title="Next month" ${i <= 0 ? "disabled" : ""}><i class="fa fa-chevron-right" aria-hidden="true"></i></button>
+          ${w.isCurrent ? `<span class="wr-now">This month</span>` : ""}
         </div>
-        <button type="button" class="wr-nav" data-nav="-1" aria-label="Next month" title="Next month" ${i <= 0 ? "disabled" : ""}><i class="fa fa-chevron-right" aria-hidden="true"></i></button>
-        <span class="wr-row" data-r="weekstate">${chip(statusOf(w))}</span>
-        <span class="wr-grow"></span>
-        <span class="wr-row" data-r="weektools"></span>`;
-      $("switch").querySelectorAll("[data-nav]").forEach((b) => b.addEventListener("click", async () => {
-        let j = indexOf(st.week) + Number(b.dataset.nav);
-        if (j >= st.items.length && hasMore()) { b.disabled = true; await loadMore(); }
-        j = Math.min(Math.max(j, 0), st.items.length - 1);
-        if (st.items[j]) openWeek(st.items[j].weekStart);
-      }));
-      $("pick").addEventListener("click", () => togglePop());
+        <div class="wr-mstate"><span class="wr-row" data-r="weekstate">${chip(statusOf(w))}</span><span class="wr-grow"></span><span class="wr-row" data-r="weektools"></span></div>
+        ${clockHtml(w)}`;
+      $("switch").querySelectorAll("[data-nav]").forEach((b) => b.addEventListener("click", () => step(Number(b.dataset.nav))));
+      renderRibbon();
+    }
+    async function step(dir) {
+      let j = indexOf(st.week) + dir;
+      if (j >= st.items.length && hasMore()) await loadMore();
+      j = Math.min(Math.max(j, 0), st.items.length - 1);
+      if (st.items[j] && st.items[j].weekStart !== st.week) openWeek(st.items[j].weekStart);
     }
 
-    function popItems() {
-      const todo = (w) => ["missing", "changes_requested", "draft", "none"].includes(statusOf(w));
-      const list = st.popFilter === "todo" ? st.items.filter(todo) : st.items;
-      return list.length
-        ? `<ul class="wr-pop-list" role="listbox" aria-label="Weeks">${list.map((w) => `<li><button type="button" class="wr-pop-item" role="option" data-week="${esc(w.weekStart)}" aria-selected="${w.weekStart === st.week}">
-            <span>${esc(w.label)}</span>${w.isCurrent ? `<span class="wr-now">This month</span>` : ""}${chip(statusOf(w))}</button></li>`).join("")}</ul>`
-        : `<div class="wr-pop-empty">${st.popFilter === "todo" ? "Nothing to do. Every month is submitted." : "No months."}</div>`;
+    // Every month in one strip, oldest on the left, each marked with its status.
+    function renderRibbon() {
+      const box = $("ribbon");
+      box.hidden = false;
+      const list = st.items.slice().reverse();
+      const seen = new Set(list.map(statusOf));
+      const LEG = [["reviewed", "Reviewed"], ["submitted", "Submitted"], ["changes_requested", "Changes requested"], ["draft", "Draft"], ["missing", "Not submitted"]];
+      if (seen.has("under_review")) seen.add("submitted");
+      box.innerHTML = `<div class="wr-ribbon" role="toolbar" aria-label="Months">
+          ${hasMore() ? `<button type="button" class="wr-mtile wr-more-tile" data-more><i class="fa fa-chevron-left" aria-hidden="true"></i>&nbsp;Older</button>` : ""}
+          ${list.map((w) => {
+            const s = statusOf(w);
+            const top = w.period === "week" ? fmt(w.weekStart, { day: "numeric", month: "short" }) : utc(w.weekStart).toLocaleDateString("en-US", { month: "short", timeZone: "UTC" });
+            const label = `${w.label}: ${(STATUS[s] || STATUS.none).label}`;
+            return `<button type="button" class="wr-mtile" data-week="${esc(w.weekStart)}" data-s="${esc(s)}" aria-current="${w.weekStart === st.week}" aria-label="${esc(label)}" title="${esc(label)}">${w.isCurrent ? `<span class="wr-mtile-now" aria-hidden="true"></span>` : ""}<span class="wr-mtile-m">${esc(top)}</span><span class="wr-mtile-y">${utc(w.weekStart).getUTCFullYear()}</span><span class="wr-mtile-bar" aria-hidden="true"></span></button>`;
+          }).join("")}
+        </div>
+        <div class="wr-legend">${LEG.filter(([k]) => seen.has(k)).map(([k, l]) => `<span data-s="${k}"><i></i>${l}</span>`).join("")}<span class="wr-legend-note">One report per month, sent to your Master Trainer</span></div>`;
+      const rb = box.querySelector(".wr-ribbon");
+      box.querySelectorAll("[data-week]").forEach((b) => b.addEventListener("click", () => openWeek(b.dataset.week)));
+      const more = box.querySelector("[data-more]");
+      if (more) more.addEventListener("click", async () => { more.disabled = true; const x = rb.scrollWidth - rb.scrollLeft; await loadMore(); renderRibbon(); const r2 = $("ribbon").querySelector(".wr-ribbon"); r2.scrollLeft = r2.scrollWidth - x; });
+      rb.addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+        e.preventDefault();
+        const rtl = getComputedStyle(rb).direction === "rtl";
+        step((e.key === "ArrowLeft") !== rtl ? 1 : -1).then(() => { const cur = $("ribbon").querySelector('[aria-current="true"]'); if (cur) cur.focus(); });
+      });
+      const cur = rb.querySelector('[aria-current="true"]');
+      if (cur) rb.scrollLeft = cur.offsetLeft - rb.clientWidth / 2 + cur.offsetWidth / 2;
     }
-    function togglePop(force) {
-      const pop = $("pop");
-      const btn = $("pick");
-      if (!pop) return;
-      const open = force != null ? force : pop.hidden;
-      pop.hidden = !open;
-      btn.setAttribute("aria-expanded", String(open));
-      if (!open) return;
-      const draw = () => {
-        pop.innerHTML = `<div class="wr-pop-head"><button type="button" class="wr-pop-tab" data-f="all" aria-pressed="${st.popFilter === "all"}">All months</button><button type="button" class="wr-pop-tab" data-f="todo" aria-pressed="${st.popFilter === "todo"}">Needs action</button></div>
-          ${popItems()}${hasMore() ? `<button type="button" class="wr-pop-more" data-more>Show older months</button>` : ""}`;
-        pop.querySelectorAll("[data-f]").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); st.popFilter = b.dataset.f; draw(); }));
-        pop.querySelectorAll("[data-week]").forEach((b) => b.addEventListener("click", () => { togglePop(false); openWeek(b.dataset.week); }));
-        const more = pop.querySelector("[data-more]");
-        if (more) more.addEventListener("click", async (e) => { e.stopPropagation(); more.disabled = true; await loadMore(); draw(); });
-        const sel = pop.querySelector('[aria-selected="true"]');
-        if (sel) sel.scrollIntoView({ block: "nearest" });
-      };
-      draw();
-    }
-    document.addEventListener("click", (e) => { const p = $("pop"); if (p && !p.hidden && !e.target.closest(".wr-weekpick")) togglePop(false); });
-    document.addEventListener("keydown", (e) => { const p = $("pop"); if (e.key === "Escape" && p && !p.hidden) { togglePop(false); $("pick").focus(); } });
 
     async function openWeek(week, { quiet = false, version = null } = {}) {
       if (st.dirty && week !== st.week && !(await confirmBox({ title: "Leave without saving?", html: "You have changes that aren't saved yet. They will be lost.", ok: "Leave", tone: "danger" }))) return;
@@ -635,6 +705,7 @@
         ${r && r.status === "changes_requested" ? `<div class="wr-banner warn"><i class="fa fa-rotate-left"></i><div><strong>Your Master Trainer asked for changes${r.reviewedByName ? ` (${esc(r.reviewedByName)})` : ""}</strong><div class="wr-quote" dir="auto">${esc(r.reviewComment || "")}</div><div style="margin-top:6px;">Correct the report and submit it again. Version ${num(r.version)} stays in the history.</div></div></div>` : ""}
         <form class="wr-card" data-r="form" novalidate>
           <h3><i class="fa fa-pen-to-square" aria-hidden="true"></i>Your report</h3>
+          <div class="wr-meter" data-r="meter"></div>
           <div class="wr-form-grid">
           ${FIELDS.map((f) => `<div class="wr-field${f.wide ? " wr-wide" : ""}"><label for="wr-${f.key}">${esc(f.label)}${f.key === "summary" ? ` <span style="color:var(--danger,#b42318);">*</span>` : ""}</label>
             <span class="wr-muted" id="wr-${f.key}-h">${esc(f.hint)}</span>
@@ -692,6 +763,11 @@
       if (s && on) s.innerHTML = `<span class="wr-dirty"><i class="fa fa-circle" style="font-size:8px;"></i> Unsaved changes</span>`;
     }
     function counters() {
+      const m = $("meter");
+      if (m) {
+        const done = FIELDS.filter((f) => { const t = el.querySelector(`#wr-${f.key}`); return t && t.value.trim(); }).length;
+        m.innerHTML = `<span class="wr-meter-segs" aria-hidden="true">${FIELDS.map((f, i) => `<i class="${i < done ? "on" : ""}"></i>`).join("")}</span><span><strong>${done} of ${FIELDS.length}</strong> sections written${done === FIELDS.length ? " &middot; ready to submit" : ""}</span>`;
+      }
       for (const f of FIELDS) {
         const t = el.querySelector(`#wr-${f.key}`);
         const n = el.querySelector(`[data-count="${f.key}"]`);
@@ -846,9 +922,9 @@
     $("list").innerHTML = `
       <div class="wr-card"><div class="wr-row"><div class="wr-grow"><h3 style="margin:0 0 4px;"><i class="fa fa-file-signature" aria-hidden="true"></i>Trainer monthly reports</h3>
         <div class="wr-muted">Reports your ToTs submit each month (from the 1st to the last day). Drafts stay private until they're submitted.</div></div>
-        <div class="wr-row"><button type="button" class="wr-btn sm" data-wk="-1" aria-label="Previous month"><i class="fa fa-chevron-left"></i></button>
-        <strong data-r="wklabel" style="min-width:150px;text-align:center;">&nbsp;</strong>
-        <button type="button" class="wr-btn sm" data-wk="1" aria-label="Next month"><i class="fa fa-chevron-right"></i></button></div></div></div>
+        <div class="wr-mnav sm" style="margin:0;"><button type="button" class="wr-nav" data-wk="-1" aria-label="Previous month" title="Previous month"><i class="fa fa-chevron-left" aria-hidden="true"></i></button>
+        <h2 class="wr-mnav-title" data-r="wklabel" aria-live="polite">&nbsp;</h2>
+        <button type="button" class="wr-nav" data-wk="1" aria-label="Next month" title="Next month"><i class="fa fa-chevron-right" aria-hidden="true"></i></button></div></div></div>
       <div class="wr-kpis" data-r="kpis"></div>
       <section class="wr-card"><h3><i class="fa fa-users" aria-hidden="true"></i>This month, trainer by trainer</h3><div data-r="trainers"><div class="wr-skel"></div></div></section>
       <section class="wr-card"><h3><i class="fa fa-box-archive" aria-hidden="true"></i>All submitted reports</h3>
