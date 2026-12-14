@@ -3860,6 +3860,7 @@
                     <li><a data-section="needs-attention" href="#needs-attention"><i class="fa fa-triangle-exclamation"></i>Needs Attention</a></li>
                     <li><a data-section="analytics" href="#analytics"><i class="fa fa-chart-column"></i>Analytics</a></li>
                     <li><a data-section="milestones" href="#milestones"><i class="fa fa-flag-checkered"></i>Milestones</a></li>
+                    <li><a data-section="program-plan" href="#program-plan"><i class="fa fa-route"></i>Program Plan</a></li>
                     <li><a data-section="reports" href="#reports"><i class="fa fa-file-lines"></i>Monthly Reports</a></li>
                     <li><a data-section="cvs" href="#cvs"><i class="fa fa-id-card-clip"></i>Team CVs</a></li>
                 </ul>
@@ -4861,6 +4862,12 @@
             <!-- ============================================================= -->
             <!-- MILESTONES (group-wide, read-only)                             -->
             <!-- ============================================================= -->
+            <!-- PROGRAM PLAN (migration 053): each year's requirements + progress.
+                 Rendered by scripts/program-plan.js from /api/master-trainer/program-plan. -->
+            <section class="dash-section" id="section-program-plan" data-title="Program Plan" data-eyebrow="Insights">
+                <div id="programPlanRoot"></div>
+            </section>
+
             <section class="dash-section" id="section-milestones" data-title="Milestones" data-eyebrow="Insights">
                 <!-- Rendered by scripts/mt-milestones.js from
                      GET /api/master-trainer/milestones (src/utils/mtMilestones.js). -->
@@ -5201,6 +5208,7 @@
     <script src="scripts/hours-by-group.js?v=20261213"></script>
     <script src="scripts/mt-analytics.js?v=20270120"></script>
     <script src="scripts/mt-milestones.js?v=20261211"></script>
+    <script src="scripts/program-plan.js?v=20270121"></script>
     <script src="scripts/mt-needs-attention.js?v=20261213"></script>
     <script src="scripts/weekly-reports.js?v=20261213"></script>
     <script src="scripts/assignments-v2.js?v=20270119"></script>
@@ -5402,7 +5410,7 @@
 
         // ---- Section switching --------------------------------------------
 
-        const SECTION_IDS = ["dashboard", "library", "group", "tots", "trainees", "calendar", "chat", "meetings", "materials", "documents", "trainer-space", "trainer-reports", "activity", "assignments", "needs-attention", "analytics", "milestones", "reports", "cvs", "settings"];
+        const SECTION_IDS = ["dashboard", "library", "group", "tots", "trainees", "calendar", "chat", "meetings", "materials", "documents", "trainer-space", "trainer-reports", "activity", "assignments", "needs-attention", "analytics", "milestones", "program-plan", "reports", "cvs", "settings"];
 
         const SECTION_LOADERS = {
             library: () => loadLibrary(),
@@ -5422,6 +5430,7 @@
             "needs-attention": () => loadNeedsAttention(),
             analytics: () => initAnalytics(),
             milestones: () => loadGroupMilestones(),
+            "program-plan": () => loadProgramPlan(),
             reports: () => initReportsSection(),
             cvs: () => renderTeamCvs(),
         };
@@ -5429,6 +5438,13 @@
 
         function showSection(name) {
             if (!SECTION_IDS.includes(name)) name = "dashboard";
+            // Leaving the Program Plan with a year not saved: ask first.
+            if (name !== "program-plan" && programPlanUi && programPlanUi.hasUnsavedChanges()
+                && document.getElementById("section-program-plan").classList.contains("active-section")
+                && !window.confirm("The Program Plan has changes that aren't saved. Leave without saving?")) {
+                if (window.location.hash.slice(1) !== "program-plan") history.replaceState(null, "", "#program-plan");
+                return;
+            }
 
             SECTION_IDS.forEach((id) => {
                 const el = document.getElementById("section-" + id);
@@ -6740,6 +6756,14 @@
         ${summary}
         ${specialization}
       `;
+        }
+
+        // ---- Program Plan (migration 053) -------------------------------------
+        // scripts/program-plan.js renders the whole section.
+        var programPlanUi = null; // var: showSection() may run before this line
+        function loadProgramPlan() {
+            if (programPlanUi) return programPlanUi.reload();
+            programPlanUi = window.ProgramPlan.mount(document.getElementById("programPlanRoot"), { api: API, token });
         }
 
         // ---- Milestones (group-wide, read-only) ------------------------------

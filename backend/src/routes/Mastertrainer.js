@@ -5,9 +5,10 @@ const config = require("../config");
 const { requireAuth, requireMasterTrainer, asyncRoute } = require("../middleware/auth");
 const { recipientState, summarize, STATUSES } = require("../utils/assignmentLifecycle");
 const { buildOverview, loadRecipients, parseOverviewQuery, countAssignments } = require("../utils/assignmentOverview");
-const { supervisorEmailSql, memberCodeSql } = require("../utils/masterAccounts");
+const { supervisorEmailSql, memberCodeSql, accountsOf } = require("../utils/masterAccounts");
 const mtAnalytics = require("../utils/mtAnalytics");
 const mtMilestones = require("../utils/mtMilestones");
+const programPlan = require("../utils/programPlan");
 const mtNeedsAttention = require("../utils/mtNeedsAttention");
 const { resolveRange: resolveAnalyticsRange, groupAnalytics } = mtAnalytics;
 const { hoursByGroupForPerson, individualHours, parseRange } = require("../utils/personHours");
@@ -3120,6 +3121,160 @@ router.get(
             if (!mtMilestones.STATUSES.includes(status)) return res.status(400).json({ error: "status must be not_started, in_progress or completed" });
         }
         res.json(await mtMilestones.groupMilestoneOverview(db, { groupId, search, page, pageSize, stageId, status }));
+    })
+);
+
+// ---- Program Plan (migration 053) -------------------------------------------
+// What each year of the 4-year program requires (utils/programPlan.js): one
+// plan for the Group's trainees and one for its ToTs, set by the Group's
+// Master Trainer(s); progress comes from the hours already logged. Always
+// the caller's own Group -- copying reads only another Group this same
+// person leads (their own Group accounts).
+
+function planAudience(v) {
+    return programPlan.AUDIENCES.includes(String(v)) ? String(v) : null;
+}
+function planYear(v) {
+    const n = Number(v);
+    return Number.isInteger(n) && n >= 1 && n <= programPlan.YEARS ? n : null;
+}
+const PLAN_NOT_READY = { supported: false, error: "The Program Plan needs a site update (migration 053)." };
+
+// GET /api/master-trainer/program-plan?audience=trainee|tot
+router.get(
+    "/program-plan",
+    asyncRoute(async (req, res, db) => {
+        const audience = planAudience(req.query.audience || "trainee");
+        if (!audience) return res.status(400).json({ error: "audience must be trainee or tot" });
+        if (!(await programPlan.hasPlanTable(db))) return res.json(PLAN_NOT_READY);
+        const { groupId } = req.masterTrainer;
+        if (!groupId) return res.json({ supported: true, noGroup: true, years: [], hourKinds: [], otherGroups: [] });
+        const plan = await programPlan.loadPlan(db, groupId, audience);
+        const used = plan.years.flatMap((y) => y.items.map((i) => i.hourKind));
+        const accounts = await accountsOf(db, req.masterTrainer.id);
+        const { rows: g } = await db.query("SELECT name FROM trainer_groups WHERE id = ?", [groupId]);
+        res.set("Cache-Control", "no-store");
+        res.json({
+            supported: true,
+            audience,
+            groupId,
+            groupName: g.length ? g[0].name : null,
+            yearShare: programPlan.YEAR_SHARE,
+            maxItemsPerYear: programPlan.MAX_ITEMS_PER_YEAR,
+            years: plan.years,
+            hourKinds: await programPlan.hourKinds(db, audience, used),
+            otherGroups: accounts.filter((a) => a.groupId && a.groupId !== Number(groupId)).map((a) => ({ groupId: a.groupId, groupName: a.groupName })),
+        });
+    })
+);
+
+// GET /api/master-trainer/program-plan/copy-source?audience=&groupId= -- the
+// plan of another Group this person leads, to copy from (read only).
+router.get(
+    "/program-plan/copy-source",
+    asyncRoute(async (req, res, db) => {
+        const audience = planAudience(req.query.audience);
+        const fromGroup = Number(req.query.groupId);
+        if (!audience || !Number.isInteger(fromGroup) || fromGroup < 1) return res.status(400).json({ error: "audience and groupId are required" });
+        if (!(await programPlan.hasPlanTable(db))) return res.json(PLAN_NOT_READY);
+        const accounts = await accountsOf(db, req.masterTrainer.id);
+        if (!accounts.some((a) => a.groupId === fromGroup)) return res.status(404).json({ error: "Group not found" });
+        res.json({ years: (await programPlan.loadPlan(db, fromGroup, audience)).years });
+    })
+);
+
+// PUT /api/master-trainer/program-plan/:audience/:year
+//   { items: [{ id?, title, hourKind, requiredHours }], baseVersion }
+router.put(
+    "/program-plan/:audience/:year",
+    asyncRoute(async (req, res, db) => {
+        const audience = planAudience(req.params.audience);
+        const year = planYear(req.params.year);
+        if (!audience || !year) return res.status(400).json({ error: "Unknown plan or year" });
+        if (!(await programPlan.hasPlanTable(db))) return res.status(503).json(PLAN_NOT_READY);
+        const { groupId } = req.masterTrainer;
+        if (!groupId) return res.status(400).json({ error: "You are not leading a Group yet" });
+        const body = req.body || {};
+        const r = await programPlan.saveYear(db, {
+            groupId: Number(groupId),
+            audience,
+            year,
+            items: body.items,
+            baseVersion: body.baseVersion == null ? null : String(body.baseVersion),
+            userId: req.user.id,
+        });
+        res.status(r.status).json(r.body);
+    })
+);
+
+// POST /api/master-trainer/program-plan/:audience/:year/preview { items }
+// -- "what if": the Group's progress on this year with these requirements,
+// before saving. Saves nothing.
+router.post(
+    "/program-plan/:audience/:year/preview",
+    asyncRoute(async (req, res, db) => {
+        const audience = planAudience(req.params.audience);
+        const year = planYear(req.params.year);
+        if (!audience || !year) return res.status(400).json({ error: "Unknown plan or year" });
+        if (!(await programPlan.hasPlanTable(db))) return res.status(503).json(PLAN_NOT_READY);
+        const { groupId } = req.masterTrainer;
+        if (!groupId) return res.status(400).json({ error: "You are not leading a Group yet" });
+        const plan = await programPlan.loadPlan(db, groupId, audience);
+        const kinds = await programPlan.hourKinds(db, audience, plan.years[year - 1].items.map((i) => i.hourKind));
+        const v = programPlan.validateItems((req.body || {}).items, kinds.map((k) => k.code));
+        if (v.errors) return res.status(400).json({ error: "Please fix the marked rows", errors: v.errors });
+        plan.years[year - 1] = { year, items: v.items.map((it, i) => ({ ...it, id: it.id || -(i + 1), year })) };
+        const g = await programPlan.groupProgress(db, groupId, audience, { plan });
+        res.json({ year, people: g.summary.people, ...g.summary.byYear[year - 1] });
+    })
+);
+
+// GET /api/master-trainer/program-plan/progress?audience=&search=&status=&page=&pageSize=
+router.get(
+    "/program-plan/progress",
+    asyncRoute(async (req, res, db) => {
+        const audience = planAudience(req.query.audience || "trainee");
+        if (!audience) return res.status(400).json({ error: "audience must be trainee or tot" });
+        if (!(await programPlan.hasPlanTable(db))) return res.json(PLAN_NOT_READY);
+        const { groupId } = req.masterTrainer;
+        if (!groupId) return res.json({ supported: true, noGroup: true, planned: false, summary: null, total: 0, page: 1, pages: 1, items: [] });
+        const page = req.query.page != null ? Number(req.query.page) : 1;
+        const pageSize = req.query.pageSize != null ? Number(req.query.pageSize) : 25;
+        if (!Number.isInteger(page) || page < 1) return res.status(400).json({ error: "page must be a whole number from 1" });
+        if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) return res.status(400).json({ error: "pageSize must be a whole number from 1 to 100" });
+        const status = req.query.status ? String(req.query.status) : "";
+        if (status && !["completed", "on_track", "behind", "not_started", "no_plan"].includes(status)) return res.status(400).json({ error: "Unknown status" });
+        const search = req.query.search ? String(req.query.search).trim().toLocaleLowerCase().slice(0, 100) : "";
+        const g = await programPlan.groupProgress(db, groupId, audience);
+        const filtered = g.people.filter((p) => (!status || (p.counted && p.status === status)) && (!search || String(p.name || "").toLocaleLowerCase().includes(search)));
+        const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+        const items = filtered.slice((page - 1) * pageSize, page * pageSize).map((p) => ({
+            ...p,
+            years: p.years.map((y) => ({ year: y.year, set: y.set, pct: y.pct })),
+        }));
+        res.set("Cache-Control", "no-store");
+        res.json({ supported: true, audience, planned: g.planned, today: g.today, summary: g.summary, total: filtered.length, page, pageSize, pages, items });
+    })
+);
+
+// GET /api/master-trainer/program-plan/progress/:audience/:personId -- one
+// person, requirement by requirement.
+router.get(
+    "/program-plan/progress/:audience/:personId",
+    asyncRoute(async (req, res, db) => {
+        const audience = planAudience(req.params.audience);
+        const personId = Number(req.params.personId);
+        if (!audience || !Number.isInteger(personId) || personId < 1) return res.status(400).json({ error: "Unknown person" });
+        if (!(await programPlan.hasPlanTable(db))) return res.json(PLAN_NOT_READY);
+        const { groupId } = req.masterTrainer;
+        if (!groupId) return res.status(404).json({ error: "Not found" });
+        const g = await programPlan.groupProgress(db, groupId, audience);
+        const p = g.people.find((x) => x.id === personId);
+        if (!p) return res.status(404).json({ error: "Not found in your Group" });
+        const plan = await programPlan.loadPlan(db, groupId, audience);
+        const kinds = await programPlan.hourKinds(db, audience, plan.years.flatMap((y) => y.items.map((i) => i.hourKind)));
+        res.set("Cache-Control", "no-store");
+        res.json({ supported: true, audience, planned: g.planned, today: g.today, hourKinds: kinds, person: p });
     })
 );
 
