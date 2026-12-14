@@ -399,6 +399,25 @@ function currentYearOf(startDate, today) {
 }
 
 /**
+ * What is still missing, in hours, by kind: for the year the person is in now
+ * (Year 1 when not started yet or no start date -- their hours count there),
+ * or for the whole plan once the 4 years are over. Concrete numbers a Master
+ * Trainer can act on ("8 h Supervision"), next to the percentages.
+ * Returns { year (null = whole plan), set, hours, byKind: [{ hourKind, hours }] }.
+ */
+function needOf(years, currentYear) {
+  const year = currentYear == null || currentYear < 1 ? 1 : currentYear > YEARS ? null : currentYear;
+  const scope = year == null ? years.filter((y) => y.set) : years.filter((y) => y.year === year && y.set);
+  const byKind = new Map();
+  for (const y of scope) for (const it of y.items) {
+    const left = Math.max(0, it.required - it.done);
+    if (left > 1e-9) byKind.set(it.hourKind, (byKind.get(it.hourKind) || 0) + left);
+  }
+  const list = [...byKind].map(([hourKind, h]) => ({ hourKind, hours: round2(h) })).sort((a, b) => b.hours - a.hours || a.hourKind.localeCompare(b.hourKind));
+  return { year, set: scope.length > 0, hours: round2(list.reduce((s, x) => s + x.hours, 0)), byKind: list };
+}
+
+/**
  * Everyone of the Group against the plan (plan may be overridden for a
  * what-if preview). Returns { planned, summary, people: [...] }.
  */
@@ -410,15 +429,19 @@ async function groupProgress(db, groupId, audience, { plan, today } = {}) {
   const hours = audience === "tot" ? await totHours(db, people, groupId) : await traineeHours(db, people);
   const list = people.map((p) => {
     const pr = personProgress(thePlan, hours.get(p.id) || new Map(), { startDate: p.startDate, today: t });
+    const currentYear = currentYearOf(p.startDate, t);
     return {
       id: p.id,
       name: p.name,
       tag: p.tag,
       counted: p.counted,
       startDate: p.startDate,
-      currentYear: currentYearOf(p.startDate, t),
+      currentYear,
       overallPct: pr.overallPct,
       expectedPct: pr.expectedPct,
+      // percentage points behind the expected pace (negative = ahead)
+      gap: pr.expectedPct == null ? null : round1(pr.expectedPct - pr.overallPct),
+      need: needOf(pr.years, currentYear),
       status: statusOf(pr, planned),
       years: pr.years,
     };
@@ -458,6 +481,7 @@ module.exports = {
   yearWindows,
   yearOf,
   personProgress,
+  needOf,
   statusOf,
   groupProgress,
   currentYearOf,

@@ -261,6 +261,22 @@ async function main() {
     eq(c.tag + "|" + c.counted, "withdrawn|false", "Carla");
     eq(list.summary.people + "|" + list.summary.averagePct + "|" + list.summary.yearsNotSet.join(","), "2|16.7|3,4", "summary (Amal 33.3 + Bilal 0)");
   });
+  await test("hours still missing, by kind: Amal's Year 2 (5 h Training), Bilal's Year 1 (14 h Training + 4 h Supervision)", async () => {
+    const a = list.items.find((p) => p.id === fx.a);
+    eq(JSON.stringify(a.need), JSON.stringify({ year: 2, set: true, hours: 5, byKind: [{ hourKind: "training", hours: 5 }] }), "Amal");
+    const b = list.items.find((p) => p.id === fx.b);
+    eq(b.need.year + "|" + b.need.hours + "|" + b.need.byKind.map((k) => k.hourKind + ":" + k.hours).join(","), "1|18|training:14,supervision:4", "Bilal");
+    assert(b.gap > 0 && a.gap < 5, "gap: Bilal behind the pace, Amal not");
+  });
+  await test("pace map = everyone counted with a start date; needs attention = the behind, furthest first, with their hours", async () => {
+    eq(list.pace.map((p) => p.id).sort().join(), [fx.a, fx.b].sort().join(), "pace (Carla withdrawn: out)");
+    assert(list.pace.every((p) => p.expectedPct != null && p.overallPct != null), "both axes");
+    eq(list.attention.map((p) => p.id).join() + "|" + list.behindTotal, String(fx.b) + "|1", "attention");
+    eq(list.attention[0].need.hours, 18, "with the hours missing");
+    assert(list.hourKinds.some((k) => k.code === "training"), "hour kind names for the labels");
+    const filtered = await get("/program-plan/progress?audience=trainee&search=amal");
+    eq(filtered.pace.length + "|" + filtered.items.length, "2|1", "the map shows the whole Group whatever the list filter");
+  });
   await test("search, filter and pages work", async () => {
     eq((await get("/program-plan/progress?audience=trainee&search=bil")).items.map((p) => p.name).join(), "ZZPP Bilal", "search");
     eq((await get("/program-plan/progress?audience=trainee&status=behind")).items.map((p) => p.id).join(), String(fx.b), "behind");

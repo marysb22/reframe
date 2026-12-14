@@ -3252,8 +3252,22 @@ router.get(
             ...p,
             years: p.years.map((y) => ({ year: y.year, set: y.set, pct: y.pct })),
         }));
+        const counted = g.people.filter((p) => p.counted);
+        // The pace map: everyone counted who has a start date (time through
+        // the plan vs progress), whatever the page or filter below shows.
+        const pace = counted
+            .filter((p) => p.expectedPct != null)
+            .map((p) => ({ id: p.id, name: p.name, overallPct: p.overallPct, expectedPct: p.expectedPct, status: p.status, currentYear: p.currentYear }));
+        // Needs attention: the furthest behind first, with the hours they miss.
+        const attention = counted
+            .filter((p) => p.status === "behind")
+            .sort((a, b) => b.gap - a.gap || String(a.name).localeCompare(String(b.name)))
+            .slice(0, 5)
+            .map((p) => ({ id: p.id, name: p.name, gap: p.gap, overallPct: p.overallPct, expectedPct: p.expectedPct, currentYear: p.currentYear, need: p.need }));
+        const plan = await programPlan.loadPlan(db, groupId, audience);
+        const kinds = await programPlan.hourKinds(db, audience, plan.years.flatMap((y) => y.items.map((i) => i.hourKind)));
         res.set("Cache-Control", "no-store");
-        res.json({ supported: true, audience, planned: g.planned, today: g.today, summary: g.summary, total: filtered.length, page, pageSize, pages, items });
+        res.json({ supported: true, audience, planned: g.planned, today: g.today, summary: g.summary, hourKinds: kinds, pace, behindTotal: counted.filter((p) => p.status === "behind").length, attention, total: filtered.length, page, pageSize, pages, items });
     })
 );
 
