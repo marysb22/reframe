@@ -5199,14 +5199,14 @@
     <script src="scripts/material-files.js?v=20261206"></script>
     <script src="scripts/group-switcher.js?v=20261210"></script>
     <script src="scripts/hours-by-group.js?v=20261213"></script>
-    <script src="scripts/mt-analytics.js?v=20261209"></script>
+    <script src="scripts/mt-analytics.js?v=20270120"></script>
     <script src="scripts/mt-milestones.js?v=20261211"></script>
     <script src="scripts/mt-needs-attention.js?v=20261213"></script>
     <script src="scripts/weekly-reports.js?v=20261213"></script>
     <script src="scripts/assignments-v2.js?v=20270119"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
-    <script src="scripts/guest-providers.js?v=20261215"></script>
+    <script src="scripts/guest-providers.js?v=20270120"></script>
     <script src="scripts/trainer-space.js?v=20261208"></script>
     <script src="scripts/charts.js?v=20261104"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.1/socket.io.min.js"></script>
@@ -6523,7 +6523,7 @@
           <ul class="record-list">${currentTot.recentRecords.map((r) => `
             <li class="record-item"><div>
               ${r.title ? `<strong dir="auto">${escapeHtml(r.title)}</strong>` : `<strong>${escapeHtml((r.recordType || "").replace(/_/g, " "))}</strong>`}
-              <div class="rmeta">${r.date || ""} ${r.time || ""} &middot; logged by ${escapeHtml(r.supervisorName || "")}${r.providedByName && r.providedByName !== r.supervisorName ? ` \u00b7 delivered by <span dir="auto">${escapeHtml(r.providedByName)}</span>` : ""}</div>
+              <div class="rmeta">${r.recipients > 1 ? `<strong>${r.recordType === "assignment" ? "Sent to" : "With"} ${r.recipients} trainees</strong> &middot; ` : ""}${r.date ? String(r.date).slice(0, 10) : ""} ${r.time ? String(r.time).slice(0, 5) : ""} &middot; logged by ${escapeHtml(r.supervisorName || "")}${r.providedByName && r.providedByName !== r.supervisorName ? ` \u00b7 delivered by <span dir="auto">${escapeHtml(r.providedByName)}</span>` : ""}</div>
               ${r.content ? `<div class="rcontent" dir="auto">${escapeHtml(r.content)}</div>` : ""}
             </div>${r.status ? `<span class="pill ${r.status}">${escapeHtml(r.status)}</span>` : ""}</li>`).join("")}</ul>`
                     : '<p class="empty-state">No records yet.</p>';
