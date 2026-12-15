@@ -3738,6 +3738,10 @@
                 <!-- "Notes this week" (scripts/weekly-notes.js) -->
                 <section class="widget" id="trainerNoteWidget" style="margin-bottom:20px;"></section>
 
+                <!-- "My Program Plan" (scripts/my-program-plan.js): this trainee's own
+                     progress on their Group's Program Plan. Hidden until there is one. -->
+                <section class="widget" id="myProgramPlanWidget" style="margin-bottom:20px;display:none;"></section>
+
                 <section class="widget-row" style="grid-template-columns:1fr;">
                     <div class="widget">
                         <div class="widget-title">
@@ -4156,6 +4160,7 @@
     <script src="scripts/material-files.js?v=20261206"></script>
     <script src="scripts/assignments-v2.js?v=20270119"></script>
     <script src="scripts/weekly-notes.js?v=20270126"></script>
+    <script src="scripts/my-program-plan.js?v=20271216"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
     <script src="scripts/my-profile.js?v=20261225"></script>
@@ -4755,6 +4760,7 @@
             loadDashboardProgress();
             loadDashboardSchedule();
             loadTrainerNote();
+            MyProgramPlan.mount(document.getElementById("myProgramPlanWidget"), { endpoint: "/api/profile/program-plan" });
         }
 
         // ---- Training Materials Usage & Distribution Notice -------------------

@@ -48,6 +48,7 @@ const LEGACY_ASSIGNMENT_STATUSES = ["pending", "submitted", "completed"];
 const { resolveWeekRange } = require("../utils/weekPeriod");
 const { teamIds } = require("../utils/groupTeam");
 const meetingLoc = require("../utils/meetingLocation");
+const programPlan = require("../utils/programPlan");
 const {
   createSessionOccasion,
   recordSessionOccasionAttendance,
@@ -4754,6 +4755,37 @@ router.delete(
 // dashboard headline. (Read-only access for every other role is the
 // separate GET /api/profile/hour-types in profile.js.)
 
+// hour_types.label is VARCHAR(60). One clean form for every label: spaces
+// collapsed and trimmed, Unicode normalized (so the same word typed two
+// ways counts as one name). null = not a usable label.
+const HOUR_TYPE_LABEL_MAX = 60;
+function cleanHourTypeLabel(v) {
+  if (typeof v !== "string") return null;
+  const s = v.normalize("NFC").replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim();
+  return s || null;
+}
+
+// GET /api/supervisor/program-plan/mine -- a Trainer (ToT)'s own progress on
+// their Group's ToT Program Plan (migration 053, utils/programPlan.js): the
+// same numbers their Master Trainer sees for them, and nothing about anyone
+// else. Always the caller's own row and own Group -- no id is taken from the
+// request. Master Trainers have no ToT plan of their own (they set it).
+router.get(
+  "/program-plan/mine",
+  asyncRoute(async (req, res, db) => {
+    res.set("Cache-Control", "no-store");
+    const { rows } = await db.query("SELECT group_id, supervisor_type FROM supervisors WHERE id = ?", [req.user.id]);
+    if (!rows.length || rows[0].supervisor_type !== "in_training") {
+      return res.status(403).json({ error: "Only a Trainer (ToT) has a ToT Program Plan" });
+    }
+    if (!(await programPlan.hasPlanTable(db))) return res.json({ supported: false });
+    if (!rows[0].group_id) return res.json({ supported: true, noGroup: true });
+    const r = await programPlan.personPlanProgress(db, Number(rows[0].group_id), "tot", req.user.id);
+    if (!r) return res.json({ supported: true, noGroup: true });
+    res.json(programPlan.selfView(r));
+  })
+);
+
 // GET /api/supervisor/hour-types — every type, active and inactive
 router.get(
   "/hour-types",
@@ -4769,8 +4801,10 @@ router.get(
 router.post(
   "/hour-types",
   asyncRoute(async (req, res, db) => {
-    const { code, label, sortOrder } = req.body || {};
-    if (!label || !String(label).trim()) return res.status(400).json({ error: "Label is required" });
+    const { code, sortOrder } = req.body || {};
+    const label = cleanHourTypeLabel((req.body || {}).label);
+    if (!label) return res.status(400).json({ error: "Label is required" });
+    if (label.length > HOUR_TYPE_LABEL_MAX) return res.status(400).json({ error: `The name can be at most ${HOUR_TYPE_LABEL_MAX} characters` });
 
     // The frontend's "Code (optional) - Auto-generated from label" placeholder
     // has always promised this, but nothing here ever actually derived one --
@@ -4803,7 +4837,7 @@ router.post(
 
     await db.query("INSERT INTO hour_types (code, label, sort_order) VALUES (?, ?, ?)", [
       cleanCode,
-      label.trim(),
+      label,
       Number(sortOrder) || 0,
     ]);
 
@@ -4812,16 +4846,32 @@ router.post(
 );
 
 // PATCH /api/supervisor/hour-types/:code  { label?, isActive?, sortOrder? }
+// Renaming changes only the name people see. The code (what every session,
+// hour adjustment and Program Plan requirement points to) never changes, so
+// every hour already logged keeps counting exactly as before.
 router.patch(
   "/hour-types/:code",
   asyncRoute(async (req, res, db) => {
     const code = String(req.params.code || "");
-    const { rows: existingRows } = await db.query("SELECT code, is_primary FROM hour_types WHERE code = ?", [code]);
+    const { rows: existingRows } = await db.query("SELECT code, label, is_primary FROM hour_types WHERE code = ? FOR UPDATE", [code]);
     if (!existingRows.length) return res.status(404).json({ error: "Hour type not found" });
 
-    const { label, isActive, sortOrder } = req.body || {};
+    const { isActive, sortOrder } = req.body || {};
+    const rawLabel = (req.body || {}).label;
     if (isActive === false && existingRows[0].is_primary) {
       return res.status(409).json({ error: "This is the primary hour type -- set a different type as primary before deactivating it" });
+    }
+
+    let label;
+    if (rawLabel !== undefined) {
+      label = cleanHourTypeLabel(rawLabel);
+      if (!label) return res.status(400).json({ error: "Write a name" });
+      if (label.length > HOUR_TYPE_LABEL_MAX) return res.status(400).json({ error: `The name can be at most ${HOUR_TYPE_LABEL_MAX} characters` });
+      // Two types with one name would look the same in every list and
+      // dropdown (sessions, hours, the Program Plan). Case and accents of the
+      // column's collation are ignored, as MySQL compares them.
+      const { rows: same } = await db.query("SELECT code FROM hour_types WHERE label = ? AND code <> ?", [label, code]);
+      if (same.length) return res.status(409).json({ error: `Another hour type is already called "${label}"` });
     }
 
     const updates = [];
@@ -4834,7 +4884,14 @@ router.patch(
     params.push(code);
     await db.query(`UPDATE hour_types SET ${updates.join(", ")} WHERE code = ?`, params);
 
-    res.json({ success: true });
+    if (label !== undefined && label !== existingRows[0].label) {
+      await db.query(
+        "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, old_values, new_values) VALUES (?, 'hour type renamed', 'hour_types', NULL, ?, ?)",
+        [req.user.id, JSON.stringify({ code, label: existingRows[0].label }), JSON.stringify({ code, label })]
+      );
+    }
+
+    res.json({ success: true, code, label: label !== undefined ? label : existingRows[0].label });
   })
 );
 

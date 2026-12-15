@@ -46,6 +46,7 @@ const {
 } = require("../utils/trainingMaterialsNotice");
 
 const activityLog = require("../utils/activityLog");
+const programPlan = require("../utils/programPlan");
 const router = express.Router();
 
 router.use(requireAuth);
@@ -898,6 +899,24 @@ router.get(
   requireStudent,
   asyncRoute(async (req, res, db) => {
     res.json(await computeProgressSummary(db, req.user.id));
+  })
+);
+
+// GET /api/profile/program-plan -- this Trainee's own progress on their
+// Group's Program Plan (migration 053, utils/programPlan.js): the same
+// numbers their Master Trainer sees for them, and nothing about anyone else.
+// Always the caller's own row and own Group -- no id is taken from the request.
+router.get(
+  "/program-plan",
+  requireStudent,
+  asyncRoute(async (req, res, db) => {
+    res.set("Cache-Control", "no-store");
+    if (!(await programPlan.hasPlanTable(db))) return res.json({ supported: false });
+    const { rows } = await db.query("SELECT group_id FROM students WHERE id = ?", [req.user.id]);
+    if (!rows.length || !rows[0].group_id) return res.json({ supported: true, noGroup: true });
+    const r = await programPlan.personPlanProgress(db, Number(rows[0].group_id), "trainee", req.user.id);
+    if (!r) return res.json({ supported: true, noGroup: true });
+    res.json(programPlan.selfView(r));
   })
 );
 
