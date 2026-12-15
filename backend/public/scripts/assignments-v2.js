@@ -12,7 +12,7 @@
 //
 //   AssignmentsV2.openCreate({ onDone })
 //   AssignmentsV2.openEdit(assignment, { onDone })
-//   AssignmentsV2.mountSent(container)       -- "Assignments I sent" + review
+//   AssignmentsV2.mountSent(container, {canDelete}) -- "Assignments I sent" + review
 //   AssignmentsV2.mountReceived(container)   -- "Assigned to me" + submit
 //   AssignmentsV2.attachmentsHtml(a)         -- download list (any role)
 //   AssignmentsV2.textHtml(a)                -- English + optional Arabic
@@ -169,6 +169,7 @@
       .av2-kpi-note { font-size: 11.5px; color: var(--muted); margin-top: 4px; min-height: 1em; }
       .av2-toggle[aria-expanded="true"] i { transform: rotate(90deg); }
       .av2-toggle i { transition: transform .15s; }
+      .btn.av2-del { width: auto; margin: 0; color: var(--danger, #B3372E); }
       @media (max-width: 720px) {
         .av2-two { grid-template-columns: 1fr; }
         .av2-table thead { display: none; }
@@ -496,6 +497,7 @@
   async function mountSent(host, opts = {}) {
     injectCss();
     sentHost = host;
+    sentCanDelete = !!opts.canDelete;
     host.innerHTML = `
       <div class="card-title">
         <div class="card-title-left"><i class="fa fa-paper-plane"></i><h2>${esc(opts.title || "Assignments I sent")}</h2></div>
@@ -523,6 +525,10 @@
   }
 
   let sentPage = 1;
+  // Pages that pass canDelete show a Delete button on each sent assignment.
+  // The server decides: the sender or their Master Trainer may delete, and
+  // only while nobody has handed in work.
+  let sentCanDelete = false;
   async function loadSent() {
     if (!sentHost || !sentHost.isConnected) return;
     await loadOverviewTable({
@@ -545,6 +551,7 @@
         <td><div class="av2-actions">
           ${toggleButtonHtml(a)}
           <button class="btn btn-secondary" type="button" data-av2-edit="${Number(a.sampleAssignmentId)}">Edit</button>
+          ${sentCanDelete ? deleteButtonHtml(a) : ""}
         </div></td>`,
       onChanged: () => loadSent(),
     });
@@ -580,6 +587,12 @@
       [t.awaitingReview, "to review"],
       [t.overdue, "overdue"],
     ].map(([n, l]) => `<span><strong>${Number(n) || 0}</strong> ${esc(l)}</span>`).join("");
+  }
+
+  /** Delete for a whole assignment (every recipient). The server decides
+   *  whether it is allowed; this button only asks. */
+  function deleteButtonHtml(a) {
+    return `<button class="btn btn-secondary av2-del" type="button" title="Delete this assignment" data-av2-delete="${Number(a.sampleAssignmentId)}"><i class="fa fa-trash" aria-hidden="true"></i> Delete</button>`;
   }
 
   function toggleButtonHtml(a) {
@@ -641,6 +654,22 @@
       b.addEventListener("click", async () => {
         const item = await apiRequest(`/supervisor/assignments/${Number(b.dataset.av2Edit)}`);
         if (item) openEdit(item, { onDone: opts.onChanged });
+      })
+    );
+    opts.tbody.querySelectorAll("[data-av2-delete]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        // Title and count come from the loaded data, not from the markup.
+        const item = items.find((x) => Number(x.sampleAssignmentId) === Number(b.dataset.av2Delete));
+        if (!item) return;
+        const n = item.counts ? Number(item.counts.assigned) || 0 : 0;
+        const who = n === 1 ? "its 1 recipient" : `all ${n} recipients`;
+        if (!window.confirm(`Delete "${item.title || "Untitled"}" for ${who}? It disappears from their lists, with its files. This can't be undone.`)) return;
+        b.disabled = true;
+        const r = await apiRequest(`/supervisor/assignments/${Number(b.dataset.av2Delete)}`, { method: "DELETE" });
+        if (r && r.success) {
+          showToast("Assignment deleted", "success");
+          if (opts.onChanged) opts.onChanged();
+        } else b.disabled = false;
       })
     );
     return data;
@@ -909,5 +938,5 @@
     openModal("av2Rec");
   }
 
-  window.AssignmentsV2 = { noteHtml, attemptLabel, leadNoteHtml, sentNoteHtml, openCreate, openEdit, mountSent, mountReceived, attachmentsHtml, textHtml, safeUrl, loadOverviewTable, progressHtml, totalsHtml, toggleButtonHtml, recipientsLabel, STATE_FILTERS, STATUS_LABEL, STATUS_PILL, isUngraded, stateLabel, gradingText, openReceivedById: (id) => { const a = receivedItems.find((x) => x.id === Number(id)); if (a) openReceived(a); }, reloadReceived: loadReceived };
+  window.AssignmentsV2 = { noteHtml, attemptLabel, leadNoteHtml, sentNoteHtml, openCreate, openEdit, mountSent, mountReceived, deleteButtonHtml, attachmentsHtml, textHtml, safeUrl, loadOverviewTable, progressHtml, totalsHtml, toggleButtonHtml, recipientsLabel, STATE_FILTERS, STATUS_LABEL, STATUS_PILL, isUngraded, stateLabel, gradingText, openReceivedById: (id) => { const a = receivedItems.find((x) => x.id === Number(id)); if (a) openReceived(a); }, reloadReceived: loadReceived };
 })();

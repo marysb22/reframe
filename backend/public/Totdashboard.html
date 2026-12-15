@@ -4452,6 +4452,10 @@
                      assignments the Master Trainer sent this ToT. -->
                 <section class="widget" id="weeklyNotesWidget" style="margin-bottom:20px;"></section>
 
+                <!-- "My Program Plan" (scripts/my-program-plan.js): this ToT's own
+                     progress on their Group's ToT Program Plan. Hidden until there is one. -->
+                <section class="widget" id="myProgramPlanWidget" style="margin-bottom:20px;display:none;"></section>
+
                 <section class="widget-row">
                     <div class="widget">
                         <div class="widget-title">
@@ -5119,7 +5123,7 @@
                         </table>
                         <h4 style="margin:18px 0 8px;font-size:13px;color:var(--muted);">Add a new hour type</h4>
                         <form id="hourTypeForm" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;">
-                            <div style="flex:1;min-width:180px;"><label style="margin-top:0;">Label</label><input type="text" id="htLabel" placeholder="e.g. Application Hours" required></div>
+                            <div style="flex:1;min-width:180px;"><label style="margin-top:0;">Label</label><input type="text" id="htLabel" placeholder="e.g. Application Hours" maxlength="60" required></div>
                             <div style="flex:1;min-width:160px;"><label style="margin-top:0;">Code (optional)</label><input type="text" id="htCode" placeholder="Auto-generated from label"></div>
                             <button type="submit" class="btn btn-sm" style="margin-top:0;">Add hour type</button>
                         </form>
@@ -5450,9 +5454,11 @@
     <script src="scripts/api-config.js?v=20261104"></script>
     <script src="scripts/activity-log.js?v=20270116"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
-    <script src="scripts/assignments-v2.js?v=20270119"></script>
+    <script src="scripts/assignments-v2.js?v=20271216d"></script>
     <script src="scripts/weekly-notes.js?v=20270126"></script>
+    <script src="scripts/my-program-plan.js?v=20271216"></script>
     <script>
+        MyProgramPlan.mount(document.getElementById("myProgramPlanWidget"), { endpoint: "/api/supervisor/program-plan/mine" });
         WeeklyNotes.mount(document.getElementById("weeklyNotesWidget"), {
             emptyText: "Notes from your Master Trainer on the assignments they sent you will appear here.",
             onOpenAssignment: async (id) => {
@@ -7706,6 +7712,7 @@ async function renderAssignments() {
           <div class="row-actions">
             ${AssignmentsV2.toggleButtonHtml(a)}
             <button class="icon-btn" title="Edit" data-av2-edit="${Number(a.sampleAssignmentId)}"><i class="fa fa-pen"></i></button>
+            ${AssignmentsV2.deleteButtonHtml(a)}
           </div>
         </td>`;
     },
@@ -10773,7 +10780,7 @@ function renderHourTypesSettings() {
     .map(
       (ht) => `
     <tr>
-      <td><strong>${escapeHtml(ht.label)}</strong></td>
+      <td data-ht-cell="${htAttr(ht.code)}">${hourTypeNameHtml(ht)}</td>
       <td style="color:var(--muted);">${escapeHtml(ht.code)}</td>
       <td><label class="switch"><input type="checkbox" ${ht.is_active ? "checked" : ""} onchange="toggleHourTypeActive('${ht.code}', this.checked)"><span class="switch-track"></span></label></td>
       <td>${
@@ -10801,6 +10808,55 @@ document.getElementById("hourTypeForm").addEventListener("submit", async (e) => 
     await loadHourTypesAndExtendRecordTypes();
     loadHourTypesSettings();
   }
+});
+
+// ---- Rename an hour type ----
+// Only the name people see changes; the code (what every session, hour and
+// Program Plan requirement points to) stays, so no hour is lost or moved.
+const htAttr = (v) => escapeHtml(v).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+function hourTypeNameHtml(ht) {
+  return `<span style="display:inline-flex;align-items:center;gap:8px;"><strong dir="auto">${escapeHtml(ht.label)}</strong><button type="button" class="ht-rename-btn" data-ht-rename="${htAttr(ht.code)}" title="Rename" aria-label="Rename ${htAttr(ht.label)}" style="border:0;background:transparent;color:var(--muted);cursor:pointer;padding:4px 6px;border-radius:6px;font-size:12px;line-height:1;"><i class="fa fa-pen"></i></button></span>`;
+}
+function openHourTypeRename(code) {
+  const ht = allHourTypes.find((t) => t.code === code);
+  const cell = Array.from(document.querySelectorAll("#hourTypesBody [data-ht-cell]")).find((td) => td.dataset.htCell === code);
+  if (!ht || !cell) return;
+  cell.innerHTML = `<form data-ht-form style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0;">
+    <input type="text" data-ht-input maxlength="60" required value="${htAttr(ht.label)}" aria-label="New name for ${htAttr(ht.label)}" dir="auto" style="flex:1;min-width:140px;margin:0;">
+    <button type="submit" class="btn btn-sm" style="width:auto;margin-top:0;">Save</button>
+    <button type="button" class="btn btn-secondary btn-sm" data-ht-cancel style="width:auto;margin-top:0;">Cancel</button>
+  </form>`;
+  const form = cell.querySelector("[data-ht-form]");
+  const input = cell.querySelector("[data-ht-input]");
+  const close = () => { cell.innerHTML = hourTypeNameHtml(ht); const b = cell.querySelector("[data-ht-rename]"); if (b) b.focus(); };
+  input.focus();
+  input.select();
+  input.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } });
+  cell.querySelector("[data-ht-cancel]").addEventListener("click", close);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const label = input.value.replace(/\s+/g, " ").trim();
+    if (!label) { showToast("Write a name", "error"); input.focus(); return; }
+    if (label === ht.label) return close();
+    form.querySelectorAll("button, input").forEach((el) => { el.disabled = true; });
+    const result = await apiRequest(`/supervisor/hour-types/${encodeURIComponent(code)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label }),
+    });
+    if (!result) {
+      form.querySelectorAll("button, input").forEach((el) => { el.disabled = false; });
+      input.focus();
+      return;
+    }
+    showToast(`Renamed to "${result.label || label}"`, "success");
+    await loadHourTypesAndExtendRecordTypes();
+    loadHourTypesSettings();
+  });
+}
+document.getElementById("hourTypesBody").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-ht-rename]");
+  if (b) openHourTypeRename(b.dataset.htRename);
 });
 
 async function toggleHourTypeActive(code, isActive) {

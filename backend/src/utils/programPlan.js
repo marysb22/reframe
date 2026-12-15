@@ -421,31 +421,36 @@ function needOf(years, currentYear) {
  * Everyone of the Group against the plan (plan may be overridden for a
  * what-if preview). Returns { planned, summary, people: [...] }.
  */
+/** One person's full entry (the same one the Master Trainer's list and drawer show). */
+function entryOf(thePlan, planned, p, hours, today) {
+  const pr = personProgress(thePlan, hours || new Map(), { startDate: p.startDate, today });
+  const currentYear = currentYearOf(p.startDate, today);
+  return {
+    id: p.id,
+    name: p.name,
+    tag: p.tag,
+    counted: p.counted,
+    startDate: p.startDate,
+    currentYear,
+    overallPct: pr.overallPct,
+    expectedPct: pr.expectedPct,
+    // percentage points behind the expected pace (negative = ahead)
+    gap: pr.expectedPct == null ? null : round1(pr.expectedPct - pr.overallPct),
+    need: needOf(pr.years, currentYear),
+    status: statusOf(pr, planned),
+    years: pr.years,
+  };
+}
+
+const todayOf = async (db) => day((await db.query("SELECT CURDATE() AS t")).rows[0].t);
+
 async function groupProgress(db, groupId, audience, { plan, today } = {}) {
   const thePlan = plan || (await loadPlan(db, groupId, audience));
   const planned = thePlan.years.some((y) => y.items.length);
   const people = await loadPeople(db, groupId, audience);
-  const t = today || day((await db.query("SELECT CURDATE() AS t")).rows[0].t);
+  const t = today || (await todayOf(db));
   const hours = audience === "tot" ? await totHours(db, people, groupId) : await traineeHours(db, people);
-  const list = people.map((p) => {
-    const pr = personProgress(thePlan, hours.get(p.id) || new Map(), { startDate: p.startDate, today: t });
-    const currentYear = currentYearOf(p.startDate, t);
-    return {
-      id: p.id,
-      name: p.name,
-      tag: p.tag,
-      counted: p.counted,
-      startDate: p.startDate,
-      currentYear,
-      overallPct: pr.overallPct,
-      expectedPct: pr.expectedPct,
-      // percentage points behind the expected pace (negative = ahead)
-      gap: pr.expectedPct == null ? null : round1(pr.expectedPct - pr.overallPct),
-      need: needOf(pr.years, currentYear),
-      status: statusOf(pr, planned),
-      years: pr.years,
-    };
-  });
+  const list = people.map((p) => entryOf(thePlan, planned, p, hours.get(p.id), t));
   const counted = list.filter((p) => p.counted);
   const avg = (arr) => (arr.length ? round1(arr.reduce((s, x) => s + x, 0) / arr.length) : null);
   const summary = {
@@ -467,6 +472,52 @@ async function groupProgress(db, groupId, audience, { plan, today } = {}) {
   return { planned, today: t, summary, people: list };
 }
 
+/**
+ * One person's own progress, for their own page (a trainee, or a ToT in
+ * training). Same plan, same hours, same math as groupProgress -- only that
+ * person's hours are read. The person must be in that Group and in that
+ * audience (loadPeople), so nobody can be looked up outside their Group.
+ * Returns null when the person isn't there.
+ */
+async function personPlanProgress(db, groupId, audience, personId, { today } = {}) {
+  const people = (await loadPeople(db, groupId, audience)).filter((p) => p.id === Number(personId));
+  if (!people.length) return null;
+  const thePlan = await loadPlan(db, groupId, audience);
+  const planned = thePlan.years.some((y) => y.items.length);
+  const t = today || (await todayOf(db));
+  const hours = audience === "tot" ? await totHours(db, people, groupId) : await traineeHours(db, people);
+  const entry = entryOf(thePlan, planned, people[0], hours.get(people[0].id), t);
+  const kinds = await hourKinds(db, audience, thePlan.years.flatMap((y) => y.items.map((i) => i.hourKind)));
+  return { planned, today: t, hourKinds: kinds, entry };
+}
+
+/**
+ * What a person sees of their own progress on their own page: their own
+ * numbers and the plan's requirements, nothing about anyone else (no ids,
+ * names or "counted" flags of the Group's lists).
+ */
+function selfView(r) {
+  const e = r.entry;
+  return {
+    supported: true,
+    planned: r.planned,
+    today: r.today,
+    hourKinds: r.hourKinds,
+    startDate: e.startDate,
+    currentYear: e.currentYear,
+    overallPct: e.overallPct,
+    expectedPct: e.expectedPct,
+    status: e.status,
+    need: e.need,
+    years: e.years.map((y) => ({
+      year: y.year,
+      set: y.set,
+      pct: y.pct,
+      items: y.items.map((it) => ({ title: it.title, hourKind: it.hourKind, required: it.required, done: it.done })),
+    })),
+  };
+}
+
 module.exports = {
   YEARS,
   YEAR_SHARE,
@@ -484,6 +535,8 @@ module.exports = {
   needOf,
   statusOf,
   groupProgress,
+  personPlanProgress,
+  selfView,
   currentYearOf,
   // exported for tests
   _reset: () => { tableKnown = false; lastNoAt = 0; },

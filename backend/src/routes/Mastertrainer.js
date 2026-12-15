@@ -51,6 +51,7 @@ const {
     updateExternalDetails,
 } = require("../utils/guestTrainers");
 const { summarizeSeriesProviders, applySeriesSummary } = require("../utils/seriesProviders");
+const { creditedActivityCountSql } = require("../utils/creditedActivities");
 const {
     creditRowsSql,
     normalizeContributions,
@@ -736,6 +737,9 @@ router.delete(
 
 // ---- My ToTs ---------------------------------------------------------------
 
+// Correlated to sup.id, no bound parameters (see utils/creditedActivities.js).
+const CREDITED_ALL_SQL = creditedActivityCountSql("sup.id").sql;
+
 // GET /api/master-trainer/tots — list with aggregated stats (single query, DB-side)
 router.get(
     "/tots",
@@ -749,13 +753,12 @@ router.get(
               (SELECT COUNT(*) FROM supervisor_students ss WHERE ss.supervisor_id = sup.id) AS trainee_count,
               -- "Training Activities": one per real activity, never one per
               -- trainee row -- a Group Session for 19 trainees is 19 sessions
-              -- rows but ONE activity (it showed 334 for 10 activities). Same
-              -- count as the ToT's own Training Activities list
-              -- (utils/activitiesQuery.js): standalone sessions + single-day
-              -- Group Sessions + multi-day Sessions, by who logged them.
-              ((SELECT COUNT(*) FROM sessions s WHERE s.supervisor_id = sup.id AND s.occasion_id IS NULL) +
-               (SELECT COUNT(*) FROM session_occasions so WHERE so.supervisor_id = sup.id AND so.series_id IS NULL) +
-               (SELECT COUNT(*) FROM session_series sr WHERE sr.supervisor_id = sup.id)) AS session_count,
+              -- rows but ONE activity (it showed 334 for 10 activities):
+              -- standalone sessions + single-day Group Sessions + multi-day
+              -- Sessions. Counted for each trainer who DELIVERED it, the same
+              -- people its hours are credited to -- not for whoever logged it
+              -- (utils/creditedActivities.js).
+              ${CREDITED_ALL_SQL} AS session_count,
               (SELECT COUNT(*) FROM meetings m WHERE m.supervisor_id = sup.id) AS meeting_count,
               (SELECT COUNT(*) FROM documents d
                  JOIN supervisor_students ss2 ON ss2.student_id = d.student_id
@@ -898,6 +901,8 @@ router.get(
        ORDER BY st.full_name`, [totId]
         );
 
+        const trainingCount = creditedActivityCountSql("?", { type: "training", id: totId });
+        const supervisionCount = creditedActivityCountSql("?", { type: "supervision", id: totId });
         const { rows: statRows } = await db.query(
             // "Training activities"/"Supervision activities" used to be a
             // raw COUNT(*) of `sessions` rows -- a Group Session fans out
@@ -909,17 +914,12 @@ router.get(
             // counts once, a single-day occasion counts once regardless of
             // attendee count, a multi-day series counts once regardless of
             // day count.
+            // Counted for each trainer who DELIVERED the activity (the same
+            // people its hours go to), not for whoever logged it -- the same
+            // count as the Trainers table (utils/creditedActivities.js).
             `SELECT
-        (
-          (SELECT COUNT(*) FROM sessions WHERE supervisor_id = ? AND session_type = 'training' AND occasion_id IS NULL) +
-          (SELECT COUNT(*) FROM session_occasions so WHERE so.supervisor_id = ? AND so.session_type = 'training' AND so.series_id IS NULL) +
-          (SELECT COUNT(DISTINCT ss.id) FROM session_series ss WHERE ss.supervisor_id = ? AND ss.session_type = 'training')
-        ) AS training_sessions,
-        (
-          (SELECT COUNT(*) FROM sessions WHERE supervisor_id = ? AND session_type = 'supervision' AND occasion_id IS NULL) +
-          (SELECT COUNT(*) FROM session_occasions so WHERE so.supervisor_id = ? AND so.session_type = 'supervision' AND so.series_id IS NULL) +
-          (SELECT COUNT(DISTINCT ss.id) FROM session_series ss WHERE ss.supervisor_id = ? AND ss.session_type = 'supervision')
-        ) AS supervision_sessions,
+        ${trainingCount.sql} AS training_sessions,
+        ${supervisionCount.sql} AS supervision_sessions,
         -- Only hours for THIS Group's trainees, exactly like the Trainers
         -- table (GET /tots) -- the profile used to count every Group, so it
         -- could show a different number from the table for the same ToT.
@@ -932,7 +932,7 @@ router.get(
         (SELECT COUNT(*) FROM evaluations WHERE supervisor_id = ?) AS evaluation_count,
         (SELECT COUNT(*) FROM meetings WHERE supervisor_id = ?) AS meeting_count,
         (SELECT COUNT(*) FROM learning_materials WHERE supervisor_id = ? AND material_type != 'book' AND visibility <> 'training_team') AS material_count`,
-            [...Array(6).fill(totId), totId, groupId, totId, groupId, totId, groupId, totId, groupId, ...Array(5).fill(totId)]
+            [...trainingCount.params, ...supervisionCount.params, totId, groupId, totId, groupId, totId, groupId, totId, groupId, ...Array(5).fill(totId)]
         );
         // Session-derived delivered hours, from the shared credit rows
         // (utils/contributions.js) -- a multi-trainer day credits this ToT

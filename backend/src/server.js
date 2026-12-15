@@ -112,9 +112,19 @@ app.use(express.json());
 // these filenames aren't content-hashed, so an aggressive/immutable
 // cache would risk serving an old image under an unchanged URL.
 const STATIC_CACHE_OPTIONS = { maxAge: "1d" };
+// The pages themselves (.html) are checked with the server on every load
+// (no-cache still lets the browser reuse its copy when unchanged, via ETag),
+// so an update to a page -- and the script versions it points to -- shows up
+// on the next normal refresh instead of up to a day later.
+const PAGE_CACHE_OPTIONS = {
+  ...STATIC_CACHE_OPTIONS,
+  setHeaders(res, filePath) {
+    if (filePath.endsWith(".html")) res.setHeader("Cache-Control", "no-cache");
+  },
+};
 app.use("/uploads/events", express.static(path.join(config.uploadsDir, "events"), STATIC_CACHE_OPTIONS));
 app.use("/uploads", require("./routes/files"));
-app.use(express.static(path.join(__dirname, "../public"), STATIC_CACHE_OPTIONS));
+app.use(express.static(path.join(__dirname, "../public"), PAGE_CACHE_OPTIONS));
 
 // API answers are per-user (a dashboard, a Group's hours...): never stored
 // by the browser's or any shared/proxy cache, so one user's numbers can't be
