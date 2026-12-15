@@ -169,6 +169,7 @@
       .av2-kpi-note { font-size: 11.5px; color: var(--muted); margin-top: 4px; min-height: 1em; }
       .av2-toggle[aria-expanded="true"] i { transform: rotate(90deg); }
       .av2-toggle i { transition: transform .15s; }
+      .btn.av2-del { width: auto; margin: 0; color: var(--danger, #B3372E); }
       @media (max-width: 720px) {
         .av2-two { grid-template-columns: 1fr; }
         .av2-table thead { display: none; }
@@ -591,7 +592,7 @@
   /** Delete for a whole assignment (every recipient). The server decides
    *  whether it is allowed; this button only asks. */
   function deleteButtonHtml(a) {
-    return `<button class="btn btn-secondary" type="button" data-av2-delete="${Number(a.sampleAssignmentId)}"><i class="fa fa-trash" aria-hidden="true"></i> Delete</button>`;
+    return `<button class="btn btn-secondary av2-del" type="button" title="Delete this assignment" data-av2-delete="${Number(a.sampleAssignmentId)}"><i class="fa fa-trash" aria-hidden="true"></i> Delete</button>`;
   }
 
   function toggleButtonHtml(a) {

@@ -5454,7 +5454,7 @@
     <script src="scripts/api-config.js?v=20261104"></script>
     <script src="scripts/activity-log.js?v=20270116"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
-    <script src="scripts/assignments-v2.js?v=20270119"></script>
+    <script src="scripts/assignments-v2.js?v=20271216d"></script>
     <script src="scripts/weekly-notes.js?v=20270126"></script>
     <script src="scripts/my-program-plan.js?v=20271216"></script>
     <script>
@@ -7712,7 +7712,7 @@ async function renderAssignments() {
           <div class="row-actions">
             ${AssignmentsV2.toggleButtonHtml(a)}
             <button class="icon-btn" title="Edit" data-av2-edit="${Number(a.sampleAssignmentId)}"><i class="fa fa-pen"></i></button>
-            <button class="icon-btn danger" title="Delete" aria-label="Delete assignment" data-av2-delete="${Number(a.sampleAssignmentId)}"><i class="fa fa-trash"></i></button>
+            ${AssignmentsV2.deleteButtonHtml(a)}
           </div>
         </td>`;
     },
