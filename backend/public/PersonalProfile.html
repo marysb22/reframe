@@ -3947,6 +3947,10 @@
                             <p id="docFileLabel">PDF, Word, or image &middot; max 15MB</p>
                             <input type="file" id="docFileInput" accept=".pdf,.doc,.docx,image/*" style="width:auto;height:auto;">
                         </div>
+                        <label for="docTitle">Title *</label>
+                        <input type="text" id="docTitle" maxlength="200" dir="auto" autocomplete="off" placeholder="e.g. Consent form" required>
+                        <label for="docDescription">Description</label>
+                        <textarea id="docDescription" maxlength="2000" rows="3" dir="auto" style="resize:vertical;" placeholder="What is this document for? (optional)"></textarea>
                         <label>Share with *</label>
                         <div id="docShareOptions" style="display:flex;flex-direction:column;gap:10px;margin-top:6px;">
                             <label id="docShareGroupLabel" style="display:flex;align-items:center;gap:8px;font-weight:400;margin:0;">
@@ -4159,6 +4163,7 @@
     <script src="scripts/activity-log.js?v=20270116"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
     <script src="scripts/assignments-v2.js?v=20271216d"></script>
+    <script src="scripts/document-details.js?v=20271216e"></script>
     <script src="scripts/weekly-notes.js?v=20270126"></script>
     <script src="scripts/my-program-plan.js?v=20271216"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
@@ -4964,8 +4969,10 @@ async function loadMaterials() {
         id: `doc:${d.id}`,
         __isDocument: true,
         __documentId: d.id,
-        title: d.originalName,
-        description: null,
+        // Its own Title/Description (migration 054); older documents have
+        // none and keep showing their file name.
+        title: DocumentDetails.displayName(d),
+        description: d.description || null,
         materialType: "document",
         filename: d.filename,
         originalName: d.originalName,
@@ -5113,7 +5120,8 @@ function materialRowHtml(m) {
     // confirms this trainee is the one who uploaded it (m.canManage) --
     // the buttons are a convenience, not the actual permission check.
     const manageActions = m.__isDocument && m.canManage
-        ? `<button type="button" class="mrow-btn" onclick="changeDocumentFile(${m.__documentId})"><i class="fa fa-arrows-rotate"></i> Change File</button>
+        ? `<button type="button" class="mrow-btn" onclick="editMyDocumentDetails(${Number(m.__documentId)})"><i class="fa fa-pen"></i> Edit details</button>
+       <button type="button" class="mrow-btn" onclick="changeDocumentFile(${m.__documentId})"><i class="fa fa-arrows-rotate"></i> Change File</button>
        <button type="button" class="mrow-btn danger" onclick="confirmDeleteDocument(${m.__documentId})"><i class="fa fa-trash"></i> Delete</button>`
         : "";
     return `
@@ -5121,6 +5129,8 @@ function materialRowHtml(m) {
       <div class="mrow-icon"><i class="fa ${MATERIAL_ICONS[m.materialType] || "fa-file"}"></i></div>
       <div class="mrow-body">
         <div class="mrow-title" dir="auto">${escapeHtml(m.title)}</div>
+        ${m.__isDocument && m.description ? `<div class="doc-desc" dir="auto" style="white-space:pre-line;margin-top:2px;font-size:13px;">${DocumentDetails.esc(m.description)}</div>` : ""}
+        ${m.__isDocument && m.title !== m.originalName && m.originalName ? `<div class="mrow-meta" dir="auto"><i class="fa fa-paperclip" aria-hidden="true"></i> ${DocumentDetails.esc(m.originalName)}</div>` : ""}
         <div class="mrow-meta">${escapeHtml(capitalize(m.materialType))}${MaterialFiles.isMulti(m) ? " &middot; <strong>" + MaterialFiles.countText(m) + "</strong>" : ""} &middot; ${documentShareLabel(m)} &middot; ${sharedByText}${approvalText ? " &middot; " + approvalText : ""}${dateStr ? " &middot; " + dateStr : ""} &middot; Access: Read &amp; Download</div>
       </div>
       <div class="mrow-actions">
@@ -5161,6 +5171,14 @@ document.getElementById("docChangeFileInput").addEventListener("change", async (
         showToast(err.message, "error");
     }
 });
+
+// Title / Description (migration 054) -- the server checks again that this
+// trainee uploaded the document.
+function editMyDocumentDetails(docId) {
+    const d = documentsRaw.find((x) => Number(x.id) === Number(docId));
+    if (!d) return;
+    DocumentDetails.openEditor(d, { endpoint: "/profile/documents", onSaved: () => loadMaterials() });
+}
 
 function changeDocumentFile(docId) {
     pendingChangeFileDocId = docId;
@@ -6670,7 +6688,7 @@ async function openDocumentPreview(id) {
   const fileUrl = `${UPLOADS}/documents/${d.filename}${TOKEN_Q}`;
   const name = d.originalName || d.filename || "";
 
-  document.getElementById("matPreviewTitle").textContent = name;
+  document.getElementById("matPreviewTitle").textContent = DocumentDetails.displayName(d);
   const approvalText = documentApprovalLabelPlain(d);
   document.getElementById("matPreviewMeta").textContent =
     `Shared by ${d.uploadedByName}${d.uploadedByRole && !/^(Master Trainer|ToT)$/.test(d.uploadedByRole) ? " · " + d.uploadedByRole : ""} · ${documentShareLabelPlain(d)}${approvalText ? " · " + approvalText : ""}`;
@@ -6773,6 +6791,8 @@ document.getElementById("addDocumentForm").addEventListener("submit", async (e) 
   e.preventDefault();
   const file = document.getElementById("docFileInput").files[0];
   if (!file) return showToast("Choose a file to upload", "error");
+  const details = DocumentDetails.read("doc");
+  if (!details) return;
   const shareChoice = document.querySelector('input[name="docShareWith"]:checked');
   if (!shareChoice) return showToast("Choose who to share this document with", "error");
 
@@ -6785,6 +6805,7 @@ document.getElementById("addDocumentForm").addEventListener("submit", async (e) 
   form.append("document", file);
   form.append("shareWith", shareChoice.value);
   form.append("idempotencyKey", addDocumentIdempotencyKey || generateIdempotencyKey());
+  DocumentDetails.append(form, details);
   if (shareChoice.value === "tot") {
     const totSelect = document.getElementById("docShareTotSelect");
     if (totSelect.style.display !== "none" && totSelect.value) form.append("totId", totSelect.value);
@@ -7204,7 +7225,7 @@ function renderCalendar() {
       dayItems.slice(0, 3).map((it) => {
         const cls = it.type === "meeting" ? "meeting" : it.type === "material" ? "material" : it.type === "assignment" ? "assignment" : it.type === "note" ? "note" : "";
         const realIdx = calItems.indexOf(it);
-        return `<div class="cal-event ${cls}" dir="auto" title="${escapeHtml(it.title || "")}" onclick="openCalendarItem(calItems[${realIdx}])"><i class="fa ${calItemIcon(it.type)}"></i> ${escapeHtml(it.title || "")}</div>`;
+        return `<div class="cal-event ${cls}" dir="auto" title="${DocumentDetails.esc(it.title || "")}" onclick="openCalendarItem(calItems[${realIdx}])"><i class="fa ${calItemIcon(it.type)}"></i> ${escapeHtml(it.title || "")}</div>`;
       }).join("");
 
     body.appendChild(cell);
