@@ -194,14 +194,17 @@ async function main() {
     assertEqual(d.find((x) => x.source === "adjustment").note, "ZZPH make-up", "adjustment reason");
   });
 
-  await test("Training Activities: each activity once (not once per trainee) = ToT's own list = profile", async () => {
+  await test("Training Activities: each activity once (not once per trainee), counted for who trained = profile", async () => {
     // T logged 5 standalone sessions + 3 Group days (5 sessions rows) =
-    // 10 rows but 8 activities.
-    assertEqual(Number(row.session_count), 8, "Trainers table");
+    // 10 rows but 8 activities; that is T's own list of what T logged.
+    // T trained in 6 of them: the 11-09 day (Wael + Jawad) and the 11-10
+    // session (Jawad) were logged by T but delivered by others, so they
+    // count for them, not for T -- same people the hours go to.
+    assertEqual(Number(row.session_count), 6, "Trainers table");
     const own = await request("GET", "/supervisor/activities/summary", tokenFor(fx.tot, "supervisor"));
     assertEqual(own.status, 200, own.raw);
-    assertEqual(own.body.totalActivities, 8, "ToT's own Training Activities list");
-    assertEqual(Number(prof.stats.training_sessions) + Number(prof.stats.supervision_sessions), 8, "ToT profile");
+    assertEqual(own.body.totalActivities, 8, "ToT's own list of logged activities");
+    assertEqual(Number(prof.stats.training_sessions) + Number(prof.stats.supervision_sessions), 6, "ToT profile");
   });
 
   console.log("\nTrainee profile (Master Trainer) = trainee's own dashboard");

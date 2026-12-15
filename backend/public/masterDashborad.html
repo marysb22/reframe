@@ -4762,7 +4762,7 @@
             </div>
 
             <!-- ============================================================= -->
-            <!-- ASSIGNMENTS (group-wide, read-only)                            -->
+            <!-- ASSIGNMENTS (group-wide; MT can edit and delete)               -->
             <!-- ============================================================= -->
             <section class="dash-section" id="section-assignments" data-title="Assignments" data-eyebrow="Insights">
                 <section class="system-card" id="av2SentRoot"></section>
@@ -4807,7 +4807,7 @@
                             <h2>Assignments across your Group</h2>
                         </div>
                     </div>
-                    <div class="mt-readonly-note"><i class="fa fa-eye"></i> Overview of every trainee assignment in your Group, from every trainer. Assignments you send yourself are managed in "Assignments I sent" above.</div>
+                    <div class="mt-readonly-note"><i class="fa fa-pen-to-square"></i> Every trainee assignment in your Group, from every trainer. You can edit or delete any of them; an assignment that someone has already handed in work for can be edited but not deleted.</div>
                     <div class="toolbar">
                         <input type="text" id="assignmentSearch" placeholder="Search by title...">
                         <select id="assignmentTotFilter"><option value="">All ToTs</option></select>
@@ -9951,7 +9951,7 @@
             }
         }
 
-        // ---- Assignments (group-wide, read-only) ----------------------------
+        // ---- Assignments (group-wide; the MT can edit and delete) ------------
 
         let allAssignments = [];
 
@@ -9964,12 +9964,13 @@
         }
 
         // One row per ASSIGNMENT across the Group (GET
-        // /master-trainer/assignment-overview, read-only); "Recipients" lists
+        // /master-trainer/assignment-overview; Edit / Delete go to
+        // /supervisor/assignments/:id, scoped to this Group); "Recipients" lists
         // every trainee's status. Search, filters and paging run on the server.
         let assignmentsPage = 1;
         async function loadAssignments() {
             const sentRoot = document.getElementById("av2SentRoot");
-            if (sentRoot) AssignmentsV2.mountSent(sentRoot, { subtitle: "Send to chosen trainees of your Group or to your ToTs; review and grade what they submit." });
+            if (sentRoot) AssignmentsV2.mountSent(sentRoot, { canDelete: true, subtitle: "Send to chosen trainees of your Group or to your ToTs; review and grade what they submit." });
             const recRoot = document.getElementById("av2ReceivedRoot");
             if (recRoot) AssignmentsV2.mountReceived(recRoot);
             populateAssignmentTotFilter();
@@ -10003,7 +10004,7 @@
                     document.getElementById("asgKpiOverdueNote").textContent = note([[t.overdue, "overdue"], [t.pending, "not due yet"], [t.completed, "marked complete"]]);
                 },
                 rowHtml: (a) => `
-          <td><strong dir="auto">${escapeHtml(a.title)}</strong><div style="margin-top:6px;">${AssignmentsV2.toggleButtonHtml(a)}</div></td>
+          <td><strong dir="auto">${escapeHtml(a.title)}</strong><div class="av2-actions" style="margin-top:6px; justify-content:flex-start;">${AssignmentsV2.toggleButtonHtml(a)}<button class="btn btn-secondary" type="button" data-av2-edit="${Number(a.sampleAssignmentId)}">Edit</button>${AssignmentsV2.deleteButtonHtml(a)}</div></td>
           <td>${AssignmentsV2.recipientsLabel(a)}</td>
           <td>${escapeHtml(a.creatorName || "")}</td>
           <td>${a.dueDate ? escapeHtml(String(a.dueDate).slice(0, 10)) : "&mdash;"}</td>

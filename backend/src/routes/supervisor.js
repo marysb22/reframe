@@ -49,6 +49,7 @@ const { resolveWeekRange } = require("../utils/weekPeriod");
 const { teamIds } = require("../utils/groupTeam");
 const meetingLoc = require("../utils/meetingLocation");
 const programPlan = require("../utils/programPlan");
+const { creditedActivityCountSql } = require("../utils/creditedActivities");
 const {
   createSessionOccasion,
   recordSessionOccasionAttendance,
@@ -1679,6 +1680,7 @@ router.get(
     const h = hoursRes.rows[0];
     const a = attendanceRes.rows[0];
     const t = traineeRes.rows[0];
+    const conducted = creditedActivityCountSql("?", { completedOnly: true, id: supervisorId });
     const { rows: sessionCountRows } = await db.query(
       // "Conducted" is past tense -- a 'scheduled' (future) session hasn't
       // happened yet, so it must not count here, only 'completed'. Same
@@ -1698,16 +1700,15 @@ router.get(
       // instead of 1 -- a caseload of 4 standalone Group Sessions plus one
       // 5-day Session showed "9 activities conducted" here against the
       // Activities page's correct "5".
-      `SELECT
-         (SELECT COUNT(*) FROM sessions WHERE supervisor_id = ? AND status = 'completed' AND occasion_id IS NULL) +
-         (SELECT COUNT(*) FROM session_occasions so WHERE so.supervisor_id = ? AND so.series_id IS NULL
-            AND EXISTS (SELECT 1 FROM sessions s3 WHERE s3.occasion_id = so.id AND s3.status = 'completed')) +
-         (SELECT COUNT(DISTINCT ss.id) FROM session_series ss
-            JOIN session_occasions so2 ON so2.series_id = ss.id
-            WHERE ss.supervisor_id = ?
-            AND EXISTS (SELECT 1 FROM sessions s4 WHERE s4.occasion_id = so2.id AND s4.status = 'completed'))
-         AS session_count`,
-      [supervisorId, supervisorId, supervisorId]
+      //
+      // Counted for each trainer who DELIVERED the activity (the same people
+      // its hours are credited to above), not for whoever logged it -- a
+      // shared day counts for every trainer listed on it, and a day this
+      // ToT only logged for someone else doesn't count for them
+      // (utils/creditedActivities.js; same count as the Master Trainer's
+      // Trainers table, limited to activities that took place).
+      `SELECT ${conducted.sql} AS session_count`,
+      conducted.params
     );
     t.session_count = sessionCountRows[0].session_count;
 
@@ -2377,6 +2378,33 @@ router.post("/assignments", async (req, res) => {
   }
 });
 
+// Whose assignments the caller may open, edit and (Master Trainer only)
+// delete:
+//   - their own, and a Master Trainer's co-Master Trainers' (teamIds);
+//   - for a Master Trainer with a Group, also every trainee assignment sent
+//     by a trainer of that Group (their ToTs) -- the same assignments the
+//     Group's Assignments overview lists (MT_ASG_SCOPE in Mastertrainer.js:
+//     sender in the Group, sent to a trainee). An assignment a ToT sent to
+//     the Master Trainer themself is not theirs to change.
+// A ToT's reach is unchanged: only their own.
+async function assignmentScope(db, userId) {
+  const team = await teamIds(db, userId);
+  const { rows } = await db.query(
+    `SELECT co.id FROM supervisors me
+       JOIN supervisors co ON co.group_id = me.group_id
+      WHERE me.id = ? AND me.supervisor_type = 'primary' AND me.group_id IS NOT NULL`,
+    [userId]
+  );
+  const groupTrainers = rows.map((r) => Number(r.id)).filter((id) => !team.includes(id));
+  return {
+    team,
+    groupTrainers,
+    // mysql2 can't bind an empty list; -1 is never a supervisor id.
+    sql: (a) => `(${a}.supervisor_id IN (?) OR (${a}.supervisor_id IN (?) AND ${a}.student_id IS NOT NULL))`,
+    params: () => [team, groupTrainers.length ? groupTrainers : [-1]],
+  };
+}
+
 // PUT /api/supervisor/assignments/:id -- the creator edits an assignment:
 // title/Arabic title/instructions/Arabic instructions/deadline, adds files
 // ("attachments") and removes files (removeAttachmentIds JSON). Applies to
@@ -2412,7 +2440,8 @@ router.put("/assignments/:id", async (req, res) => {
     }
 
     const result = await inAssignmentTransaction(files, async (db) => {
-      const { rows } = await db.query("SELECT * FROM assignments WHERE id = ? AND supervisor_id IN (?) FOR UPDATE", [id, await teamIds(db, req.user.id)]);
+      const scope = await assignmentScope(db, req.user.id);
+      const { rows } = await db.query(`SELECT * FROM assignments a WHERE a.id = ? AND ${scope.sql("a")} FOR UPDATE`, [id, ...scope.params()]);
       if (!rows.length) return { status: 404, body: { error: "Assignment not found" } };
       const row = rows[0];
 
@@ -2582,6 +2611,139 @@ router.put("/assignments/:id", async (req, res) => {
   }
 });
 
+// DELETE /api/supervisor/assignments/:id -- deletes a whole assignment
+// (every recipient of it), e.g. one sent by mistake. Allowed to whoever may
+// manage it (assignmentScope): the trainer who sent it, and a Master Trainer
+// for their own, their co-Master Trainers', or one a trainer of their Group
+// sent to trainees. Trainees never reach this router (requireSupervisor). One assignment is its batch's rows from the same sender, or
+// -- from before batches -- the rows the list shows as one assignment (same
+// sender, title, deadline and creation minute, the same rule as the edit
+// above and utils/assignmentOverview.js).
+//
+// Not while anyone has handed in work on it: assignment_submissions is ON
+// DELETE CASCADE, so that would destroy trainees' submitted files, grades and
+// feedback -- the same rule as DELETE /records/assignment/:id. The 409 says
+// how many recipients submitted, so the page can say why.
+// Recorded in audit_logs with what was deleted; the attachment files are
+// removed from disk only after the delete is committed.
+router.delete("/assignments/:id", async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "Invalid assignment" });
+    const removedFiles = [];
+    const result = await inAssignmentTransaction([], async (db) => {
+      // Who may delete: the trainer who sent it (their own assignments only),
+      // and a Master Trainer (also every trainee assignment of their Group).
+      // assignmentScope is exactly that reach; anyone else gets a 404.
+      const me = await whoAmI(db, req.user.id);
+      if (!me) return { status: 403, body: { error: "Only a trainer can delete an assignment" } };
+      const scope = await assignmentScope(db, req.user.id);
+      const { rows } = await db.query(`SELECT * FROM assignments a WHERE a.id = ? AND ${scope.sql("a")} FOR UPDATE`, [id, ...scope.params()]);
+      if (!rows.length) return { status: 404, body: { error: "Assignment not found" } };
+      const row = rows[0];
+
+      let members;
+      if (row.batch_id) {
+        ({ rows: members } = await db.query(
+          "SELECT id, student_id, recipient_supervisor_id, attachment_filename FROM assignments WHERE batch_id = ? AND supervisor_id = ? FOR UPDATE",
+          [row.batch_id, row.supervisor_id]
+        ));
+      } else {
+        ({ rows: members } = await db.query(
+          `SELECT id, student_id, recipient_supervisor_id, attachment_filename FROM assignments
+            WHERE batch_id IS NULL AND supervisor_id = ? AND title = ? AND due_date <=> ?
+              AND DATE_FORMAT(created_at, '%Y-%m-%d %H:%i') = ?
+            FOR UPDATE`,
+          [row.supervisor_id, row.title, row.due_date, String(row.created_at).slice(0, 16)]
+        ));
+      }
+      const ids = members.map((m) => Number(m.id));
+      if (!ids.includes(id)) ids.push(id); // never lose the row that was asked for
+
+      const { rows: [sub] } = await db.query(
+        "SELECT COUNT(DISTINCT assignment_id) AS recipients FROM assignment_submissions WHERE assignment_id IN (?)",
+        [ids]
+      );
+      const submitted = Number(sub.recipients);
+      if (submitted > 0) {
+        return {
+          status: 409,
+          body: {
+            error: submitted === 1
+              ? "1 recipient already handed in work on this assignment, so it can't be deleted. You can still edit it."
+              : `${submitted} recipients already handed in work on this assignment, so it can't be deleted. You can still edit it.`,
+            code: "has_submissions",
+            submitted,
+          },
+        };
+      }
+
+      let attachments = [];
+      if (row.batch_id) {
+        ({ rows: attachments } = await db.query("SELECT id, filename, original_name FROM assignment_attachments WHERE batch_id = ?", [row.batch_id]));
+      }
+      const legacyFiles = [...new Set(members.map((m) => m.attachment_filename).filter(Boolean))];
+
+      await db.query("DELETE FROM notifications WHERE related_entity_type IN ('assignment', 'received_assignment') AND related_entity_id IN (?)", [ids]);
+      // An email about this assignment that has not gone out yet must not go
+      // out after the assignment is gone. Sent emails stay as the record.
+      if ((await schemaFeatures(db)).outbox) {
+        const keys = ids.flatMap((x) => [`asg-new:${x}`, `asg-upd:${x}:%`]);
+        await db.query(
+          `UPDATE email_outbox SET status = 'skipped', last_error = 'assignment deleted'
+            WHERE status IN ('pending', 'failed') AND (${keys.map(() => "event_key LIKE ?").join(" OR ")})`,
+          keys
+        );
+      }
+      await db.query("DELETE FROM assignments WHERE id IN (?)", [ids]);
+      // A file from before batches is removed only if no other assignment
+      // row still points to it.
+      if (legacyFiles.length) {
+        const { rows: stillUsed } = await db.query("SELECT DISTINCT attachment_filename AS f FROM assignments WHERE attachment_filename IN (?)", [legacyFiles]);
+        const used = new Set(stillUsed.map((r) => r.f));
+        for (const f of legacyFiles) if (!used.has(f)) removedFiles.push(f);
+      }
+      if (row.batch_id) {
+        const { rows: [left] } = await db.query("SELECT COUNT(*) AS n FROM assignments WHERE batch_id = ?", [row.batch_id]);
+        if (Number(left.n) === 0) {
+          await db.query("DELETE FROM assignment_batches WHERE id = ?", [row.batch_id]);
+          for (const f of attachments) removedFiles.push(f.filename);
+        }
+      }
+
+      await db.query(
+        "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, old_values) VALUES (?, 'assignment deleted', ?, ?, ?)",
+        [
+          req.user.id,
+          row.batch_id ? "assignment_batches" : "assignments",
+          row.batch_id ? row.batch_id : id,
+          JSON.stringify({
+            title: row.title,
+            sentBy: Number(row.supervisor_id),
+            dueDate: row.due_date ? String(row.due_date).slice(0, 10) : null,
+            assignmentIds: ids,
+            traineeIds: members.filter((m) => m.student_id != null).map((m) => Number(m.student_id)),
+            trainerIds: members.filter((m) => m.recipient_supervisor_id != null).map((m) => Number(m.recipient_supervisor_id)),
+            attachments: attachments.map((f) => f.original_name),
+          }),
+        ]
+      );
+      return { status: 200, body: { success: true, deletedRecipients: ids.length } };
+    });
+    if (result.status === 200) {
+      for (const name of removedFiles) {
+        fs.unlink(path.join(config.uploadsDir, "assignments", path.basename(name)), (e) => {
+          if (e && e.code !== "ENOENT") console.error("[assignments] could not delete a deleted assignment's file:", e.message);
+        });
+      }
+    }
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    console.error("[assignments] delete failed:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
 // GET /api/supervisor/received-assignments -- assignments addressed TO the
 // caller (a ToT from their Master Trainer, a Master Trainer from their ToT).
 router.get(
@@ -2717,9 +2879,10 @@ router.get(
 router.get(
   "/assignments/:id",
   asyncRoute(async (req, res, db) => {
-    const { rows } = await db.query(`${ASSIGNMENT_WITH_SUBMISSION_SELECT} WHERE a.id = ? AND a.supervisor_id IN (?)`, [
+    const scope = await assignmentScope(db, req.user.id);
+    const { rows } = await db.query(`${ASSIGNMENT_WITH_SUBMISSION_SELECT} WHERE a.id = ? AND ${scope.sql("a")}`, [
       req.params.id,
-      await teamIds(db, req.user.id),
+      ...scope.params(),
     ]);
     if (!rows.length) return res.status(404).json({ error: "Assignment not found" });
     const { rows: todayRows } = await db.query("SELECT CURDATE() AS today");

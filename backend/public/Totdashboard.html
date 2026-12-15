@@ -7712,6 +7712,7 @@ async function renderAssignments() {
           <div class="row-actions">
             ${AssignmentsV2.toggleButtonHtml(a)}
             <button class="icon-btn" title="Edit" data-av2-edit="${Number(a.sampleAssignmentId)}"><i class="fa fa-pen"></i></button>
+            <button class="icon-btn danger" title="Delete" aria-label="Delete assignment" data-av2-delete="${Number(a.sampleAssignmentId)}"><i class="fa fa-trash"></i></button>
           </div>
         </td>`;
     },
