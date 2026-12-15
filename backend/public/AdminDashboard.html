@@ -5670,7 +5670,7 @@ function renderSpDocuments(documents) {
       const fileUrl = `${API_BASE}/uploads/documents/${d.filename}${TOKEN_Q}`;
       return `
     <tr>
-      <td>${escapeHtml(d.originalName)}</td>
+      <td dir="auto">${d.title ? `<strong>${escapeHtml(d.title)}</strong><br><span style="color:var(--muted);font-size:12px;">${escapeHtml(d.originalName)}</span>` : escapeHtml(d.originalName)}</td>
       <td>${d.uploadedByName ? escapeHtml(d.uploadedByName) : "&mdash;"}${d.uploadedByRole && !/^(Master Trainer|ToT)$/.test(d.uploadedByRole) ? " &middot; " + escapeHtml(d.uploadedByRole) : ""}</td>
       <td>${new Date(d.createdAt).toLocaleDateString()}</td>
       <td>

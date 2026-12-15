@@ -3402,8 +3402,18 @@ router.get(
         // student_code (this route's one addition beyond the shared shape,
         // since a Group-shared document has no single "recipient student")
         // are merged back in afterward rather than added to the serializer.
+        // canManage: this Master Trainer (or a co-Master Trainer of the same
+        // Group account) uploaded it -- the same rule PATCH
+        // /supervisor/documents/:id/details checks before editing its
+        // Title/Description. Only decides whether the page shows the button.
+        const team = (req.masterTrainer.teamIds || [req.masterTrainer.id]).map(Number);
         res.json({
-            documents: rows.map((r) => ({ ...toDocument(r), studentName: r.student_name || null, studentCode: r.student_code || null })),
+            documents: rows.map((r) => ({
+                ...toDocument(r),
+                studentName: r.student_name || null,
+                studentCode: r.student_code || null,
+                canManage: team.includes(Number(r.uploaded_by)),
+            })),
         });
     })
 );

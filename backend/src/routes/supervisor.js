@@ -86,6 +86,7 @@ const {
   leadProvider,
 } = require("../utils/contributions");
 const { DOCUMENT_SELECT } = require("../utils/documentsQuery");
+const { documentDetailsEnabled, readDocumentDetails, uploadDocumentDetails, detailsInsertParts } = require("../utils/documentDetails");
 
 const router = express.Router();
 
@@ -3083,11 +3084,17 @@ router.post("/students/:studentId/documents", (req, res) => {
         return res.status(200).json({ ...toDocument({ ...existing, uploaded_by_name: req.user.member_code }), canManage: true });
       }
 
+      const details = await uploadDocumentDetails(pool, req.body);
+      if (details.error) {
+        fs.unlink(req.file.path, () => {});
+        return res.status(400).json({ error: details.error });
+      }
+      const dx = detailsInsertParts(details.value);
+
       const assigned = await pool.query(
         "SELECT 1 FROM supervisor_students WHERE supervisor_id = ? AND student_id = ?",
         [req.user.id, studentId]
       );
-      await chatCore.syncLegacyRead(db, "dm", chatId, req.user.id);
       if (!assigned.rows.length) {
         fs.unlink(req.file.path, () => {});
         return res.status(403).json({ error: "You are not assigned to this trainee" });
@@ -3108,13 +3115,13 @@ router.post("/students/:studentId/documents", (req, res) => {
             return res.status(400).json({ error: "This trainee has no group to share with" });
           }
           insert = await pool.query(
-            `INSERT INTO documents (student_id, group_id, uploaded_by, filename, original_name, idempotency_key) VALUES (NULL,?,?,?,?,?)`,
-            [groupId, req.user.id, req.file.filename, req.file.originalname, idempotencyKey || null]
+            `INSERT INTO documents (student_id, group_id, uploaded_by, filename, original_name, idempotency_key${dx.cols}) VALUES (NULL,?,?,?,?,?${dx.marks})`,
+            [groupId, req.user.id, req.file.filename, req.file.originalname, idempotencyKey || null, ...dx.values]
           );
         } else {
           insert = await pool.query(
-            `INSERT INTO documents (student_id, uploaded_by, filename, original_name, idempotency_key) VALUES (?,?,?,?,?)`,
-            [studentId, req.user.id, req.file.filename, req.file.originalname, idempotencyKey || null]
+            `INSERT INTO documents (student_id, uploaded_by, filename, original_name, idempotency_key${dx.cols}) VALUES (?,?,?,?,?${dx.marks})`,
+            [studentId, req.user.id, req.file.filename, req.file.originalname, idempotencyKey || null, ...dx.values]
           );
         }
       } catch (dbErr) {
@@ -3177,6 +3184,13 @@ router.post("/documents", (req, res) => {
         return res.status(200).json({ ...toDocument({ ...existing, uploaded_by_name: req.user.member_code }), canManage: true });
       }
 
+      const details = await uploadDocumentDetails(pool, req.body);
+      if (details.error) {
+        fs.unlink(req.file.path, () => {});
+        return res.status(400).json({ error: details.error });
+      }
+      const dx = detailsInsertParts(details.value);
+
       const { rows: meRows } = await pool.query("SELECT group_id FROM supervisors WHERE id = ?", [req.user.id]);
       const groupId = meRows[0] && meRows[0].group_id;
       if (!groupId) {
@@ -3207,8 +3221,8 @@ router.post("/documents", (req, res) => {
       let insert;
       try {
         insert = await pool.query(
-          `INSERT INTO documents (student_id, group_id, shared_with_supervisor_id, uploaded_by, filename, original_name, idempotency_key) VALUES (NULL,?,?,?,?,?,?)`,
-          [finalGroupId, finalTargetSupervisorId, req.user.id, req.file.filename, req.file.originalname, idempotencyKey || null]
+          `INSERT INTO documents (student_id, group_id, shared_with_supervisor_id, uploaded_by, filename, original_name, idempotency_key${dx.cols}) VALUES (NULL,?,?,?,?,?,?${dx.marks})`,
+          [finalGroupId, finalTargetSupervisorId, req.user.id, req.file.filename, req.file.originalname, idempotencyKey || null, ...dx.values]
         );
       } catch (dbErr) {
         if (dbErr.code === "ER_DUP_ENTRY" && idempotencyKey) {
@@ -3283,6 +3297,46 @@ router.put("/documents/:id", (req, res) => {
     }
   });
 });
+
+// PATCH /api/supervisor/documents/:id/details  { title, description }
+// Changes a document's Title and Description (migration 054). Same rule as
+// Change File and Delete right around it: only the supervisor who uploaded
+// it (or a co-Master Trainer of the same Group account, see teamIds). The
+// file, its sharing target and its approval state are never touched.
+router.patch(
+  "/documents/:id/details",
+  asyncRoute(async (req, res, db) => {
+    const docId = Number(req.params.id);
+    if (!Number.isInteger(docId) || docId <= 0) return res.status(400).json({ error: "Invalid document id" });
+    if (!(await documentDetailsEnabled(db))) {
+      return res.status(503).json({ error: "Document titles aren't set up on this server yet (database migration 054)" });
+    }
+    const parsed = readDocumentDetails(req.body);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+
+    const { rows } = await db.query("SELECT uploaded_by, title, description FROM documents WHERE id = ? FOR UPDATE", [docId]);
+    if (!rows.length) return res.status(404).json({ error: "Document not found" });
+    if (!(await teamIds(db, req.user.id)).includes(Number(rows[0].uploaded_by))) {
+      return res.status(403).json({ error: "You can only edit a document you uploaded" });
+    }
+
+    const { title, description } = parsed.value;
+    await db.query("UPDATE documents SET title = ?, description = ? WHERE id = ?", [title, description, docId]);
+    await db.query(
+      `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, old_values, new_values)
+       VALUES (?, 'document_details_updated', 'documents', ?, ?, ?)`,
+      [
+        req.user.id,
+        docId,
+        JSON.stringify({ title: rows[0].title, description: rows[0].description }),
+        JSON.stringify({ title, description }),
+      ]
+    );
+
+    const { rows: updated } = await db.query(`${DOCUMENT_SELECT} WHERE d.id = ?`, [docId]);
+    res.json({ ...toDocument(updated[0]), canManage: true });
+  })
+);
 
 // DELETE /api/supervisor/documents/:id -- only the supervisor who uploaded a
 // document may delete it. Mirrors admin.js's DELETE /admin/documents/:id

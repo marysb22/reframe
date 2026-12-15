@@ -1,6 +1,7 @@
 const { createNotification, getUserContactInfo } = require("./notifications");
 const { providerNameSql } = require("./guestTrainers");
 const { attachContributions, attachToSessionRows } = require("./contributions");
+const { documentDetailsEnabled } = require("./documentDetails");
 
 // Shared "activities in a date range, for the Calendar" queries -- one
 // implementation reused by all four roles (ToT/ Master Trainer/ Admin/
@@ -114,6 +115,10 @@ async function getMaterialsInRange(db, scope, start, end) {
 // documents has no `title` column (it's an uploaded file) -- original_name
 // is the closest real field to show, falling back to document_type.
 async function getDocumentsInRange(db, scope, start, end) {
+  // The document's own Title (migration 054) when it has one.
+  const titleSql = (await documentDetailsEnabled(db))
+    ? "COALESCE(NULLIF(d.title, ''), d.original_name, d.document_type)"
+    : "COALESCE(d.original_name, d.document_type)";
   if (scope.kind === "group") {
     // A document can be targeted at one specific trainee (student_id set,
     // its OWN group_id reached via that trainee) or shared at the whole
@@ -121,7 +126,7 @@ async function getDocumentsInRange(db, scope, start, end) {
     // matches both shapes, same as routes/files.js's own authorizer for
     // this exact table.
     const { rows } = await db.query(
-      `SELECT d.id, COALESCE(d.original_name, d.document_type) AS title, DATE(d.created_at) AS date FROM documents d
+      `SELECT d.id, ${titleSql} AS title, DATE(d.created_at) AS date FROM documents d
        LEFT JOIN students st ON st.id = d.student_id
        WHERE (st.group_id = ? OR d.group_id = ?) AND DATE(d.created_at) BETWEEN ? AND ?`,
       [scope.groupId, scope.groupId, start, end]
@@ -131,7 +136,7 @@ async function getDocumentsInRange(db, scope, start, end) {
   const col = scope.kind === "student" ? "student_id" : "uploaded_by";
   const { clause, params } = scopeSql(col, scope);
   const { rows } = await db.query(
-    `SELECT id, COALESCE(original_name, document_type) AS title, DATE(created_at) AS date FROM documents WHERE ${clause} AND DATE(created_at) BETWEEN ? AND ?`,
+    `SELECT d.id, ${titleSql} AS title, DATE(d.created_at) AS date FROM documents d WHERE ${clause} AND DATE(d.created_at) BETWEEN ? AND ?`,
     [...params, start, end]
   );
   return rows.map((r) => ({ type: "document", id: r.id, date: String(r.date), title: r.title || "Document" }));

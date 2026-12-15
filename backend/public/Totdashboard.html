@@ -5041,6 +5041,10 @@
                     <form id="addDocumentForm">
                         <label>File (PDF, Word, or image)</label>
                         <input type="file" id="adFileInput" accept=".pdf,.doc,.docx,image/*" required>
+                        <label for="adTitle">Title *</label>
+                        <input type="text" id="adTitle" maxlength="200" dir="auto" autocomplete="off" placeholder="e.g. Consent form" required>
+                        <label for="adDescription">Description</label>
+                        <textarea id="adDescription" maxlength="2000" rows="3" dir="auto" style="padding:10px 13px;resize:vertical;" placeholder="What is this document for? (optional)"></textarea>
                         <div class="modal-actions"><button type="submit" class="btn">Upload</button></div>
                     </form>
                 </div>
@@ -5455,6 +5459,7 @@
     <script src="scripts/activity-log.js?v=20270116"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
     <script src="scripts/assignments-v2.js?v=20271216d"></script>
+    <script src="scripts/document-details.js?v=20271216e"></script>
     <script src="scripts/weekly-notes.js?v=20270126"></script>
     <script src="scripts/my-program-plan.js?v=20271216"></script>
     <script>
@@ -7008,6 +7013,7 @@ function renderDocumentsPanel(container) {
     <form class="record-form" id="docForm">
       <label>Upload a document (PDF, Word, or image)</label>
       <input type="file" id="docFile" accept=".pdf,.doc,.docx,image/*" required>
+      ${DocumentDetails.fieldsHtml("docForm")}
       <label style="display:flex;align-items:center;gap:6px;font-weight:400;">
         <input type="checkbox" id="docShareGroup" style="width:auto;"> Share with this trainee's whole group instead of just them
       </label>
@@ -7017,12 +7023,13 @@ function renderDocumentsPanel(container) {
       ${docs.length ? docs.map((d) => `
         <li class="doc-item">
           <div>
-            <div class="mrow-title" dir="auto">${escapeHtml(d.originalName)}</div>
+            ${DocumentDetails.headHtml(d)}
             <div class="rmeta">uploaded by ${escapeHtml(d.uploadedByName)}${d.isGroupShared ? " &middot; shared with the whole group" : ""}</div>
             <div class="mrow-actions" style="margin-top:4px;">
               <button type="button" class="mrow-btn primary" onclick="openStudentDocumentPreview(${d.id})"><i class="fa fa-eye"></i> Open</button>
               <a class="mrow-btn" href="${withDownloadMode(`${UPLOADS}/documents/${d.filename}${TOKEN_Q}`)}" target="_blank" rel="noopener" download="${escapeHtml(d.originalName || "")}"><i class="fa fa-download"></i> Download</a>
-              ${d.canManage ? `<button type="button" class="mrow-btn" onclick="changeDocumentFile(${d.id})"><i class="fa fa-arrows-rotate"></i> Change File</button>
+              ${d.canManage ? `${DocumentDetails.editButtonHtml(d)}
+              <button type="button" class="mrow-btn" onclick="changeDocumentFile(${d.id})"><i class="fa fa-arrows-rotate"></i> Change File</button>
               <button type="button" class="mrow-btn danger" onclick="confirmDeleteDocument(${d.id})"><i class="fa fa-trash"></i> Delete</button>` : ""}
             </div>
           </div>
@@ -7031,10 +7038,20 @@ function renderDocumentsPanel(container) {
     </ul>
   `;
 
+  DocumentDetails.wireEdit(container, (id) => docs.find((x) => Number(x.id) === id), {
+    endpoint: "/supervisor/documents",
+    onSaved: async () => {
+      await refreshCurrentStudent();
+      loadedSections.delete("documents");
+    },
+  });
+
   document.getElementById("docForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const file = document.getElementById("docFile").files[0];
     if (!file) return;
+    const details = DocumentDetails.read("docForm");
+    if (!details) return;
     const submitBtn = e.target.querySelector('button[type="submit"]');
     const originalLabel = submitBtn.textContent;
     submitBtn.disabled = true;
@@ -7042,6 +7059,7 @@ function renderDocumentsPanel(container) {
     const form = new FormData();
     form.append("document", file);
     form.append("idempotencyKey", docIdempotencyKey);
+    DocumentDetails.append(form, details);
     if (document.getElementById("docShareGroup").checked) form.append("shareWithGroup", "1");
     try {
       const response = await fetch(`${API}/supervisor/students/${currentStudentId}/documents`, {
@@ -7345,7 +7363,7 @@ async function openDocumentPreviewGeneric(d) {
   if (!d) return;
   const name = d.originalName || "";
   const fileUrl = `${UPLOADS}/documents/${d.filename}${TOKEN_Q}`;
-  document.getElementById("matPreviewTitle").textContent = name;
+  document.getElementById("matPreviewTitle").textContent = DocumentDetails.displayName(d);
   const approvalText = d.approvalStatus === "pending" ? "Pending Approval" : d.approvalStatus === "approved" && d.approvedByName ? `Approved by ${d.approvedByName}` : "";
   document.getElementById("matPreviewMeta").textContent = `Uploaded by ${d.uploadedByName || ""}${approvalText ? " · " + approvalText : ""}`;
   const body = document.getElementById("matPreviewBody");
@@ -10039,13 +10057,14 @@ async function loadAllDocuments() {
       // backend re-checks uploaded_by on every PUT/DELETE regardless of
       // what this button shows.
       const manageActions = d.canManage
-        ? `<button type="button" class="mrow-btn" onclick="changeDocumentFile(${d.id})"><i class="fa fa-arrows-rotate"></i> Change File</button>
+        ? `${DocumentDetails.editButtonHtml(d)}
+           <button type="button" class="mrow-btn" onclick="changeDocumentFile(${d.id})"><i class="fa fa-arrows-rotate"></i> Change File</button>
            <button type="button" class="mrow-btn danger" onclick="confirmDeleteDocument(${d.id})"><i class="fa fa-trash"></i> Delete</button>`
         : "";
       return `
       <li class="doc-item">
         <div>
-          <div class="mrow-title" dir="auto">${escapeHtml(d.originalName)}</div>
+          ${DocumentDetails.headHtml(d)}
           <div class="rmeta">${studentPrefix}Shared by ${escapeHtml(d.uploadedByName)}${roleText}${sharedText}${approvalText}</div>
           <div class="mrow-actions" style="margin-top:4px;">
             <button type="button" class="mrow-btn primary" onclick="openAllDocumentsPreview(${d.id})"><i class="fa fa-eye"></i> Open</button>
@@ -10058,6 +10077,13 @@ async function loadAllDocuments() {
     `;
     })
     .join("");
+  DocumentDetails.wireEdit(list, (id) => allDocumentsRaw.find((x) => Number(x.id) === id), {
+    endpoint: "/supervisor/documents",
+    onSaved: async () => {
+      loadAllDocuments();
+      if (currentStudentId) refreshCurrentStudent();
+    },
+  });
 }
 
 // ---- Add Document (from the general Documents section) -------------------
@@ -10073,6 +10099,8 @@ document.getElementById("addDocumentForm").addEventListener("submit", async (e) 
   e.preventDefault();
   const file = document.getElementById("adFileInput").files[0];
   if (!file) return showToast("Choose a file", "error");
+  const details = DocumentDetails.read("ad");
+  if (!details) return;
 
   const submitBtn = e.target.querySelector('button[type="submit"]');
   const originalLabel = submitBtn.textContent;
@@ -10082,6 +10110,7 @@ document.getElementById("addDocumentForm").addEventListener("submit", async (e) 
   const form = new FormData();
   form.append("document", file);
   form.append("idempotencyKey", addDocumentIdempotencyKey || generateIdempotencyKey());
+  DocumentDetails.append(form, details);
 
   try {
     const response = await fetch(`${API}/supervisor/documents`, {
@@ -10642,7 +10671,7 @@ function renderCalendar() {
       dayItems.slice(0, 3).map((it) => {
         const cls = it.type === "meeting" ? "meeting" : it.type === "material" ? "material" : it.type === "assignment" ? "assignment" : it.type === "note" ? "note" : "";
         const realIdx = calItems.indexOf(it);
-        return `<div class="cal-event ${cls}" dir="auto" title="${escapeHtml(it.title || "")}" onclick="openCalendarItem(calItems[${realIdx}])"><i class="fa ${calItemIcon(it.type)}"></i> ${escapeHtml(it.title || "")}</div>`;
+        return `<div class="cal-event ${cls}" dir="auto" title="${DocumentDetails.esc(it.title || "")}" onclick="openCalendarItem(calItems[${realIdx}])"><i class="fa ${calItemIcon(it.type)}"></i> ${escapeHtml(it.title || "")}</div>`;
       }).join("");
 
     body.appendChild(cell);

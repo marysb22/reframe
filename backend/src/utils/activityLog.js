@@ -59,6 +59,7 @@ const LABELS = {
   "library download rejected": ["Declined a download request", "fa-download", "library"],
   document_approved: ["Approved a document", "fa-file-circle-check", "library"],
   document_deleted: ["Deleted a document", "fa-file-circle-xmark", "library"],
+  document_details_updated: ["Edited a document's title or description", "fa-file-pen", "library"],
 
   "meeting scheduled": ["Scheduled a meeting", "fa-video", "meetings"],
   "meeting updated": ["Changed a meeting", "fa-video", "meetings"],

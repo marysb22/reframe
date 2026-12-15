@@ -350,6 +350,10 @@ function toDocument(row) {
     id: row.id,
     filename: row.filename,
     originalName: row.original_name,
+    // Migration 054: the uploader's own Title/Description. null on older
+    // documents (and before the migration); pages show the file name then.
+    title: row.title || null,
+    description: row.description || null,
     uploadedByName: row.uploaded_by_name,
     uploadedByRole: documentUploaderRole(row),
     sharedWith: documentSharedWith(row),

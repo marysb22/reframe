@@ -4693,6 +4693,10 @@
                         </select>
                         <label>File (PDF, Word, or image)</label>
                         <input type="file" id="admtFileInput" accept=".pdf,.doc,.docx,image/*" required>
+                        <label for="admtTitle">Title *</label>
+                        <input type="text" id="admtTitle" maxlength="200" dir="auto" autocomplete="off" placeholder="e.g. Consent form" required>
+                        <label for="admtDescription">Description</label>
+                        <textarea id="admtDescription" maxlength="2000" rows="3" dir="auto" style="padding:10px 13px;resize:vertical;" placeholder="What is this document for? (optional)"></textarea>
                         <div class="modal-actions">
                             <button type="button" class="btn btn-secondary" onclick="closeModal('addMtDocumentModal')">Cancel</button>
                             <button type="submit" class="btn">Upload</button>
@@ -5212,6 +5216,7 @@
     <script src="scripts/mt-needs-attention.js?v=20261213"></script>
     <script src="scripts/weekly-reports.js?v=20270127"></script>
     <script src="scripts/assignments-v2.js?v=20271216d"></script>
+    <script src="scripts/document-details.js?v=20271216e"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
     <script src="scripts/guest-providers.js?v=20270126"></script>
@@ -6549,7 +6554,7 @@
                 c.innerHTML = currentTot.documents.length ? `
           <ul class="doc-list">${currentTot.documents.map((d) => `
             <li class="doc-item"><div>
-              <div class="mrow-title" dir="auto">${escapeHtml(d.originalName || d.original_name)}</div>
+              ${DocumentDetails.headHtml(d)}
               <div class="mrow-actions" style="margin-top:4px;">
                 <button type="button" class="mrow-btn primary" onclick="openTotDocumentPreview(${d.id})"><i class="fa fa-eye"></i> Open</button>
                 <a class="mrow-btn" href="${withDownloadMode(`${UPLOADS}/documents/${d.filename}${TOKEN_Q}`)}" target="_blank" rel="noopener" download="${escapeHtml(d.originalName || d.original_name || "")}"><i class="fa fa-download"></i> Download</a>
@@ -8103,7 +8108,7 @@
                 c.innerHTML = currentTrainee.documents.length ? `
           <ul class="doc-list">${currentTrainee.documents.map((d) => `
             <li class="doc-item"><div>
-              <div class="mrow-title" dir="auto">${escapeHtml(d.originalName || d.original_name)}</div>
+              ${DocumentDetails.headHtml(d)}
               <div class="mrow-actions" style="margin-top:4px;">
                 <button type="button" class="mrow-btn primary" onclick="openTraineeDocumentPreview(${d.id})"><i class="fa fa-eye"></i> Open</button>
                 <a class="mrow-btn" href="${withDownloadMode(`${UPLOADS}/documents/${d.filename}${TOKEN_Q}`)}" target="_blank" rel="noopener" download="${escapeHtml(d.originalName || d.original_name || "")}"><i class="fa fa-download"></i> Download</a>
@@ -8745,7 +8750,7 @@
             if (!d) return;
             const name = d.originalName || d.original_name || "";
             const fileUrl = `${UPLOADS}/documents/${d.filename}${TOKEN_Q}`;
-            document.getElementById("matPreviewTitle").textContent = name;
+            document.getElementById("matPreviewTitle").textContent = DocumentDetails.displayName(d);
             const approvalText = d.approvalStatus === "pending" ? "Pending Approval" : d.approvalStatus === "approved" && d.approvedByName ? `Approved by ${d.approvedByName}` : "";
             document.getElementById("matPreviewMeta").textContent = `Uploaded by ${d.uploadedByName || d.uploaded_by_name || ""}${approvalText ? " · " + approvalText : ""}`;
             const body = document.getElementById("matPreviewBody");
@@ -8851,9 +8856,11 @@
             e.preventDefault();
             const file = document.getElementById("admtFileInput").files[0];
             if (!file) return showToast("Choose a file", "error");
+            const details = DocumentDetails.read("admt");
+            if (!details) return;
 
             const targetType = document.getElementById("admtTargetType").value;
-            if (targetType === "trainers") return shareMtDocumentWithTrainers(e, file);
+            if (targetType === "trainers") return shareMtDocumentWithTrainers(e, file, details);
             const isAllTots = targetType === "all-tots";
             if (isAllTots && !allTots.length) return showToast("No Trainers (ToTs) in your Group yet", "error");
             const targets = isAllTots ? allTots.map((t) => t.id) : [null];
@@ -8875,6 +8882,7 @@
                     const form = new FormData();
                     form.append("document", file);
                     form.append("idempotencyKey", generateIdempotencyKey());
+                    DocumentDetails.append(form, details);
                     if (totId) form.append("targetSupervisorId", totId);
                     const response = await fetch(`${API}/supervisor/documents`, {
                         method: "POST",
@@ -8899,14 +8907,16 @@
         // "Trainers only": stored in the private Trainer Space (Documents
         // section) of this Group -- the Master Trainer and ToTs see it,
         // no trainee can list or download it (migration 040).
-        async function shareMtDocumentWithTrainers(e, file) {
+        async function shareMtDocumentWithTrainers(e, file, details) {
             const submitBtn = e.target.querySelector('button[type="submit"]');
             const originalLabel = submitBtn.textContent;
             submitBtn.disabled = true;
             submitBtn.textContent = "Uploading…";
             try {
                 const form = new FormData();
-                form.append("title", file.name);
+                // Trainer Space keeps its own Title and Description fields.
+                form.append("title", details.title);
+                if (details.description) form.append("description", details.description);
                 form.append("materialType", (file.type || "").startsWith("image/") ? "image" : "document");
                 form.append("shareWithGroup", "true");
                 form.append("teamSection", "documents");
@@ -8952,14 +8962,21 @@
                     : "";
                 return `
         <li class="doc-item"><div>
-          <div class="mrow-title" dir="auto">${escapeHtml(d.originalName)}</div>
+          ${DocumentDetails.headHtml(d)}
           <div class="rmeta">${studentPrefix}Uploaded by ${escapeHtml(d.uploadedByName)}${roleText}${sharedText}${approvalText}</div>
           <div class="mrow-actions" style="margin-top:4px;">
             <button type="button" class="mrow-btn primary" onclick="openGroupDocumentPreview(${d.id})"><i class="fa fa-eye"></i> Open</button>
             <a class="mrow-btn" href="${withDownloadMode(`${UPLOADS}/documents/${d.filename}${TOKEN_Q}`)}" target="_blank" rel="noopener" download="${escapeHtml(d.originalName || "")}"><i class="fa fa-download"></i> Download</a>
+            ${d.canManage ? DocumentDetails.editButtonHtml(d) : ""}
           </div>
         </div></li>`;
             }).join("");
+            // Only on documents this Master Trainer (or a co-Master Trainer
+            // of the same Group account) uploaded -- the server checks again.
+            DocumentDetails.wireEdit(list, (id) => allDocumentsRaw.find((x) => Number(x.id) === id), {
+                endpoint: "/supervisor/documents",
+                onSaved: () => loadAllDocuments(),
+            });
         }
 
         // null = viewing the current Friday->Thursday week (see
@@ -10563,7 +10580,7 @@
                 cell.innerHTML = `<div class="cal-daynum">${day}</div>` +
                     dayItems.slice(0, 3).map((it, idx) => {
                         const realIdx = calItems.indexOf(it);
-                        return `<div class="cal-event ${it.type !== "session" ? it.type : ""}" dir="auto" title="${escapeHtml(it.title || "")}${it.ownerName ? " — " + escapeHtml(it.ownerName) : ""}" onclick="openCalendarItem(calItems[${realIdx}])"><i class="fa ${calItemIcon(it)}"></i> ${escapeHtml(it.title || "")}</div>`;
+                        return `<div class="cal-event ${it.type !== "session" ? it.type : ""}" dir="auto" title="${DocumentDetails.esc(it.title || "")}${it.ownerName ? " — " + DocumentDetails.esc(it.ownerName) : ""}" onclick="openCalendarItem(calItems[${realIdx}])"><i class="fa ${calItemIcon(it)}"></i> ${escapeHtml(it.title || "")}</div>`;
                     }).join("");
                 body.appendChild(cell);
             }
