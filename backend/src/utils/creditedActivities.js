@@ -127,4 +127,57 @@ function creditedActivityCountSql(who, opts = {}) {
   return { sql: `(${parts.join(" + ")})`, params };
 }
 
-module.exports = { creditedActivityCountSql };
+/**
+ * How many ToT-training activities (training the Group's ToTs, not
+ * trainees) a trainer DELIVERED -- the Master Trainer's part of "Training
+ * Activities" that creditedActivityCountSql doesn't cover. Same rules, the
+ * exact mirror of utils/contributions.js totCreditRowsSql (whose hours this
+ * count goes with):
+ *   - a standalone ToT session (tot_training_sessions.occasion_id IS NULL)
+ *     is one activity; a Group ToT day (tot_session_occasions) is one
+ *     however many ToTs it has;
+ *   - with a trainer list (session_contributions) it counts once for each
+ *     account trainer listed; without one, for its provider
+ *     (provided_by_supervisor_id), or the Master Trainer who logged it when
+ *     none was set; a Guest/External provider is no account.
+ * Every status counts, as in creditedActivityCountSql.
+ *
+ * @param {string} who  an outer column such as "sup.id", or "?" with opts.id.
+ * @returns {{ sql: string, params: any[] }} one scalar SQL expression.
+ */
+function creditedTotActivityCountSql(who, opts = {}) {
+  const { id } = opts;
+  if (who !== "?" && !/^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/i.test(who)) {
+    throw new Error("creditedTotActivityCountSql: who must be '?' or a column reference");
+  }
+  const params = [];
+  const W = () => {
+    if (who === "?") params.push(id);
+    return who;
+  };
+  const accountProvider = (x) => `${x}.provided_by_guest_trainer_id IS NULL AND ${x}.provided_by_external_trainer_id IS NULL`;
+  const noList = (x, col) => `NOT EXISTS (SELECT 1 FROM session_contributions scn WHERE scn.${col} = ${x}.id)`;
+
+  const parts = [
+    // Standalone ToT sessions.
+    `(SELECT COUNT(*) FROM session_contributions sc JOIN tot_training_sessions ts ON ts.id = sc.tot_session_id
+       WHERE sc.supervisor_id = ${W()} AND ts.occasion_id IS NULL)`,
+    `(SELECT COUNT(*) FROM tot_training_sessions ts
+       WHERE ts.provided_by_supervisor_id = ${W()} AND ts.occasion_id IS NULL AND ${accountProvider("ts")}
+         AND ${noList("ts", "tot_session_id")})`,
+    `(SELECT COUNT(*) FROM tot_training_sessions ts
+       WHERE ts.master_trainer_id = ${W()} AND ts.provided_by_supervisor_id IS NULL AND ts.occasion_id IS NULL AND ${accountProvider("ts")}
+         AND ${noList("ts", "tot_session_id")})`,
+    // Group ToT days.
+    `(SELECT COUNT(*) FROM session_contributions sc JOIN tot_session_occasions o ON o.id = sc.tot_occasion_id
+       WHERE sc.supervisor_id = ${W()})`,
+    `(SELECT COUNT(*) FROM tot_session_occasions o
+       WHERE o.provided_by_supervisor_id = ${W()} AND ${accountProvider("o")} AND ${noList("o", "tot_occasion_id")})`,
+    `(SELECT COUNT(*) FROM tot_session_occasions o
+       WHERE o.master_trainer_id = ${W()} AND o.provided_by_supervisor_id IS NULL AND ${accountProvider("o")}
+         AND ${noList("o", "tot_occasion_id")})`,
+  ];
+  return { sql: `(${parts.join(" + ")})`, params };
+}
+
+module.exports = { creditedActivityCountSql, creditedTotActivityCountSql };
