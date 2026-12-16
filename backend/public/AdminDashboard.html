@@ -4386,6 +4386,16 @@ async function saveGroupRename(groupId) {
   // Only touch cohorts when there is something to do: a cohort typed and
   // some trainee doesn't have it yet (with "every trainee") or has none.
   const cohortChange = !!cohort && !!g && g.trainees.some((t) => (overwrite ? t.cohort_name !== cohort : !t.cohort_name));
+  // A NEW cohort typed while the "every trainee" box is unticked used to be
+  // dropped without a word for trainees who already had another cohort
+  // (only trainees with none get it), so the page looked saved but the
+  // cohorts stayed mixed. Say so and keep the form open instead.
+  if (cohort && g && !overwrite && cohort !== groupMainCohort(g)) {
+    const keep = g.trainees.filter((t) => t.cohort_name && t.cohort_name !== cohort).length;
+    if (keep) {
+      return showToast(`${keep} trainee${keep === 1 ? " already has" : "s already have"} another cohort and would keep it. Tick "Apply to every trainee" to give all of them "${cohort}".`, "error");
+    }
+  }
   if (!nameChanged && !cohortChange) { cancelGroupRename(); return; }
   const btn = document.getElementById("gdSaveBtn");
   if (btn) btn.disabled = true;
