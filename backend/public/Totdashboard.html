@@ -5983,13 +5983,14 @@
             // loadGroupChats() is a safe no-op.
             connectGcSocket();
             startLiveClock();
+            // Hour types first (the trainee lists and the schedule use their
+            // labels); after that the parts below fill their own sections
+            // and need nothing from each other, so they load at the same
+            // time instead of one after another (each wait used to add a
+            // full round trip to the first load).
             await loadHourTypesAndExtendRecordTypes();
             loadHourTypesSettings();
-            await loadStudents();
-            await ensureMasterTrainerLoaded();
-            await loadSchedule();
-            await loadMaterials();
-            await loadAnnouncements();
+            await Promise.all([loadStudents(), ensureMasterTrainerLoaded(), loadSchedule(), loadMaterials(), loadAnnouncements()]);
             loadNotificationPrefs();
             loadNotifUnreadCount();
             loadDmUnreadBadge();

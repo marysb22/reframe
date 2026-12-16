@@ -3,6 +3,7 @@ const cors = require("cors");
 const path = require("path");
 const http = require("http");
 const config = require("./config");
+const { compressJson, staticCompressed } = require("./middleware/compress");
 
 // Without these, any error that escapes a promise chain anywhere in the
 // app (not just email -- any future fire-and-forget async work) crashes
@@ -124,6 +125,14 @@ const PAGE_CACHE_OPTIONS = {
 };
 app.use("/uploads/events", express.static(path.join(config.uploadsDir, "events"), STATIC_CACHE_OPTIONS));
 app.use("/uploads", require("./routes/files"));
+// The site's own text files (.html, .js, .css...) are sent compressed when
+// the browser accepts it (see middleware/compress.js); same cache rules as
+// PAGE_CACHE_OPTIONS. Everything else goes on to express.static as before.
+app.use(
+  staticCompressed(path.join(__dirname, "../public"), {
+    cacheControl: (filePath) => (filePath.endsWith(".html") ? "no-cache" : "public, max-age=86400"),
+  })
+);
 app.use(express.static(path.join(__dirname, "../public"), PAGE_CACHE_OPTIONS));
 
 // API answers are per-user (a dashboard, a Group's hours...): never stored
@@ -134,6 +143,8 @@ app.use("/api", (req, res, next) => {
   res.set("Cache-Control", "private, no-store");
   next();
 });
+// JSON answers of 1 KB or more are sent gzip-encoded (middleware/compress.js).
+app.use("/api", compressJson);
 
 app.use("/api/auth", require("./routes/auth"));
 app.use("/api/admin/email", require("./routes/emailDiagnostics"));
