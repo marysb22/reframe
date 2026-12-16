@@ -51,7 +51,7 @@ const {
     updateExternalDetails,
 } = require("../utils/guestTrainers");
 const { summarizeSeriesProviders, applySeriesSummary } = require("../utils/seriesProviders");
-const { creditedActivityCountSql } = require("../utils/creditedActivities");
+const { creditedActivityCountSql, creditedTotActivityCountSql } = require("../utils/creditedActivities");
 const {
     creditRowsSql,
     normalizeContributions,
@@ -741,6 +741,18 @@ router.delete(
 const CREDITED_ALL_SQL = creditedActivityCountSql("sup.id").sql;
 
 // GET /api/master-trainer/tots — list with aggregated stats (single query, DB-side)
+//
+// { tots, masterTrainers }: `tots` is the Group's ToTs, exactly as before
+// (every other caller -- pickers, chats, "all ToTs" targets -- reads only
+// this). `masterTrainers` is the Group's Master Trainers (co-Master
+// Trainers included), shown first on the same Trainers table so every
+// trainer's activities and delivered hours sit side by side. Their rows
+// come from the very same query, so a Master Trainer's "Training
+// Activities" and "Hours delivered" use exactly the ToTs' rules: activities
+// they DELIVERED (utils/creditedActivities.js) and hours credited to them
+// (legacy + session credit rows + their own adjustments, for this Group's
+// trainees). Hours received / sessions attended are ToT training, which a
+// Master Trainer doesn't receive, so they are null for them.
 router.get(
     "/tots",
     asyncRoute(async(req, res, db) => {
@@ -748,8 +760,8 @@ router.get(
         if (!groupId) return noGroupResponse(res, { tots: [] });
 
         const { rows } = await db.query(
-            `SELECT uc.id, uc.member_code, uc.status, uc.created_at,
-              sup.full_name, sup.email, sup.phone, sup.photo, sup.bio, sup.specialization,
+            `SELECT uc.id, ${memberCodeSql("uc")} AS member_code, uc.status, uc.created_at,
+              sup.supervisor_type, sup.full_name, sup.email, sup.phone, sup.photo, sup.bio, sup.specialization,
               (SELECT COUNT(*) FROM supervisor_students ss WHERE ss.supervisor_id = sup.id) AS trainee_count,
               -- "Training Activities": one per real activity, never one per
               -- trainee row -- a Group Session for 19 trainees is 19 sessions
@@ -818,7 +830,7 @@ router.get(
                  FROM attendance att WHERE att.supervisor_id = sup.id) AS attendance_rate
        FROM supervisors sup
        JOIN user_credentials uc ON uc.id = sup.id
-       WHERE sup.group_id = ? AND sup.supervisor_type = 'in_training'
+       WHERE sup.group_id = ? AND sup.supervisor_type IN ('in_training', 'primary')
        ORDER BY sup.full_name`, [groupId]
         );
 
@@ -840,7 +852,7 @@ router.get(
               COALESCE((SELECT SUM(hours) FROM trainee_hour_adjustments WHERE added_by = sup.id AND hour_type = ht.code AND student_id IN (SELECT gs.id FROM students gs WHERE gs.group_id = sup.group_id)), 0) AS adjustment_hours
        FROM supervisors sup
        JOIN hour_types ht ON ht.is_active = 1
-       WHERE sup.group_id = ? AND sup.supervisor_type = 'in_training'`,
+       WHERE sup.group_id = ? AND sup.supervisor_type IN ('in_training', 'primary')`,
             [groupId]
         );
         // Session-derived delivered hours per ToT and hour type, from the
@@ -878,7 +890,32 @@ router.get(
             r.hoursByType = hoursByTotId.get(r.id) || [];
         });
 
-        res.json({ tots: rows });
+        const tots = rows.filter((r) => r.supervisor_type === "in_training");
+        // A Master Trainer also trains the Group's ToTs. Their row counts
+        // that too, so it matches their own statement: "Hours delivered" is
+        // Individual Hours(person, this Group) -- the same number as the
+        // Dashboard's "My hours" card and this Group's line of "My Hours by
+        // Group" (trainee hours above + ToT training delivered) -- and
+        // "Training Activities" adds the ToT-training activities they
+        // delivered (same rules, utils/creditedActivities.js).
+        const masterTrainers = [];
+        for (const r of rows.filter((x) => x.supervisor_type === "primary")) {
+            const totCount = creditedTotActivityCountSql("?", { id: r.id });
+            const { rows: c } = await db.query(`SELECT ${totCount.sql} AS n`, totCount.params);
+            const mine = await individualHours(db, r.id, groupId);
+            masterTrainers.push({
+                ...r,
+                session_count: Number(r.session_count) + Number(c[0].n),
+                trainee_activity_count: Number(r.session_count),
+                tot_activity_count: Number(c[0].n),
+                hours_delivered: mine.total,
+                trainee_hours_delivered: mine.traineeHours,
+                tot_training_hours_delivered: mine.totTrainingHours,
+                training_received_hours: null,
+                sessions_attended: null,
+            });
+        }
+        res.json({ tots, masterTrainers });
     })
 );
 

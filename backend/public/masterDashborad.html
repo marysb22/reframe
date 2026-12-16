@@ -4129,11 +4129,11 @@
                 <section class="system-card">
                     <div class="card-title">
                         <div class="card-title-left"><i class="fa fa-user-tie"></i>
-                            <h2>Trainers in Training</h2>
+                            <h2>Trainers</h2>
                         </div>
                         <button class="btn" onclick="openGroupTotSessionModal()"><i class="fa fa-people-group"></i>Add Session</button>
                     </div>
-                    <p class="card-subtitle">Open a Trainer to see their trainees, training activities, hours, documents, materials, meetings and recent activity. "Add Session" logs a training session for your whole Group of TOTs at once -- Attendance is then recorded separately,
+                    <p class="card-subtitle">Master Trainers are listed first, with the training activities they delivered and their hours delivered (to trainees and to ToTs). Open a Trainer to see their trainees, training activities, hours, documents, materials, meetings and recent activity. "Add Session" logs a training session for your whole Group of TOTs at once -- Attendance is then recorded separately,
                         from the Group Sessions list below.</p>
                     <div class="toolbar">
                         <input type="text" id="totSearch" placeholder="Search by name or ID...">
@@ -5307,6 +5307,10 @@
         }
 
         let allTots = [];
+        // The Group's Master Trainers, listed first on the Trainers table
+        // only (GET /master-trainer/tots -> masterTrainers). Kept apart from
+        // allTots, which every ToT picker/target/chat list reads.
+        let allMasterTrainersRows = [];
         let allTrainees = [];
         let currentTot = null;
         let currentTrainee = null;
@@ -5631,6 +5635,7 @@
             const data = await apiRequest("/master-trainer/tots");
             if (!data) return;
             allTots = data.tots;
+            allMasterTrainersRows = data.masterTrainers || [];
             renderTots();
             // Called again after every hours change (session/attendance/
             // adjustment saves): refresh the Dashboard's hours too. The
@@ -6276,17 +6281,38 @@
         function renderTots() {
             const totSearchEl = document.getElementById("totSearch");
             const search = ((totSearchEl && totSearchEl.value) || "").toLowerCase();
-            const filtered = allTots.filter((t) => (t.full_name || "").toLowerCase().includes(search) || (t.member_code || "").toLowerCase().includes(search));
+            const matches = (t) => (t.full_name || "").toLowerCase().includes(search) || (t.member_code || "").toLowerCase().includes(search);
+            const filtered = allTots.filter(matches);
+            const filteredMts = allMasterTrainersRows.filter(matches);
             const body = document.getElementById("totsBody");
-            if (!allTots.length) {
-                body.innerHTML = '<tr><td colspan="11" class="empty-state">No Trainers in Training in your Group yet.</td></tr>';
+            if (!allTots.length && !allMasterTrainersRows.length) {
+                body.innerHTML = '<tr><td colspan="11" class="empty-state">No Trainers in your Group yet.</td></tr>';
                 return;
             }
-            if (!filtered.length) {
+            if (!filtered.length && !filteredMts.length) {
                 body.innerHTML = '<tr><td colspan="11" class="empty-state">No trainers match your search.</td></tr>';
                 return;
             }
-            body.innerHTML = filtered.map((t) => `
+            // A Master Trainer's row: the activities they delivered and their
+            // hours delivered in this Group, trainees AND ToTs (the same
+            // number as their "My hours" card). Hours received / Sessions
+            // attended are ToT training they don't receive, so "—"; there is
+            // no ToT profile to open.
+            const mtRows = filteredMts.map((t) => `
+        <tr>
+          <td><strong dir="auto">${escapeHtml(t.full_name)}</strong><div><span class="pill tot">Master Trainer</span></div></td>
+          <td>${escapeHtml(t.member_code)}</td>
+          <td>${t.trainee_count}</td>
+          <td>${t.session_count}</td>
+          <td title="Trainees: ${pfHours(t.trainee_hours_delivered)} h · ToT training: ${pfHours(t.tot_training_hours_delivered)} h">${pfHours(t.hours_delivered)}</td>
+          <td>&mdash;</td>
+          <td>&mdash;</td>
+          <td>${fmtPct(t.completion_pct)}</td>
+          <td>${fmtPct(t.attendance_rate)}</td>
+          <td><span class="pill ${escapeHtml(t.status)}">${escapeHtml(t.status)}</span></td>
+          <td></td>
+        </tr>`).join("");
+            body.innerHTML = mtRows + filtered.map((t) => `
         <tr>
           <td><strong>${escapeHtml(t.full_name)}</strong></td>
           <td>${escapeHtml(t.member_code)}</td>
