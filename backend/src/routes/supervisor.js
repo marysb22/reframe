@@ -1599,8 +1599,11 @@ router.get(
         [totId, totId]
       ),
       db.query(
-        `SELECT COUNT(CASE WHEN status IN ('present', 'partial') THEN 1 END) AS present, COUNT(*) AS total
-         FROM tot_training_attendance WHERE tot_id = ?`,
+        // Cancelled sessions count neither as attended nor as missed, the
+        // same as the hours above and the Master Trainer's ToT list.
+        `SELECT COUNT(CASE WHEN ta.status IN ('present', 'partial') THEN 1 END) AS present, COUNT(*) AS total
+         FROM tot_training_attendance ta JOIN tot_training_sessions ts ON ts.id = ta.session_id
+         WHERE ta.tot_id = ? AND ts.status != 'cancelled'`,
         [totId]
       ),
     ]);

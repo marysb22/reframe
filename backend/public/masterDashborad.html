@@ -5772,10 +5772,12 @@
             // loadGroupChats() is a safe no-op.
             connectGcSocket();
             startLiveClock();
-            await loadDashboardHours();
+            // The ToT list, the Dashboard cards and the schedule each fill
+            // their own part of the page and need nothing from each other:
+            // fetched at the same time, not one after another (each wait
+            // used to add a full round trip to the first load).
             loadProviderBreakdown();
-            await loadDashboardSummary();
-            await loadSchedule();
+            await Promise.all([loadDashboardHours(), loadDashboardSummary(), loadSchedule()]);
             loadHourTypesSettings();
             loadNotifUnreadCount();
             loadDmUnreadBadge();

@@ -997,8 +997,12 @@ router.get(
           WHERE ts.tot_id = ? AND ts.status != 'cancelled'
         ), 0) AS session_hours,
         COALESCE((SELECT SUM(hours) FROM tot_hour_adjustments WHERE tot_id = ?), 0) AS adjustment_hours,
-        (SELECT COUNT(CASE WHEN status IN ('present', 'partial') THEN 1 END) FROM tot_training_attendance WHERE tot_id = ?) AS sessions_attended,
-        (SELECT COUNT(*) FROM tot_training_attendance WHERE tot_id = ?) AS sessions_total`,
+        -- Cancelled sessions count neither as attended nor as missed: the
+        -- hours above leave them out, and so does the ToT list (GET /tots).
+        (SELECT COUNT(CASE WHEN ta.status IN ('present', 'partial') THEN 1 END) FROM tot_training_attendance ta
+           JOIN tot_training_sessions ts ON ts.id = ta.session_id WHERE ta.tot_id = ? AND ts.status != 'cancelled') AS sessions_attended,
+        (SELECT COUNT(*) FROM tot_training_attendance ta
+           JOIN tot_training_sessions ts ON ts.id = ta.session_id WHERE ta.tot_id = ? AND ts.status != 'cancelled') AS sessions_total`,
             Array(4).fill(totId)
         );
         const r = receivedRows[0];
