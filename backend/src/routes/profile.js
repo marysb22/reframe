@@ -767,7 +767,8 @@ router.get(
 //   * trainee: trainer notes (supervisor_notes, by when they were posted)
 //     + notes on their assignments;
 //   * ToT / Master Trainer: notes on the assignments sent TO them
-//     (recipient_supervisor_id).
+//     (recipient_supervisor_id); a Master Trainer also gets their Group's
+//     ToTs' Calendar notes.
 // Assignment notes = "changes requested" on a returned attempt and feedback
 // on a graded one (assignment_submissions, by graded_at). Read-only;
 // nothing is deleted when a week ends -- an older week is one ?week= away.
@@ -824,18 +825,36 @@ router.get(
         )
       : { rows: [] };
 
-    // Calendar notes: a trainee's (see noteVisibility), or a ToT's from their
-    // Master Trainers -- never the reader's own notes.
+    // Calendar notes -- never the reader's own notes:
+    //   * trainee: what noteVisibility shows them;
+    //   * ToT: their Group's Master Trainers' notes (noteVisibility);
+    //   * Master Trainer: the notes their own Group's ToTs wrote (a subset of
+    //     what the Master Trainer's Calendar already shows: every note of the
+    //     Group). No Group -> none, same as that Calendar.
+    // A note belongs to the week it was posted in AND the week of its own
+    // day, so a note written last week for a day this week is shown this
+    // week too (one row either way).
     let calRows = [];
-    const { rows: me } = isTrainee ? { rows: [] } : await db.query("SELECT supervisor_type FROM supervisors WHERE id = ?", [req.user.id]);
-    const calScope = isTrainee ? { kind: "student", id: req.user.id } : me.length && me[0].supervisor_type === "in_training" ? { kind: "tot", id: req.user.id } : null;
-    if (calScope) {
-      const vis = noteVisibility(calScope);
+    const { rows: me } = isTrainee ? { rows: [] } : await db.query("SELECT supervisor_type, group_id FROM supervisors WHERE id = ?", [req.user.id]);
+    let vis = null;
+    if (isTrainee) vis = noteVisibility({ kind: "student", id: req.user.id });
+    else if (me.length && me[0].supervisor_type === "in_training") vis = noteVisibility({ kind: "tot", id: req.user.id });
+    else if (me.length && me[0].supervisor_type === "primary" && me[0].group_id != null) {
+      vis = {
+        where: "ce.owner_id IN (SELECT t.id FROM supervisors t WHERE t.group_id = ? AND t.supervisor_type = 'in_training')",
+        params: [me[0].group_id],
+      };
+    }
+    if (vis) {
       ({ rows: calRows } = await db.query(
-        `SELECT ce.id, ce.title, ce.description, ce.event_date, ce.event_time, ce.created_at, ce.student_id, w.full_name AS by_name
-           FROM calendar_events ce LEFT JOIN supervisors w ON w.id = ce.owner_id
-          WHERE ${vis.where} AND ce.owner_id <> ? AND ce.created_at >= ? AND ce.created_at < ?`,
-        [...vis.params, req.user.id, weekStart, weekEnd]
+        `SELECT ce.id, ce.title, ce.description, ce.event_date, ce.event_time, ce.created_at, ce.student_id,
+                w.full_name AS by_name, st.full_name AS for_name
+           FROM calendar_events ce
+           LEFT JOIN supervisors w ON w.id = ce.owner_id
+           LEFT JOIN students st ON st.id = ce.student_id
+          WHERE ${vis.where} AND ce.owner_id <> ?
+            AND ((ce.created_at >= ? AND ce.created_at < ?) OR (ce.event_date >= ? AND ce.event_date < ?))`,
+        [...vis.params, req.user.id, weekStart, weekEnd, weekStart, weekEnd]
       ));
     }
 
@@ -850,6 +869,9 @@ router.get(
         noteDate: r.event_date ? String(r.event_date).slice(0, 10) : null,
         noteTime: r.event_time ? String(r.event_time).slice(0, 5) : null,
         forOne: r.student_id != null,
+        // Only a trainer reads who a one-trainee note is for (a trainee's
+        // own note is simply theirs).
+        forName: !isTrainee && r.student_id != null ? r.for_name || null : null,
       })),
       ...sentRows.map((r) => ({
         kind: "assignment",
