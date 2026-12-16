@@ -375,9 +375,13 @@ function creditRowsSql(filters = {}, values = {}) {
     // purpose: MySQL turns EXISTS here into a semijoin that scans the whole
     // attendance table (~850 ms on 240k rows); this form probes per day via
     // the session_occasions -> sessions index and stops at the first hit.
+    // STRAIGHT_JOIN keeps that order: left to itself the optimizer sometimes
+    // starts from attendance instead and range-scans the whole table for
+    // every day (~250 ms per query on 7,600 rows, measured), with the same
+    // result either way.
     return `(SELECT 1 FROM sessions s2
-                   ${filters.studentGroup ? "JOIN students st2 ON st2.id = s2.student_id AND st2.group_id = ?" : ""}
-                   JOIN attendance a2 ON a2.session_id = s2.id AND a2.status IN ('present', 'partial')
+                   ${filters.studentGroup ? "STRAIGHT_JOIN students st2 ON st2.id = s2.student_id AND st2.group_id = ?" : ""}
+                   STRAIGHT_JOIN attendance a2 ON a2.session_id = s2.id AND a2.status IN ('present', 'partial')
                    WHERE s2.occasion_id = so.id AND s2.status != 'cancelled' LIMIT 1) IS NOT NULL`;
   };
 

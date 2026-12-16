@@ -146,31 +146,34 @@ async function hoursByGroupForPerson(db, accountId, range = {}) {
   // Every other Group whose trainees or ToTs this person delivered to, or
   // whose trainees got their legacy rows/adjustments. A superset is fine:
   // a Group with nothing ends up at 0 and is dropped unless they lead it.
+  // One simple branch per way of having delivered (UNION removes repeats):
+  // the same set as a single query with every condition OR-ed together,
+  // which the database could only answer by reading every session and
+  // checking each one (measured 150 ms on 7,600 sessions, growing with
+  // them); each branch here reads only this person's rows through an index.
+  const sessionGroup = (from, where) =>
+    `SELECT st.group_id FROM ${from} JOIN students st ON st.id = s.student_id WHERE st.group_id IS NOT NULL AND ${where}`;
+  const totGroup = (from, where) =>
+    `SELECT tg.group_id FROM ${from} JOIN supervisors tg ON tg.id = ts.tot_id WHERE tg.group_id IS NOT NULL AND ${where}`;
   const { rows: touchedRows } = await db.query(
-    `SELECT DISTINCT st.group_id FROM sessions s
-       JOIN students st ON st.id = s.student_id
-       LEFT JOIN session_occasions so ON so.id = s.occasion_id
-      WHERE st.group_id IS NOT NULL AND (
-            s.supervisor_id IN (${ph}) OR s.provided_by_supervisor_id IN (${ph})
-         OR so.supervisor_id IN (${ph}) OR so.provided_by_supervisor_id IN (${ph})
-         OR EXISTS (SELECT 1 FROM session_contributions sc WHERE sc.supervisor_id IN (${ph})
-                     AND (sc.session_id = s.id OR (s.occasion_id IS NOT NULL AND sc.occasion_id = s.occasion_id))))
-     UNION
-     SELECT st.group_id FROM training_hours th JOIN students st ON st.id = th.student_id WHERE th.supervisor_id IN (${ph}) AND st.group_id IS NOT NULL
-     UNION
-     SELECT st.group_id FROM supervision_hours sh JOIN students st ON st.id = sh.student_id WHERE sh.supervisor_id IN (${ph}) AND st.group_id IS NOT NULL
-     UNION
-     SELECT st.group_id FROM trainee_hour_adjustments a JOIN students st ON st.id = a.student_id WHERE a.added_by IN (${ph}) AND st.group_id IS NOT NULL
-     UNION
-     SELECT tg.group_id FROM tot_training_sessions ts
-       JOIN supervisors tg ON tg.id = ts.tot_id
-       LEFT JOIN tot_session_occasions o ON o.id = ts.occasion_id
-      WHERE tg.group_id IS NOT NULL AND (
-            ts.master_trainer_id IN (${ph}) OR ts.provided_by_supervisor_id IN (${ph})
-         OR o.master_trainer_id IN (${ph}) OR o.provided_by_supervisor_id IN (${ph})
-         OR EXISTS (SELECT 1 FROM session_contributions sc WHERE sc.supervisor_id IN (${ph})
-                     AND (sc.tot_session_id = ts.id OR (ts.occasion_id IS NOT NULL AND sc.tot_occasion_id = ts.occasion_id))))`,
-    [...Array(5).fill(accounts).flat(), ...Array(3).fill(accounts).flat(), ...Array(5).fill(accounts).flat()]
+    [
+      sessionGroup("sessions s", `s.supervisor_id IN (${ph})`),
+      sessionGroup("sessions s", `s.provided_by_supervisor_id IN (${ph})`),
+      sessionGroup("session_occasions so JOIN sessions s ON s.occasion_id = so.id", `so.supervisor_id IN (${ph})`),
+      sessionGroup("session_occasions so JOIN sessions s ON s.occasion_id = so.id", `so.provided_by_supervisor_id IN (${ph})`),
+      sessionGroup("session_contributions sc JOIN sessions s ON s.id = sc.session_id", `sc.supervisor_id IN (${ph})`),
+      sessionGroup("session_contributions sc JOIN sessions s ON s.occasion_id = sc.occasion_id", `sc.supervisor_id IN (${ph})`),
+      `SELECT st.group_id FROM training_hours th JOIN students st ON st.id = th.student_id WHERE th.supervisor_id IN (${ph}) AND st.group_id IS NOT NULL`,
+      `SELECT st.group_id FROM supervision_hours sh JOIN students st ON st.id = sh.student_id WHERE sh.supervisor_id IN (${ph}) AND st.group_id IS NOT NULL`,
+      `SELECT st.group_id FROM trainee_hour_adjustments a JOIN students st ON st.id = a.student_id WHERE a.added_by IN (${ph}) AND st.group_id IS NOT NULL`,
+      totGroup("tot_training_sessions ts", `ts.master_trainer_id IN (${ph})`),
+      totGroup("tot_training_sessions ts", `ts.provided_by_supervisor_id IN (${ph})`),
+      totGroup("tot_session_occasions o JOIN tot_training_sessions ts ON ts.occasion_id = o.id", `o.master_trainer_id IN (${ph})`),
+      totGroup("tot_session_occasions o JOIN tot_training_sessions ts ON ts.occasion_id = o.id", `o.provided_by_supervisor_id IN (${ph})`),
+      totGroup("session_contributions sc JOIN tot_training_sessions ts ON ts.id = sc.tot_session_id", `sc.supervisor_id IN (${ph})`),
+      totGroup("session_contributions sc JOIN tot_training_sessions ts ON ts.occasion_id = sc.tot_occasion_id", `sc.supervisor_id IN (${ph})`),
+    ].join("\n     UNION\n     "),
+    Array(15).fill(accounts).flat()
   );
   const ledIds = new Set(ledRows.map((r) => Number(r.group_id)));
   const groupIds = [...new Set([...ledIds, ...touchedRows.map((r) => Number(r.group_id))])];
