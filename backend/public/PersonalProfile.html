@@ -4162,7 +4162,7 @@
     <script src="scripts/api-config.js?v=20261104"></script>
     <script src="scripts/activity-log.js?v=20270116"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
-    <script src="scripts/assignments-v2.js?v=20271216d"></script>
+    <script src="scripts/assignments-v2.js?v=20271216m"></script>
     <script src="scripts/document-details.js?v=20271216e"></script>
     <script src="scripts/weekly-notes.js?v=20271216n"></script>
     <script src="scripts/my-program-plan.js?v=20271216"></script>
@@ -5633,15 +5633,13 @@ function openAssignmentDetail(id) {
       <div class="assignment-card" style="margin:0;">
         <div class="atop">
           <div>
-            <h4><i class="fa fa-file-circle-check"></i> ${escapeHtml(s.originalName)}</h4>
+            <h4><i class="fa fa-file-circle-check"></i> ${escapeHtml(asgSubmissionTitle(s))}</h4>
             <div class="adeadline">${escapeHtml(asgAttemptLabel(a, s))} &middot; Submitted ${new Date(s.submittedAt).toLocaleString()}</div>
           </div>
           <span class="pill ${ASSIGNMENT_STATUS_PILL[s.status] || "submitted"}">${escapeHtml(s.status === "graded" && asgIsUngraded(a) ? "Reviewed" : ASSIGNMENT_STATUS_LABEL[s.status] || s.status)}</span>
         </div>
         ${AssignmentsV2.noteHtml("message", s.notes, "Your message")}
-        <a href="${UPLOADS}/submissions/${s.filename}${TOKEN_Q}" target="_blank" rel="noopener" style="font-size:12.5px;font-weight:600;color:var(--primary);text-decoration:none;">
-          <i class="fa fa-download"></i> View my submitted file
-        </a>
+        ${asgSubmissionLinksHtml(s, "View my submitted file")}
       </div>
       ${s.status === "submitted" && lastReturned ? `
         <div class="assignment-detail-section">
@@ -5668,16 +5666,18 @@ function openAssignmentDetail(id) {
           ${s.feedback ? asgRevisionNoteHtml(s.feedback, "Your trainer's notes: make these changes, then resubmit") : `<div class="empty-state">No written feedback.</div>`}
         </div>
         <div class="submit-row">
-          <input type="file" id="submitFileDetail">
+          <input type="file" id="submitFileDetail" multiple accept="${AssignmentsV2.SUBMISSION_ACCEPT}" aria-label="Files to submit">
           <button class="btn btn-sm" onclick="submitAssignmentDetail(${a.id})"><i class="fa fa-upload"></i> Resubmit</button>
-        </div>` : ""}
+        </div>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:4px;">Up to 10 files: PDF, Word, JPG or PNG, 25 MB each.</div>` : ""}
     `;
   } else {
     submissionSection = `
       <div class="submit-row">
-        <input type="file" id="submitFileDetail">
+        <input type="file" id="submitFileDetail" multiple accept="${AssignmentsV2.SUBMISSION_ACCEPT}" aria-label="Files to submit">
         <button class="btn btn-sm" onclick="submitAssignmentDetail(${a.id})"><i class="fa fa-upload"></i> Submit</button>
       </div>
+      <div style="font-size:11.5px;color:var(--muted);margin-top:4px;">Up to 10 files: PDF, Word, JPG or PNG, 25 MB each.</div>
     `;
   }
 
@@ -5693,15 +5693,13 @@ function openAssignmentDetail(id) {
           <div class="assignment-card" style="margin:0 0 8px;opacity:.85;">
             <div class="atop">
               <div>
-                <h4><i class="fa fa-file"></i> ${escapeHtml(s.originalName)}</h4>
+                <h4><i class="fa fa-file"></i> ${escapeHtml(asgSubmissionTitle(s))}</h4>
                 <div class="adeadline">${escapeHtml(asgAttemptLabel(a, s))} &middot; Submitted ${new Date(s.submittedAt).toLocaleString()}</div>
               </div>
               <span class="pill ${ASSIGNMENT_STATUS_PILL[s.status] || "submitted"}">${escapeHtml(s.status === "graded" && asgIsUngraded(a) ? "Reviewed" : ASSIGNMENT_STATUS_LABEL[s.status] || s.status)}</span>
             </div>
             ${AssignmentsV2.noteHtml("message", s.notes, "Your message")}
-            <a href="${UPLOADS}/submissions/${s.filename}${TOKEN_Q}" target="_blank" rel="noopener" style="font-size:12.5px;font-weight:600;color:var(--primary);text-decoration:none;">
-              <i class="fa fa-download"></i> View this file
-            </a>
+            ${asgSubmissionLinksHtml(s, "View this file")}
             ${s.status === "graded" ? `
               <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);">
                 <div style="display:${asgIsUngraded(a) ? "none" : "flex"};align-items:baseline;gap:8px;margin-bottom:4px;">
@@ -5736,11 +5734,31 @@ function openAssignmentDetail(id) {
   openModal("assignmentDetailModal");
 }
 
+// One hand-in can hold several files (migration 055): the heading names the
+// file, or says how many there are, and each file gets its own link.
+function asgSubmissionTitle(s) {
+  const files = AssignmentsV2.submissionFiles(s);
+  return files.length > 1 ? `${files.length} files` : s.originalName;
+}
+function asgSubmissionLinksHtml(s, singleLabel) {
+  const style = "font-size:12.5px;font-weight:600;color:var(--primary);text-decoration:none;";
+  const files = AssignmentsV2.submissionFiles(s);
+  if (files.length <= 1) {
+    return `<a href="${UPLOADS}/submissions/${encodeURIComponent(s.filename)}${TOKEN_Q}" target="_blank" rel="noopener" style="${style}">
+          <i class="fa fa-download"></i> ${escapeHtml(singleLabel)}
+        </a>`;
+  }
+  return files
+    .map((f) => `<a href="${UPLOADS}/submissions/${encodeURIComponent(f.filename)}${TOKEN_Q}" target="_blank" rel="noopener" style="${style}display:block;overflow-wrap:anywhere;"><i class="fa fa-download"></i> ${escapeHtml(f.originalName)}</a>`)
+    .join("");
+}
+
 let assignmentSubmitting = false;
 async function submitAssignmentDetail(recordId) {
   const input = document.getElementById("submitFileDetail");
-  const file = input && input.files[0];
-  if (!file) return showToast("Choose a file first", "error");
+  // One file or up to 10 (PDF, Word, JPG or PNG, 25 MB each).
+  const picked = AssignmentsV2.submissionForm(input && input.files);
+  if (picked.error) return showToast(picked.error, "error");
   // One upload at a time: a second click while the first is still sending
   // does nothing (the server also stores only one -- see profile.js).
   if (assignmentSubmitting) return;
@@ -5751,8 +5769,7 @@ async function submitAssignmentDetail(recordId) {
     btn.disabled = true;
     btn.innerHTML = '<i class="fa fa-spinner fa-spin"></i> Submitting...';
   }
-  const form = new FormData();
-  form.append("submission", file);
+  const form = picked.form;
   try {
     const response = await fetch(`${API}/profile/records/${recordId}/submission`, {
       method: "POST",

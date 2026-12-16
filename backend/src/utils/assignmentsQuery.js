@@ -3,6 +3,7 @@
 // mapping function, so the two "assignment + its latest submission" views
 // can never drift out of sync with each other.
 
+const { loadSubmissionFiles } = require("./submissionFiles");
 const { recipientState } = require("./assignmentLifecycle");
 
 const ASSIGNMENT_WITH_SUBMISSION_SELECT = `
@@ -125,6 +126,8 @@ async function attachSubmissionHistories(db, items) {
     `SELECT * FROM assignment_submissions WHERE assignment_id IN (${inSql}) ORDER BY assignment_id, submitted_at ASC, id ASC`,
     inParams
   );
+  // Every file of each attempt (one, or up to 10 after migration 055).
+  const filesBySubmission = await loadSubmissionFiles(db, rows);
   const byAssignment = {};
   rows.forEach((r) => {
     (byAssignment[r.assignment_id] = byAssignment[r.assignment_id] || []).push(r);
@@ -135,6 +138,7 @@ async function attachSubmissionHistories(db, items) {
       id: r.id,
       filename: r.filename,
       originalName: r.original_name,
+      files: filesBySubmission[r.id] || [{ filename: r.filename, originalName: r.original_name }],
       notes: r.notes,
       submittedAt: r.submitted_at,
       score: r.score,
@@ -143,6 +147,11 @@ async function attachSubmissionHistories(db, items) {
       gradedAt: r.graded_at,
       isCurrent: i === subs.length - 1,
     }));
+    // The latest attempt's files on `submission` too.
+    if (item.submission && item.submission.id != null) {
+      const cur = item.submissions.find((x) => String(x.id) === String(item.submission.id));
+      if (cur) item.submission.files = cur.files;
+    }
   });
   return items;
 }

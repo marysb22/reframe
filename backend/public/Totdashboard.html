@@ -5458,7 +5458,7 @@
     <script src="scripts/api-config.js?v=20261104"></script>
     <script src="scripts/activity-log.js?v=20270116"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
-    <script src="scripts/assignments-v2.js?v=20271216d"></script>
+    <script src="scripts/assignments-v2.js?v=20271216m"></script>
     <script src="scripts/document-details.js?v=20271216e"></script>
     <script src="scripts/weekly-notes.js?v=20271216n"></script>
     <script src="scripts/my-program-plan.js?v=20271216"></script>
@@ -7884,7 +7884,7 @@ function openGradeModal(idOrItem) {
         ${priorSubmissions.slice().reverse().map((p) => `
           <div class="record-item" style="opacity:.8;margin-bottom:6px;">
             <div>
-              <a href="${UPLOADS}/submissions/${p.filename}${TOKEN_Q}" target="_blank" rel="noopener"><i class="fa fa-file-arrow-down"></i> ${escapeHtml(p.originalName)}</a>
+              ${AssignmentsV2.submissionFilesHtml(p)}
               <div class="rmeta">${escapeHtml(attemptLabel(a, p))} &middot; Submitted ${new Date(p.submittedAt).toLocaleString()}</div>
               ${AssignmentsV2.noteHtml("message", p.notes, `Message from ${a.studentName || "the trainee"}`)}
               ${p.status === "graded" ? `<div class="rmeta">Graded: ${p.score != null ? p.score : "&mdash;"}${a.maxScore ? ` / ${a.maxScore}` : ""}</div>${AssignmentsV2.noteHtml("feedback", p.feedback, "Your feedback")}` : ""}
@@ -7897,7 +7897,7 @@ function openGradeModal(idOrItem) {
   document.getElementById("gradeSubmissionInfo").innerHTML = `
     <div class="record-item">
       <div>
-        <a href="${UPLOADS}/submissions/${s.filename}${TOKEN_Q}" target="_blank" rel="noopener"><i class="fa fa-file-arrow-down"></i> ${escapeHtml(s.originalName)}</a>
+        ${AssignmentsV2.submissionFilesHtml(s)}
         <div class="rmeta">${escapeHtml(attemptLabel(a, s))} &middot; Submitted ${new Date(s.submittedAt).toLocaleString()}</div>
         ${AssignmentsV2.noteHtml("message", s.notes, `Message from ${a.studentName || "the trainee"}`)}
         ${revisionNoteHtml(s)}

@@ -24,6 +24,7 @@ const { canReceiveBookFile } = require("../utils/libraryAccess");
 // they do: the Group's work is shared between them (utils/groupTeam.js).
 // For a ToT, team is just themself, so nothing changes for them.
 const { teamIds } = require("../utils/groupTeam");
+const { submissionFilesEnabled } = require("../utils/submissionFiles");
 const inTeam = async (userId, otherId) => otherId != null && (await teamIds(pool, userId)).includes(Number(otherId));
 
 const router = express.Router();
@@ -331,12 +332,22 @@ const AUTHORIZERS = Object.assign(Object.create(null), {
   // A submission: the trainee who submitted it, or -- for an assignment
   // addressed to a supervisor (migration 042) -- the supervisor who
   // submitted it; plus the assignment's creator, who reviews it.
+  // Files 2..10 of a hand-in (migration 055) belong to the same attempt
+  // and follow exactly the same rule.
   submissions: async (user, filename) => {
-    const { rows } = await pool.query(
+    let { rows } = await pool.query(
       `SELECT a.student_id, a.supervisor_id, s.submitted_by_supervisor_id FROM assignment_submissions s
        JOIN assignments a ON a.id = s.assignment_id WHERE s.filename = ?`,
       [filename]
     );
+    if (!rows.length && (await submissionFilesEnabled(pool))) {
+      ({ rows } = await pool.query(
+        `SELECT a.student_id, a.supervisor_id, s.submitted_by_supervisor_id FROM assignment_submission_files f
+         JOIN assignment_submissions s ON s.id = f.submission_id
+         JOIN assignments a ON a.id = s.assignment_id WHERE f.filename = ?`,
+        [filename]
+      ));
+    }
     if (!rows.length) return false;
     const { student_id: studentId, supervisor_id: supervisorId, submitted_by_supervisor_id: submitter } = rows[0];
     if (user.role === "admin") return true;
