@@ -745,13 +745,42 @@
 
   // ------------------------------------------------------------------ review
 
+  // Every file of one hand-in, in the order chosen: one file, or up to 10
+  // (migration 055). Older data without `files` has its one file.
+  const MAX_SUBMISSION_FILES = 10;
+  const MAX_SUBMISSION_BYTES = 25 * 1024 * 1024;
+  const SUBMISSION_ACCEPT = ".pdf,.doc,.docx,.jpg,.jpeg,.png";
+  function submissionFiles(s) {
+    if (!s) return [];
+    if (Array.isArray(s.files) && s.files.length) return s.files;
+    return s.filename ? [{ filename: s.filename, originalName: s.originalName }] : [];
+  }
+  function submissionFilesHtml(s) {
+    return submissionFiles(s)
+      .map((f) => `<a href="${UPLOADS}/submissions/${encodeURIComponent(f.filename)}${TOKEN_Q}" target="_blank" rel="noopener" style="display:block;overflow-wrap:anywhere;"><i class="fa fa-file-arrow-down"></i> ${esc(f.originalName)}</a>`)
+      .join("");
+  }
+  // Checks the chosen files (count, size) and builds the upload form: one
+  // file goes as "submission" (as always), several as "submissions".
+  function submissionForm(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return { error: "Choose a file first" };
+    if (files.length > MAX_SUBMISSION_FILES) return { error: `You can send at most ${MAX_SUBMISSION_FILES} files` };
+    const big = files.find((f) => f.size > MAX_SUBMISSION_BYTES);
+    if (big) return { error: `"${big.name}" is larger than 25 MB` };
+    const form = new FormData();
+    if (files.length === 1) form.append("submission", files[0]);
+    else files.forEach((f) => form.append("submissions", f));
+    return { form };
+  }
+
   // opts.a: the assignment (for "Original submission" / "Resubmission N");
   // opts.messageHeading: whose message s.notes is ("Your message"...).
   function submissionHtml(s, maxScore, opts = {}) {
     return `
       <div class="record-item" style="margin-bottom:6px;">
         <div style="min-width:0;flex:1;">
-          <a href="${UPLOADS}/submissions/${encodeURIComponent(s.filename)}${TOKEN_Q}" target="_blank" rel="noopener"><i class="fa fa-file-arrow-down"></i> ${esc(s.originalName)}</a>
+          ${submissionFilesHtml(s)}
           <div class="av2-sub">${opts.a ? esc(attemptLabel(opts.a, s)) + " · " : ""}Submitted ${esc(new Date(s.submittedAt).toLocaleString())}</div>
           ${noteHtml("message", s.notes, opts.messageHeading || "Message with this submission")}
           ${s.status === "graded" ? `<div class="av2-sub">${isUngraded(maxScore) ? "Reviewed" : `Grade: ${s.score != null ? esc(s.score) : "&mdash;"}${maxScore ? ` / ${esc(maxScore)}` : ""}`}</div>${noteHtml("feedback", s.feedback, "Feedback")}` : ""}
@@ -909,18 +938,18 @@
       ${history.length ? `<h5 style="margin:16px 0 6px;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;">Your submissions</h5>${history.map((x) => submissionHtml(x, a.maxScore, { a, messageHeading: "Your message" })).join("")}` : ""}
       ${canSubmit ? `
         <h5 style="margin:16px 0 6px;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;">${a.submission ? "Resubmit" : "Submit"}</h5>
-        <input type="file" id="av2RecFile" accept=".pdf,.doc,.docx,image/*" aria-label="File to submit">
+        <input type="file" id="av2RecFile" multiple accept="${SUBMISSION_ACCEPT}" aria-label="Files to submit">
+        <div class="av2-hint" style="margin:4px 0 8px;">Up to ${MAX_SUBMISSION_FILES} files: PDF, Word, JPG or PNG, 25 MB each.</div>
         <label for="av2RecNotes">Message to ${esc(a.trainerName || "your trainer")} <span class="av2-hint">(optional)</span></label>
         <textarea id="av2RecNotes" dir="auto" placeholder="e.g. what you changed in this version"></textarea>
         <div class="modal-actions"><button type="button" class="btn" id="av2RecSubmit"><i class="fa fa-upload"></i> Submit</button></div>` : ""}`;
     const btn = document.getElementById("av2RecSubmit");
     if (btn) {
       btn.addEventListener("click", async () => {
-        const f = document.getElementById("av2RecFile").files[0];
-        if (!f) return showToast("Choose a file first", "error");
+        const picked = submissionForm(document.getElementById("av2RecFile").files);
+        if (picked.error) return showToast(picked.error, "error");
         if (btn.disabled) return;
-        const form = new FormData();
-        form.append("submission", f);
+        const form = picked.form;
         form.append("notes", document.getElementById("av2RecNotes").value);
         btn.disabled = true;
         try {
@@ -938,5 +967,5 @@
     openModal("av2Rec");
   }
 
-  window.AssignmentsV2 = { noteHtml, attemptLabel, leadNoteHtml, sentNoteHtml, openCreate, openEdit, mountSent, mountReceived, deleteButtonHtml, attachmentsHtml, textHtml, safeUrl, loadOverviewTable, progressHtml, totalsHtml, toggleButtonHtml, recipientsLabel, STATE_FILTERS, STATUS_LABEL, STATUS_PILL, isUngraded, stateLabel, gradingText, openReceivedById: (id) => { const a = receivedItems.find((x) => x.id === Number(id)); if (a) openReceived(a); }, reloadReceived: loadReceived };
+  window.AssignmentsV2 = { submissionFiles, submissionFilesHtml, submissionForm, SUBMISSION_ACCEPT, MAX_SUBMISSION_FILES, noteHtml, attemptLabel, leadNoteHtml, sentNoteHtml, openCreate, openEdit, mountSent, mountReceived, deleteButtonHtml, attachmentsHtml, textHtml, safeUrl, loadOverviewTable, progressHtml, totalsHtml, toggleButtonHtml, recipientsLabel, STATE_FILTERS, STATUS_LABEL, STATUS_PILL, isUngraded, stateLabel, gradingText, openReceivedById: (id) => { const a = receivedItems.find((x) => x.id === Number(id)); if (a) openReceived(a); }, reloadReceived: loadReceived };
 })();

@@ -17,11 +17,12 @@ const {
   toPublicEvent,
   toEventDetail,
 } = require("../utils/serializers");
-const { documentUpload, materialUpload, MATERIAL_UPLOAD_MAX_BYTES, assignmentAttachmentUpload, submissionUpload, sessionAttachmentUpload, noteAttachmentUpload, eventImageUpload } = require("../utils/uploads");
+const { documentUpload, materialUpload, MATERIAL_UPLOAD_MAX_BYTES, assignmentAttachmentUpload, sessionAttachmentUpload, noteAttachmentUpload, eventImageUpload } = require("../utils/uploads");
 const { createUploadGuard, hashFile } = require("../utils/uploadGuard");
 const { fetchEventChildren, writeEventChildren, generateUniqueSlug } = require("../utils/eventChildren");
 const { optimizeImageIfPossible } = require("../utils/imageOptimize");
 const { checkFileContent } = require("../utils/fileTypeCheck");
+const { parseSubmissionUpload, removeFiles: removeSubmissionFiles } = require("../utils/submissionUploadParse");
 const { getMaterialsInRange, getDocumentsInRange, getAssignmentsInRange, notifyCalendarNoteRecipients, noteVisibility } = require("../utils/calendarQuery");
 const {
   buildRecordsQuery,
@@ -38,7 +39,7 @@ const { ASSIGNMENT_WITH_SUBMISSION_SELECT, assignmentRowToApi, attachSubmissionH
 const { MAX_MATERIAL_FILES, attachMaterialFiles, materialFilenames } = require("../utils/materialFiles");
 const { MAX_ATTACHMENTS, whoAmI, allowedRecipients, resolveRecipients, readText, attachBatchInfo } = require("../utils/assignmentBatches");
 const { schemaFeatures, readRequestKey, readContentUrl, readScore, readGrading, isUngraded, submissionRateLimited, STATUSES } = require("../utils/assignmentLifecycle");
-const { recordSubmission, discard: discardUpload } = require("../utils/assignmentSubmit");
+const { recordSubmission } = require("../utils/assignmentSubmit");
 const { buildOverview, loadRecipients, parseOverviewQuery } = require("../utils/assignmentOverview");
 const { kickOutbox, kickOutboxAfter } = require("../utils/emailOutbox");
 // The only values a Trainer may write to assignments.status directly (the
@@ -2766,44 +2767,39 @@ router.get(
 // "submission" + notes) -- the supervisor recipient submits, exactly like a
 // trainee does on /profile/records/:id/submission; every attempt is a new
 // row, so earlier attempts and their feedback are kept.
-router.post("/received-assignments/:id/submission", (req, res) => {
-  submissionUpload.single("submission")(req, res, async (err) => {
-    if (err) return res.status(400).json({ error: err.message });
-    if (!req.file) return res.status(400).json({ error: "No file uploaded" });
-    if (submissionRateLimited(req.user.id)) {
-      discardUpload(req.file);
-      return res.status(429).json({ error: "Too many submissions -- please wait a minute and try again" });
-    }
-    const check = checkFileContent(req.file.path, ["pdf", "office", "image"]);
-    if (!check.safe) {
-      discardUpload(req.file);
-      return res.status(400).json({ error: check.reason });
-    }
-    await optimizeImageIfPossible(req.file.path, { maxDimension: 1920 });
-    try {
-      const result = await inAssignmentTransaction([req.file], async (db) => {
-        const { rows } = await db.query(
-          "SELECT id, supervisor_id, title, due_date FROM assignments WHERE id = ? AND recipient_supervisor_id = ? FOR UPDATE",
-          [Number(req.params.id), req.user.id]
-        );
-        if (!rows.length) return { status: 404, keepFile: false, body: { error: "Assignment not found" } };
-        const me = await whoAmI(db, req.user.id);
-        return recordSubmission(db, {
-          assignment: rows[0],
-          file: req.file,
-          notes: req.body && req.body.notes ? String(req.body.notes).slice(0, 5000) : null,
-          supervisorId: req.user.id,
-          submitterName: (me && me.name) || "A trainer",
-        });
+router.post("/received-assignments/:id/submission", async (req, res) => {
+  // One file (field "submission") or up to 10 (field "submissions"),
+  // utils/submissionUploadParse.js; every file passes the same checks.
+  const parsed = await parseSubmissionUpload(req, res);
+  if (parsed.error) return res.status(parsed.status || 400).json({ error: parsed.error });
+  const files = parsed.files;
+  if (submissionRateLimited(req.user.id)) {
+    removeSubmissionFiles(files);
+    return res.status(429).json({ error: "Too many submissions -- please wait a minute and try again" });
+  }
+  try {
+    const result = await inAssignmentTransaction(files, async (db) => {
+      const { rows } = await db.query(
+        "SELECT id, supervisor_id, title, due_date FROM assignments WHERE id = ? AND recipient_supervisor_id = ? FOR UPDATE",
+        [Number(req.params.id), req.user.id]
+      );
+      if (!rows.length) return { status: 404, keepFile: false, body: { error: "Assignment not found" } };
+      const me = await whoAmI(db, req.user.id);
+      return recordSubmission(db, {
+        assignment: rows[0],
+        files,
+        notes: req.body && req.body.notes ? String(req.body.notes).slice(0, 5000) : null,
+        supervisorId: req.user.id,
+        submitterName: (me && me.name) || "A trainer",
       });
-      if (!result.keepFile) discardUpload(req.file);
-      if (result.status === 201) kickOutbox();
-      res.status(result.status).json(result.body);
-    } catch (e) {
-      console.error("[assignments] supervisor submission failed:", e);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
+    });
+    if (!result.keepFile) removeSubmissionFiles(files);
+    if (result.status === 201) kickOutbox();
+    res.status(result.status).json(result.body);
+  } catch (e) {
+    console.error("[assignments] supervisor submission failed:", e);
+    res.status(500).json({ error: "Internal server error" });
+  }
 });
 
 // GET /api/supervisor/assignment-overview?page=&pageSize=&q=&state=&kind=

@@ -21,11 +21,29 @@
 const fs = require("fs");
 const { createNotification } = require("./notifications");
 const { teamIds } = require("./groupTeam");
+const { MAX_SUBMISSION_FILES, submissionFilesEnabled, insertExtraSubmissionFiles } = require("./submissionFiles");
 
 /**
+ * `files` is every file of this hand-in, in the order chosen (1 to
+ * MAX_SUBMISSION_FILES). The first is stored on the attempt row itself;
+ * the rest in assignment_submission_files (utils/submissionFiles.js).
+ * `file` (one file) is still accepted.
  * @returns {Promise<{status:number, body:object, keepFile:boolean}>}
  */
-async function recordSubmission(db, { assignment, file, notes, studentId, supervisorId, submitterName }) {
+async function recordSubmission(db, { assignment, file, files, notes, studentId, supervisorId, submitterName }) {
+  const all = files && files.length ? files : file ? [file] : [];
+  if (!all.length) return { status: 400, keepFile: false, body: { error: "No file uploaded" } };
+  if (all.length > MAX_SUBMISSION_FILES) {
+    return { status: 400, keepFile: false, body: { error: `At most ${MAX_SUBMISSION_FILES} files per submission` } };
+  }
+  if (all.length > 1 && !(await submissionFilesEnabled(db))) {
+    return {
+      status: 400,
+      keepFile: false,
+      body: { error: "Only one file per submission is possible on this server for now. Please send one file.", code: "multi_file_unavailable" },
+    };
+  }
+  const first = all[0];
   const { rows: latestRows } = await db.query(
     "SELECT id, status, submitted_at, original_name FROM assignment_submissions WHERE assignment_id = ? ORDER BY submitted_at DESC, id DESC LIMIT 1",
     [assignment.id]
@@ -49,12 +67,13 @@ async function recordSubmission(db, { assignment, file, notes, studentId, superv
   const ins = await db.query(
     `INSERT INTO assignment_submissions (assignment_id, student_id, submitted_by_supervisor_id, filename, original_name, notes)
      VALUES (?, ?, ?, ?, ?, ?)`,
-    [assignment.id, studentId || null, supervisorId || null, file.filename, file.originalname, notes]
+    [assignment.id, studentId || null, supervisorId || null, first.filename, first.originalname, notes]
   );
+  if (all.length > 1) await insertExtraSubmissionFiles(db, ins.insertId, all.slice(1));
   await db.query("UPDATE assignments SET status = 'submitted', updated_at = NOW() WHERE id = ?", [assignment.id]);
   await db.query(
     "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, new_values) VALUES (?, 'assignment_submitted', 'assignment_submissions', ?, ?)",
-    [studentId || supervisorId, ins.insertId, JSON.stringify({ assignmentId: assignment.id, version: latest ? "resubmission" : "first", previousSubmissionId: latest ? latest.id : null })]
+    [studentId || supervisorId, ins.insertId, JSON.stringify({ assignmentId: assignment.id, version: latest ? "resubmission" : "first", previousSubmissionId: latest ? latest.id : null, fileCount: all.length })]
   );
 
   // Receipt for the submitter (in-app only: they just did it themselves).
@@ -62,7 +81,10 @@ async function recordSubmission(db, { assignment, file, notes, studentId, superv
     recipientId: studentId || supervisorId,
     type: "assignment",
     title: `Submission received: ${assignment.title}`,
-    body: `Your file "${file.originalname}" was received.`,
+    body:
+      all.length === 1
+        ? `Your file "${first.originalname}" was received.`
+        : `Your ${all.length} files were received: ${all.map((f) => `"${f.originalname}"`).join(", ")}.`,
     relatedEntityType: studentId ? "assignment" : "received_assignment",
     relatedEntityId: assignment.id,
   });
@@ -90,7 +112,14 @@ async function recordSubmission(db, { assignment, file, notes, studentId, superv
     body: {
       success: true,
       submissionId: ins.insertId,
-      submission: { id: rows[0].id, filename: rows[0].filename, originalName: rows[0].original_name, submittedAt: rows[0].submitted_at, status: rows[0].status },
+      submission: {
+        id: rows[0].id,
+        filename: rows[0].filename,
+        originalName: rows[0].original_name,
+        submittedAt: rows[0].submitted_at,
+        status: rows[0].status,
+        files: all.map((f) => ({ filename: f.filename, originalName: f.originalname })),
+      },
     },
   };
 }
