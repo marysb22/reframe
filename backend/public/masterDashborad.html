@@ -4053,6 +4053,10 @@
                     </div>
                 </section>
 
+                <!-- "Notes this week" (scripts/weekly-notes.js): the Calendar notes
+                     this Group's ToTs wrote, and notes on assignments sent to this MT. -->
+                <section class="widget" id="weeklyNotesWidget" style="margin-bottom:20px;"></section>
+
                 <section class="widget-row" style="grid-template-columns:1fr;">
                     <div class="widget">
                         <div class="widget-title">
@@ -5217,6 +5221,18 @@
     <script src="scripts/weekly-reports.js?v=20270127"></script>
     <script src="scripts/assignments-v2.js?v=20271216d"></script>
     <script src="scripts/document-details.js?v=20271216e"></script>
+    <script src="scripts/weekly-notes.js?v=20271216n"></script>
+    <script>
+        WeeklyNotes.mount(document.getElementById("weeklyNotesWidget"), {
+            emptyText: "Calendar notes your ToTs write will appear here.",
+            onOpenAssignment: async (id) => {
+                showSection("assignments");
+                await loadAssignments();
+                await AssignmentsV2.reloadReceived();
+                AssignmentsV2.openReceivedById(id);
+            },
+        });
+    </script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
     <script src="scripts/guest-providers.js?v=20270126"></script>

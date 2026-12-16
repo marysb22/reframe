@@ -169,6 +169,59 @@ async function setup() {
     eq(r.body.notes.filter((n) => n.kind === "calendar").map((n) => n.title).join(","), `${P} Other group`, "Carl");
   });
 
+  console.log("\nMaster Trainer's dashboard: her ToTs' notes");
+  await test("the Master Trainer's box lists the ToT's note -- not her own notes, not another Group's", async () => {
+    const r = await api("GET", "/profile/weekly-notes", fx.T.mt);
+    eq(r.status, 200, "status");
+    const cal = r.body.notes.filter((n) => n.kind === "calendar");
+    eq(cal.map((n) => n.title).join(","), `${P} From Tarek`, "MT");
+    eq(cal[0].by, `${P} Tarek`, "with who wrote it");
+  });
+  await test("another Group's Master Trainer sees none of them", async () => {
+    const r = await api("GET", "/profile/weekly-notes", fx.T.mt2);
+    eq(r.body.notes.filter((n) => n.kind === "calendar").length, 0, "MT2");
+  });
+  await test("a ToT's note for one trainee: the Master Trainer sees who it's for; only that trainee gets it", async () => {
+    const r = await api("POST", "/supervisor/calendar-events", fx.T.tot, { title: `${P} For Bassel`, date: day(1), studentId: fx.b });
+    eq(r.status, 201, `create: ${JSON.stringify(r.body)}`);
+    fx.n.bassel = r.body.id;
+    const mt = (await api("GET", "/profile/weekly-notes", fx.T.mt)).body.notes.find((n) => n.title === `${P} For Bassel`);
+    assert(mt, "in the MT's box");
+    eq(mt.forOne + "|" + mt.forName, `true|${P} Bassel`, "for whom");
+    const b = (await api("GET", "/profile/weekly-notes", fx.T.b)).body.notes.find((n) => n.title === `${P} For Bassel`);
+    assert(b, "in Bassel's box");
+    eq(b.forName, null, "a trainee isn't shown names");
+    const a = (await api("GET", "/profile/weekly-notes", fx.T.a)).body.notes.find((n) => n.title === `${P} For Bassel`);
+    eq(a, undefined, "not in Aya's box");
+    const tot = (await api("GET", "/profile/weekly-notes", fx.T.tot)).body.notes.find((n) => n.title === `${P} For Bassel`);
+    eq(tot, undefined, "not in the writer's own box");
+  });
+
+  console.log("\nA note shows in the week it was written AND the week of its day");
+  await test("a note written two weeks ago for today shows this week, and in the week it was written", async () => {
+    const r = await pool.query(
+      "INSERT INTO calendar_events (owner_id, student_id, title, description, event_date, event_type, created_at) VALUES (?, NULL, ?, NULL, ?, 'custom', ?)",
+      [fx.mt, `${P} Planned early`, day(0), `${day(-14)} 09:00:00`]
+    );
+    fx.n.early = r.insertId;
+    const now = await api("GET", "/profile/weekly-notes", fx.T.tot);
+    assert(now.body.isCurrentWeek, "current week");
+    assert(now.body.notes.some((n) => n.title === `${P} Planned early`), "shown this week (its day)");
+    const then = await api("GET", `/profile/weekly-notes?week=${day(-14)}`, fx.T.tot);
+    assert(then.body.notes.some((n) => n.title === `${P} Planned early`), "shown in the week it was written");
+    eq(then.body.notes.filter((n) => n.title === `${P} Planned early`).length, 1, "once per week");
+    const aya = await api("GET", "/profile/weekly-notes", fx.T.a);
+    assert(aya.body.notes.some((n) => n.title === `${P} Planned early`), "trainee too");
+  });
+  await test("an old note for an old day stays in its own week only", async () => {
+    await pool.query(
+      "INSERT INTO calendar_events (owner_id, student_id, title, description, event_date, event_type, created_at) VALUES (?, NULL, ?, NULL, ?, 'custom', ?)",
+      [fx.mt, `${P} Old one`, day(-14), `${day(-15)} 09:00:00`]
+    );
+    const now = await api("GET", "/profile/weekly-notes", fx.T.tot);
+    assert(!now.body.notes.some((n) => n.title === `${P} Old one`), "not this week");
+  });
+
   console.log("\nNotifications follow the same rule");
   await test("Group note -> Aya, Bassel and the ToT; never the writer or another Group", async () => {
     eq((await notified(fx.n.group)).join(), [fx.a, fx.b, fx.tot].sort((x, y) => x - y).join(), "recipients");

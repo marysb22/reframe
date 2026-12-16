@@ -1,7 +1,8 @@
 // "Notes this week" -- the same box on every dashboard that receives notes
 // (trainee: trainer notes + assignment notes + Calendar notes; ToT: notes
 // on the assignments their Master Trainer sent them + their Master
-// Trainers' Calendar notes). One Friday->Thursday week
+// Trainers' Calendar notes; Master Trainer: their Group's ToTs' Calendar
+// notes + notes on assignments sent to them). One Friday->Thursday week
 // at a time: a new week starts every Friday, older weeks stay one click
 // away (nothing is deleted). A few notes at a time, each clamped to two
 // lines. Data: GET /api/profile/weekly-notes?week=YYYY-MM-DD.
@@ -214,6 +215,7 @@
         const src = n.kind === "trainer" ? n.by || "Your trainer" : n.kind === "calendar" ? n.title || "Note" : n.assignmentTitle || "Assignment";
         const score = n.score != null ? `<span class="wn-score">${esc(n.score)}${n.maxScore ? " / " + esc(n.maxScore) : ""}</span>` : "";
         const by = n.kind !== "trainer" && n.by ? `<span>by ${esc(n.by)}</span>` : "";
+        const forWho = n.kind === "calendar" && n.forName ? `<span><i class="fa fa-user"></i> for ${esc(n.forName)}</span>` : "";
         const on = n.kind === "calendar" && n.noteDate ? `<span class="wn-on"><i class="fa fa-calendar"></i> For ${esc(dayText(n.noteDate, n.noteTime))}</span>` : "";
         const attach = n.attachmentName ? `<span><i class="fa fa-paperclip"></i> ${esc(n.attachmentName)}</span>` : "";
         const openAsg = n.assignmentId && opts.onOpenAssignment ? `<button type="button" class="wn-link" data-wn-asg="${Number(n.assignmentId)}">Open assignment <i class="fa fa-arrow-right"></i></button>` : "";
@@ -222,7 +224,7 @@
           <div class="wn-main">
             <div class="wn-meta"><span class="wn-kind">${kind.label}</span><span class="wn-src" dir="auto" title="${esc(src)}">${esc(src)}</span>${score}<span class="wn-time">${esc(when(n.at))}</span></div>
             ${n.text ? `<div class="wn-text" dir="auto">${esc(n.text)}</div>` : `<div class="wn-text" hidden></div>`}
-            <div class="wn-foot"><button type="button" class="wn-link" data-wn-toggle hidden>${open ? "Show less" : "Read more"}</button>${on}${openAsg}${by}${attach}</div>
+            <div class="wn-foot"><button type="button" class="wn-link" data-wn-toggle hidden>${open ? "Show less" : "Read more"}</button>${on}${openAsg}${by}${forWho}${attach}</div>
           </div>
         </li>`;
       }).join("")}</ul>${shown.length > PAGE ? `<button type="button" class="wn-more" data-wn="more">${st.showAll ? "Show fewer" : "Show all " + shown.length + " notes"}</button>` : ""}`;
