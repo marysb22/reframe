@@ -85,7 +85,9 @@ const {
   attachContributions,
   attachToSessionRows,
   loadContributions,
-  dayMinutes,
+  dayLength,
+  resolveTrainersMode,
+  inferTrainersMode,
   leadProvider,
 } = require("../utils/contributions");
 const { DOCUMENT_SELECT } = require("../utils/documentsQuery");
@@ -275,12 +277,13 @@ router.post(
       case "supervision_session":
       case "hour_session": {
         // Several trainers on this session (migration 040): each trainer's
-        // own minutes, the session's duration = their sum. Validated against
-        // this ToT's Group like any provider.
+        // own minutes; the session's duration = the longest when they worked
+        // together (default), their sum when separately (trainersMode).
+        // Validated against this ToT's Group like any provider.
         const { rows: myGroupRows } = await db.query("SELECT group_id FROM supervisors WHERE id = ?", [req.user.id]);
         const recordContributions = await prepareSessionContributions(db, { groupId: myGroupRows.length ? myGroupRows[0].group_id : null, body: req.body });
         if (recordContributions.error) return res.status(400).json({ error: recordContributions.error });
-        if (recordContributions.top) durationMinutes = dayMinutes(recordContributions.top);
+        if (recordContributions.top) durationMinutes = dayLength(recordContributions.top, recordContributions.topMode);
         const recordLead = recordContributions.top ? leadProvider(recordContributions.top) : null;
         // Hours are never a typed number anymore -- they're derived from
         // this session's duration + its attendance status. A session dated
@@ -576,6 +579,7 @@ router.post("/session-occasions", (req, res) => {
           attachmentOriginalName,
           studentIds,
           contributions: prepared.top,
+          trainersMode: prepared.topMode,
           providedBySupervisorId: topProvider.supervisorId,
           providedByGuestTrainerId: topProvider.guestTrainerId,
           providedByExternalTrainerId: topProvider.externalTrainerId,
@@ -592,6 +596,7 @@ router.post("/session-occasions", (req, res) => {
           attachmentOriginalName,
           studentIds,
           contributions: prepared.top,
+          trainersMode: prepared.topMode,
           providedBySupervisorId: topProvider.supervisorId,
           providedByGuestTrainerId: topProvider.guestTrainerId,
           providedByExternalTrainerId: topProvider.externalTrainerId,
@@ -734,6 +739,7 @@ router.get(
         notes: o.notes,
         seriesId: o.series_id,
         contributions: dayContributions,
+        trainersMode: inferTrainersMode(dayContributions, o.duration_minutes),
         createdBy: { id: o.created_by_id, name: o.created_by_name },
         providedBy: { id: o.provided_by_id, name: o.provided_by_name, guestTrainerId: o.provided_by_guest_id ?? null, isGuest: o.provided_by_guest_id != null, externalTrainerId: o.provided_by_external_id ?? null, isExternal: o.provided_by_external_id != null },
       },
@@ -807,6 +813,7 @@ router.put(
       notes,
       sessionType,
       contributions: prepared.top,
+      trainersMode: prepared.topMode,
       providedBySupervisorId: providers.top ? providers.top.supervisorId : undefined,
       providedByGuestTrainerId: providers.top ? providers.top.guestTrainerId : undefined,
       providedByExternalTrainerId: providers.top ? providers.top.externalTrainerId : undefined,
@@ -1205,9 +1212,11 @@ router.put(
       // Several trainers on this session (migration 040) -- only for a
       // standalone session; a Group Session day's trainers are edited on
       // the Group Session itself. Sending contributions replaces them
-      // (duration = their sum); an older request changing only the duration
-      // is refused when there are several trainers, and kept in sync when
-      // there is exactly one.
+      // (duration = the longest when they worked together, their sum when
+      // separately -- trainersMode; an older page that doesn't send it keeps
+      // the session's current choice); an older request changing only the
+      // duration is refused when there are several trainers, and kept in
+      // sync when there is exactly one.
       const { rows: myGroupRows } = await db.query("SELECT group_id FROM supervisors WHERE id = ?", [req.user.id]);
       const recordContributions = await prepareSessionContributions(db, {
         groupId: myGroupRows.length ? myGroupRows[0].group_id : null,
@@ -1216,21 +1225,23 @@ router.put(
       });
       if (recordContributions.error) return res.status(400).json({ error: recordContributions.error });
       let recordContribs = recordContributions.top || null;
+      const currentContribs = (await loadContributions(db, "session", [recordId])).get(Number(recordId)) || [];
+      const recordMode = resolveTrainersMode(recordContributions.topMode, currentContribs, existing.duration_minutes);
       if (recordContribs && existing.occasion_id) {
         return res.status(400).json({ error: "This activity is part of a Group Session -- edit its trainers on the Group Session instead" });
       }
       if (!recordContribs && durationMinutes != null && !existing.occasion_id) {
         const current = await existingContributionChoices(db, "session", [recordId]);
         if (current.length) {
-          const { rows: sumRows } = await db.query("SELECT MAX(minutes) AS m FROM session_contributions WHERE session_id = ?", [recordId]);
-          if (Number(sumRows[0].m) !== Number(durationMinutes)) {
+          // Compared with the session as saved, whichever way its trainers worked.
+          if (Number(existing.duration_minutes) !== Number(durationMinutes)) {
             if (current.length > 1) return res.status(400).json({ error: "This session has several trainers -- change each trainer's hours in the trainers list instead" });
             recordContribs = [{ ...current[0], minutes: Number(durationMinutes) }];
           }
         }
       }
       if (recordContribs && recordContribs.length) {
-        durationMinutes = dayMinutes(recordContribs);
+        durationMinutes = dayLength(recordContribs, recordMode);
         const lead = leadProvider(recordContribs);
         await db.query(
           "UPDATE sessions SET provided_by_supervisor_id = ?, provided_by_guest_trainer_id = ?, provided_by_external_trainer_id = ? WHERE id = ?",

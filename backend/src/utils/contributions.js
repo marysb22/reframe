@@ -1,8 +1,13 @@
-// Several trainers on ONE training day (migration 040). A day's trainers
-// deliver at the same time: each contribution is { provider, title,
-// minutes }, each trainer is credited with their own minutes, and the
-// day's duration (what trainees attend) is the LONGEST contribution --
-// see dayMinutes(). Every session shape has
+// Several trainers on ONE training day (migration 040). Each contribution
+// is { provider, title, minutes } and each trainer is credited with their
+// own minutes. How the day's own duration (what trainees attend) follows
+// from them depends on how the trainers worked that day (trainersMode):
+//   "together"   -- all in the room at the same time (the default, and how
+//                   every day was saved before this choice existed): the
+//                   day lasts as long as the LONGEST trainer (dayMinutes)
+//   "separately" -- the day split between them: the day is the SUM of
+//                   their minutes (sumMinutes)
+// See dayLength() / inferTrainersMode(). Every session shape has
 // a parent kind here; a parent with NO contribution rows is a legacy
 // record and keeps its single provided_by_* provider credited with its
 // whole duration -- nothing is backfilled or guessed.
@@ -94,15 +99,56 @@ function sumMinutes(list) {
 }
 
 /**
- * The day's own length -- what a trainee attends. Trainers on one day
- * deliver at the SAME TIME (business rule confirmed 2026-12-05: two
- * trainers co-delivering 4h each = 4h for the trainees, 4h + 4h = 8h of
- * trainer hours), so the day lasts as long as its longest contribution,
- * never the sum. Trainer credit is unaffected: every hours query credits
- * each trainer with their own minutes (creditRowsSql), never a share.
+ * The day's length when its trainers worked TOGETHER, at the same time
+ * (business rule confirmed 2026-12-05: two trainers co-delivering 4h each
+ * = 4h for the trainees, 4h + 4h = 8h of trainer hours): the longest
+ * contribution. A day whose trainers worked SEPARATELY uses sumMinutes
+ * instead -- see dayLength(). Trainer credit is unaffected either way:
+ * every hours query credits each trainer with their own minutes
+ * (creditRowsSql), never a share.
  */
 function dayMinutes(list) {
   return list.reduce((m, c) => Math.max(m, c.minutes), 0);
+}
+
+// ---- How the trainers worked on a day ------------------------------------
+// No column stores the choice: a day's saved duration already says it.
+// With two or more trainers (each > 0 minutes) the longest one is always
+// shorter than their sum, so duration == sum means "separately" and
+// anything else means "together" -- nothing to migrate, and every day
+// saved before this choice existed reads back exactly as it was saved.
+
+const TRAINERS_MODES = ["together", "separately"];
+const DEFAULT_TRAINERS_MODE = "together";
+
+/** undefined when not sent, "together" | "separately", or { error }. */
+function normalizeTrainersMode(raw) {
+  if (raw == null || raw === "") return undefined;
+  const v = typeof raw === "string" ? raw.trim().toLowerCase() : null;
+  if (!TRAINERS_MODES.includes(v)) return { error: 'trainersMode must be "together" or "separately"' };
+  return v;
+}
+
+/** The day's own length for a list of contributions and a trainersMode. */
+function dayLength(list, mode) {
+  if (!Array.isArray(list) || !list.length) return 0;
+  return mode === "separately" ? sumMinutes(list) : dayMinutes(list);
+}
+
+/** How a saved day's trainers worked, read back from its saved duration. */
+function inferTrainersMode(list, durationMinutes) {
+  if (!Array.isArray(list) || list.length < 2) return DEFAULT_TRAINERS_MODE;
+  return Number(durationMinutes) === sumMinutes(list) ? "separately" : DEFAULT_TRAINERS_MODE;
+}
+
+/**
+ * The mode to save with: the one the request sent, else (an edit from an
+ * older page that doesn't send it) the day's current one, else the default.
+ */
+function resolveTrainersMode(requested, existingList, existingDurationMinutes) {
+  if (requested === "together" || requested === "separately") return requested;
+  if (Array.isArray(existingList) && existingList.length > 1) return inferTrainersMode(existingList, existingDurationMinutes);
+  return DEFAULT_TRAINERS_MODE;
 }
 
 /** The provider fields of a list's first (lead) contributor -- mirrored onto the parent's provided_by_* columns. */
@@ -162,28 +208,36 @@ async function validateContributionLists(db, { groupId, lists, existing = [], ex
  * single-day `body.contributions` and every `days[i].contributions`,
  * validates every trainer/title in one pass, and returns days with their
  * normalized lists attached. `existing` = the edited record's current
- * contributions (see existingContributionChoices).
- * Returns { error } or { top: array|undefined, days: array|undefined }.
+ * contributions (see existingContributionChoices). `body.trainersMode` /
+ * `days[i].trainersMode` ("together" | "separately") say how that day's
+ * trainers worked; undefined when the request didn't send one.
+ * Returns { error } or { top: array|undefined, topMode: string|undefined,
+ * days: array|undefined }.
  */
 async function prepareSessionContributions(db, { groupId, body, days, existing = [], extraCheck }) {
   const top = normalizeContributions(body && body.contributions);
   if (top && top.error) return { error: top.error };
+  const topMode = normalizeTrainersMode(body && body.trainersMode);
+  if (topMode && topMode.error) return { error: topMode.error };
   let outDays = days;
   const lists = top ? [top] : [];
   if (Array.isArray(days)) {
     outDays = [];
     for (const day of days) {
+      const label = day && day.date ? day.date : "?";
       const list = normalizeContributions(day && day.contributions);
-      if (list && list.error) return { error: `Day ${day && day.date ? day.date : "?"}: ${list.error}` };
+      if (list && list.error) return { error: `Day ${label}: ${list.error}` };
+      const mode = normalizeTrainersMode(day && day.trainersMode);
+      if (mode && mode.error) return { error: `Day ${label}: ${mode.error}` };
       if (list) lists.push(list);
-      outDays.push(list ? { ...day, contributions: list } : { ...day, contributions: undefined });
+      outDays.push({ ...day, contributions: list || undefined, trainersMode: mode });
     }
   }
   if (lists.length) {
     const checked = await validateContributionLists(db, { groupId, lists, existing, extraCheck });
     if (checked.error) return { error: checked.error };
   }
-  return { top, days: outDays };
+  return { top, topMode, days: outDays };
 }
 
 /** Replaces a parent's contributions (caller's transaction). An empty list just clears them. */
@@ -562,9 +616,26 @@ function totCreditRowsSql(filters = {}, values = {}) {
 }
 
 /**
+ * Map<parentId, "together"|"separately"> for the parents in `contribMap`
+ * (as loadContributions returns it) that have two or more trainers --
+ * read from each parent's own saved duration (see inferTrainersMode).
+ * Parents with fewer trainers are left out (always "together").
+ */
+async function loadTrainersModes(db, parentKind, contribMap) {
+  const out = new Map();
+  const ids = [...contribMap.entries()].filter(([, list]) => list.length > 1).map(([id]) => Number(id));
+  if (!ids.length) return out;
+  const { table } = PARENTS[parentKind];
+  const { rows } = await db.query(`SELECT id, duration_minutes FROM ${table} WHERE id IN (${ids.map(() => "?").join(",")})`, ids);
+  for (const r of rows) out.set(Number(r.id), inferTrainersMode(contribMap.get(Number(r.id)), r.duration_minutes));
+  return out;
+}
+
+/**
  * Attaches contributions to API items. `parentOf(item)` returns
  * [parentKind, parentId] (or null). Each item gets `contributions` (array,
- * possibly empty) and, when it has any, `providedByName` becomes the
+ * possibly empty), `trainersMode` ("together" | "separately", how that
+ * day's trainers worked) and, when it has any, `providedByName` becomes the
  * joined contributor names and the guest/external flags are cleared for a
  * multi-trainer day (no single provider).
  */
@@ -577,19 +648,25 @@ async function attachContributions(db, items, parentOf) {
     byKind.get(p[0]).push(p[1]);
   }
   const loaded = new Map();
-  for (const [kind, ids] of byKind) loaded.set(kind, await loadContributions(db, kind, ids));
+  const modes = new Map();
+  for (const [kind, ids] of byKind) {
+    const map = await loadContributions(db, kind, ids);
+    loaded.set(kind, map);
+    modes.set(kind, await loadTrainersModes(db, kind, map));
+  }
   return items.map((it) => {
     const p = parentOf(it);
     const list = (p && loaded.get(p[0]) && loaded.get(p[0]).get(Number(p[1]))) || [];
     // Where this item's trainers live: "occasion" = its Group Session day
     // (edited there, not on the trainee's own row), "session" = itself.
     const contributionsFrom = p ? p[0] : null;
-    if (!list.length) return { ...it, contributions: [], contributionsFrom };
+    if (!list.length) return { ...it, contributions: [], contributionsFrom, trainersMode: DEFAULT_TRAINERS_MODE };
     const single = list.length === 1 ? list[0] : null;
     return {
       ...it,
       contributions: list,
       contributionsFrom,
+      trainersMode: (modes.get(p[0]) && modes.get(p[0]).get(Number(p[1]))) || DEFAULT_TRAINERS_MODE,
       providedByName: contributorNames(list),
       providedByIsGuest: !!single && single.kind === "guest",
       providedByIsExternal: !!single && single.kind === "external",
@@ -633,6 +710,13 @@ module.exports = {
   totCreditRowsSql,
   sumMinutes,
   dayMinutes,
+  dayLength,
+  TRAINERS_MODES,
+  DEFAULT_TRAINERS_MODE,
+  normalizeTrainersMode,
+  inferTrainersMode,
+  resolveTrainersMode,
+  loadTrainersModes,
   leadProvider,
   keyOf,
   providerNameSql,

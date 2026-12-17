@@ -82,7 +82,7 @@
     el.innerHTML =
       alert +
       (empty ? `<div class="hbg-empty">No hours in this period.</div>` : cards(s)) +
-      `<div class="hbg-note">Each Group's hours are calculated and totalled separately and never added together: an hour counts in the Group of the trainee (or ToT) it was delivered to. A day with several trainers at the same time gives each one their own hours; a Group day counts once, not once per trainee. "ToT training" is training this trainer delivered to the Group's ToTs.${
+      `<div class="hbg-note">Each Group's hours are calculated and totalled separately and never added together: an hour counts in the Group of the trainee (or ToT) it was delivered to. A day with several trainers gives each one their own hours, whether they worked together or separately; a Group day counts once, not once per trainee. "ToT training" is training this trainer delivered to the Group's ToTs.${
         s.groups.some((g) => !g.leads) ? ` "not their Group": hours delivered to that Group as a guest or before a change of Group.` : ""
       }</div>`;
   }
