@@ -825,8 +825,10 @@ router.get(
               (SELECT CASE WHEN COUNT(*) = 0 THEN NULL
                       ELSE ROUND(100 * SUM(CASE WHEN a2.status = 'completed' THEN 1 ELSE 0 END) / COUNT(*), 1) END
                  FROM assignments a2 WHERE a2.student_id IS NOT NULL AND a2.supervisor_id = sup.id) AS completion_pct,
+              -- whole number, like every other screen that shows this rate
+              -- (tests/attendance-rate-consistency.test.js)
               (SELECT CASE WHEN COUNT(*) = 0 THEN NULL
-                      ELSE ROUND(100 * SUM(CASE WHEN att.status IN ('present', 'partial') THEN 1 ELSE 0 END) / COUNT(*), 1) END
+                      ELSE ROUND(100 * SUM(CASE WHEN att.status IN ('present', 'partial') THEN 1 ELSE 0 END) / COUNT(*), 0) END
                  FROM attendance att WHERE att.supervisor_id = sup.id) AS attendance_rate
        FROM supervisors sup
        JOIN user_credentials uc ON uc.id = sup.id
@@ -1478,8 +1480,10 @@ router.get(
               (SELECT CASE WHEN COUNT(*) = 0 THEN NULL
                       ELSE ROUND(100 * SUM(CASE WHEN a2.status = 'completed' THEN 1 ELSE 0 END) / COUNT(*), 1) END
                  FROM assignments a2 WHERE a2.student_id = st.id) AS completion_pct,
+              -- whole number, like every other screen that shows this rate
+              -- (tests/attendance-rate-consistency.test.js)
               (SELECT CASE WHEN COUNT(*) = 0 THEN NULL
-                      ELSE ROUND(100 * SUM(CASE WHEN att.status IN ('present', 'partial') THEN 1 ELSE 0 END) / COUNT(*), 1) END
+                      ELSE ROUND(100 * SUM(CASE WHEN att.status IN ('present', 'partial') THEN 1 ELSE 0 END) / COUNT(*), 0) END
                  FROM attendance att WHERE att.student_id = st.id) AS attendance_rate,
               (SELECT MAX(al.created_at) FROM audit_logs al WHERE al.entity_id = st.id
                  AND al.entity_type IN (${ACTIVITY_ENTITY_TYPES_SQL})) AS last_activity_at,
