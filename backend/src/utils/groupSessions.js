@@ -12,7 +12,7 @@
 // attendance is known -- this mirrors the shipped UI exactly (Add Session,
 // then open the occasion's Attendance modal separately).
 
-const { writeContributions, loadContributions, dayMinutes, leadProvider, keyOf } = require("./contributions");
+const { writeContributions, loadContributions, dayLength, resolveTrainersMode, DEFAULT_TRAINERS_MODE, leadProvider, keyOf } = require("./contributions");
 
 const ATTENDANCE_STATUSES = ["present", "absent", "excused", "partial"];
 
@@ -56,6 +56,7 @@ async function createSessionOccasion(db, params) {
     attachmentOriginalName,
     studentIds,
     contributions = null, // several trainers on this day (migration 040), already validated by the route
+    trainersMode = DEFAULT_TRAINERS_MODE, // how those trainers worked: "together" (day = longest) or "separately" (day = sum)
     seriesId = null, // set only when this occasion is one day of a multi-day Session (see createMultiDaySession below); NULL keeps this identical to a single-day Session, unchanged from before migration 030.
     providedBySupervisorId = supervisorId,
     providedByGuestTrainerId = null,
@@ -66,12 +67,13 @@ async function createSessionOccasion(db, params) {
   // internal column so it is never credited to anyone's account. An
   // External Trainer (migration 039) is a third, equally exclusive kind.
   //
-  // With contributions (migration 040) the day's duration is the SUM of
-  // its trainers' minutes (sequential parts of the day), and the
+  // With contributions (migration 040) the day's duration follows from its
+  // trainers' minutes -- the longest when they worked together (default),
+  // their sum when they worked separately (see dayLength) -- and the
   // provided_by_* columns mirror the first trainer for older read paths --
   // attribution itself then reads the contributions only.
   const contribs = Array.isArray(contributions) && contributions.length ? contributions : null;
-  const durationMinutes = contribs ? dayMinutes(contribs) : requestedDurationMinutes;
+  const durationMinutes = contribs ? dayLength(contribs, trainersMode || DEFAULT_TRAINERS_MODE) : requestedDurationMinutes;
   const lead = contribs ? leadProvider(contribs) : null;
   const provider = lead
     ? providerPair(lead.providedBySupervisorId, lead.providedByGuestTrainerId, lead.providedByExternalTrainerId)
@@ -332,6 +334,7 @@ async function createMultiDaySession(db, params) {
       studentIds,
       seriesId,
       contributions: day.contributions,
+      trainersMode: day.trainersMode,
       providedBySupervisorId: dayProvider.supervisorId,
       providedByGuestTrainerId: dayProvider.guestTrainerId,
       providedByExternalTrainerId: dayProvider.externalTrainerId,
@@ -372,9 +375,9 @@ async function createMultiDaySession(db, params) {
  * a local `sessionType` variable, it just never made it into the PUT
  * body for a single-occasion edit.
  */
-async function updateSessionOccasion(db, { occasionId, supervisorId, date, time, durationMinutes: requestedDurationMinutes, title, notes, sessionType, providedBySupervisorId, providedByGuestTrainerId, providedByExternalTrainerId, contributions }) {
+async function updateSessionOccasion(db, { occasionId, supervisorId, date, time, durationMinutes: requestedDurationMinutes, title, notes, sessionType, providedBySupervisorId, providedByGuestTrainerId, providedByExternalTrainerId, contributions, trainersMode }) {
   const { rows } = await db.query(
-    "SELECT id, supervisor_id, session_type, provided_by_supervisor_id, provided_by_guest_trainer_id, provided_by_external_trainer_id FROM session_occasions WHERE id = ?",
+    "SELECT id, supervisor_id, session_type, duration_minutes, provided_by_supervisor_id, provided_by_guest_trainer_id, provided_by_external_trainer_id FROM session_occasions WHERE id = ?",
     [occasionId]
   );
   supervisorId = allowedOwner(rows[0], supervisorId);
@@ -384,7 +387,10 @@ async function updateSessionOccasion(db, { occasionId, supervisorId, date, time,
   if (!date) return { error: "date is required" };
 
   // Several trainers on this day (migration 040). contributions:
-  //   array     -> replaces the day's trainers; duration = the longest (same time)
+  //   array     -> replaces the day's trainers; duration = the longest when
+  //                they worked together, their sum when separately
+  //                (trainersMode; an older page that doesn't send it keeps
+  //                the day's current choice)
   //   undefined -> an older single-provider request: a day that already
   //                has ONE contribution is kept in sync with the new
   //                provider/duration; a day with SEVERAL is refused if the
@@ -397,7 +403,7 @@ async function updateSessionOccasion(db, { occasionId, supervisorId, date, time,
     const providerGiven = providedBySupervisorId != null || providedByGuestTrainerId != null || providedByExternalTrainerId != null;
     const given = providerGiven ? keyOf(providerPair(providedBySupervisorId, providedByGuestTrainerId, providedByExternalTrainerId)) : null;
     if (existingContribs.length > 1) {
-      const total = dayMinutes(existingContribs);
+      const total = Number(rows[0].duration_minutes); // the day as saved, whichever way its trainers worked
       if (Number(requestedDurationMinutes) !== total || (given && given !== existingContribs[0].key)) {
         return { error: "This day has several trainers -- change each trainer's hours in the trainers list instead" };
       }
@@ -416,7 +422,9 @@ async function updateSessionOccasion(db, { occasionId, supervisorId, date, time,
       if (!(contribs[0].minutes > 0)) contribs = []; // a 0-minute day keeps no trainer row
     }
   }
-  if (contribs && contribs.length) durationMinutes = dayMinutes(contribs);
+  if (contribs && contribs.length) {
+    durationMinutes = dayLength(contribs, resolveTrainersMode(trainersMode, existingContribs, rows[0].duration_minutes));
+  }
   if (!Number.isFinite(Number(durationMinutes)) || Number(durationMinutes) < 0) {
     return { error: "durationMinutes is required and must be a non-negative number" };
   }
@@ -577,6 +585,7 @@ async function updateSessionSeries(db, { seriesId, supervisorId, sessionType, ti
         notes: notes,
         sessionType: effectiveType,
         contributions: day.contributions,
+        trainersMode: day.trainersMode,
         providedBySupervisorId: dayProvider.supervisorId,
         providedByGuestTrainerId: dayProvider.guestTrainerId,
         providedByExternalTrainerId: dayProvider.externalTrainerId,
@@ -595,6 +604,7 @@ async function updateSessionSeries(db, { seriesId, supervisorId, sessionType, ti
         studentIds,
         seriesId,
         contributions: day.contributions,
+        trainersMode: day.trainersMode,
         providedBySupervisorId: dayProvider.supervisorId,
         providedByGuestTrainerId: dayProvider.guestTrainerId,
         providedByExternalTrainerId: dayProvider.externalTrainerId,

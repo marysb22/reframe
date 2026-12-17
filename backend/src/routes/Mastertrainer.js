@@ -63,7 +63,9 @@ const {
     attachContributions,
     attachToSessionRows,
     loadContributions,
-    dayMinutes,
+    dayLength,
+    resolveTrainersMode,
+    inferTrainersMode,
     leadProvider,
 } = require("../utils/contributions");
 
@@ -1184,14 +1186,15 @@ router.post(
         if (!tot) return;
 
         const { date, time, title, notes, attendanceStatus } = req.body || {};
-        // Several trainers on this day (migration 040): duration = their sum.
+        // Several trainers on this day (migration 040): duration = the longest
+        // when they worked together (default), their sum when separately.
         const prepared = await prepareSessionContributions(db, {
             groupId,
             body: req.body,
             extraCheck: totSessionTrainerCheck(db, groupId, masterTrainerId),
         });
         if (prepared.error) return res.status(400).json({ error: prepared.error });
-        const durationMinutes = prepared.top ? dayMinutes(prepared.top) : req.body && req.body.durationMinutes;
+        const durationMinutes = prepared.top ? dayLength(prepared.top, prepared.topMode) : req.body && req.body.durationMinutes;
         const lead = prepared.top ? leadProvider(prepared.top) : null;
         if (!date) return res.status(400).json({ error: "date is required" });
         if (!Number.isFinite(Number(durationMinutes)) || Number(durationMinutes) < 0) {
@@ -1298,7 +1301,9 @@ router.put(
         const { date, time, title, notes, attendanceStatus, status } = req.body || {};
         let { durationMinutes } = req.body || {};
         // Several trainers on this day (migration 040). Sending
-        // contributions replaces them (duration = their sum); an older
+        // contributions replaces them (duration = the longest when they
+        // worked together, their sum when separately -- trainersMode; an
+        // older page that doesn't send it keeps the current choice); an older
         // request that only changes durationMinutes is refused for a day
         // with several trainers (it would silently re-split their hours),
         // and kept in sync for a day with exactly one.
@@ -1310,18 +1315,20 @@ router.put(
         });
         if (prepared.error) return res.status(400).json({ error: prepared.error });
         let contribs = prepared.top || null;
+        const currentContribs = (await loadContributions(db, "tot_session", [sessionId])).get(Number(sessionId)) || [];
+        const mode = resolveTrainersMode(prepared.topMode, currentContribs, existing.duration_minutes);
         if (!contribs) {
             const current = await existingContributionChoices(db, "tot_session", [sessionId]);
             if (current.length && durationMinutes != null) {
-                const { rows: sumRows } = await db.query("SELECT MAX(minutes) AS m FROM session_contributions WHERE tot_session_id = ?", [sessionId]);
-                if (Number(sumRows[0].m) !== Number(durationMinutes)) {
+                // Compared with the session as saved, whichever way its trainers worked.
+                if (Number(existing.duration_minutes) !== Number(durationMinutes)) {
                     if (current.length > 1) return res.status(400).json({ error: "This session has several trainers -- change each trainer's hours in the trainers list instead" });
                     contribs = [{ ...current[0], minutes: Number(durationMinutes) }];
                 }
             }
         }
         const lead = contribs && contribs.length ? leadProvider(contribs) : null;
-        if (contribs && contribs.length) durationMinutes = dayMinutes(contribs);
+        if (contribs && contribs.length) durationMinutes = dayLength(contribs, mode);
         if (lead) {
             await db.query(
                 "UPDATE tot_training_sessions SET provided_by_supervisor_id = ?, provided_by_guest_trainer_id = ?, provided_by_external_trainer_id = ? WHERE id = ?",
@@ -1886,6 +1893,7 @@ router.post("/group-sessions", (req, res) => {
                   attachmentOriginalName,
                   studentIds,
                   contributions: prepared.top,
+                  trainersMode: prepared.topMode,
                   providedBySupervisorId: topProvider.supervisorId,
                   providedByGuestTrainerId: topProvider.guestTrainerId,
                   providedByExternalTrainerId: topProvider.externalTrainerId,
@@ -1902,6 +1910,7 @@ router.post("/group-sessions", (req, res) => {
                   attachmentOriginalName,
                   studentIds,
                   contributions: prepared.top,
+                  trainersMode: prepared.topMode,
                   providedBySupervisorId: topProvider.supervisorId,
                   providedByGuestTrainerId: topProvider.guestTrainerId,
                   providedByExternalTrainerId: topProvider.externalTrainerId,
@@ -2018,6 +2027,8 @@ router.get(
         );
         if (!occRows.length) return res.status(404).json({ error: "Session occasion not found" });
         const o = occRows[0];
+        // The day's trainers (migration 040) and how they worked that day.
+        const dayContributions = (await loadContributions(db, "occasion", [o.id])).get(Number(o.id)) || [];
 
         const { rows: rosterRows } = await db.query(
             `SELECT st.id AS student_id, st.full_name, a.status, a.minutes_completed, a.excuse_reason_code
@@ -2040,7 +2051,8 @@ router.get(
                 durationMinutes: o.duration_minutes,
                 notes: o.notes,
                 seriesId: o.series_id,
-                contributions: (await loadContributions(db, "occasion", [o.id])).get(Number(o.id)) || [],
+                contributions: dayContributions,
+                trainersMode: inferTrainersMode(dayContributions, o.duration_minutes),
                 createdBy: { id: o.created_by_id, name: o.created_by_name },
                 providedBy: { id: o.provided_by_id, name: o.provided_by_name, guestTrainerId: o.provided_by_guest_id ?? null, isGuest: o.provided_by_guest_id != null, externalTrainerId: o.provided_by_external_id ?? null, isExternal: o.provided_by_external_id != null },
             },
@@ -2105,6 +2117,7 @@ router.put(
             notes,
             sessionType,
             contributions: prepared.top,
+            trainersMode: prepared.topMode,
             providedBySupervisorId: providers.top ? providers.top.supervisorId : undefined,
             providedByGuestTrainerId: providers.top ? providers.top.guestTrainerId : undefined,
             providedByExternalTrainerId: providers.top ? providers.top.externalTrainerId : undefined,
@@ -2418,6 +2431,7 @@ router.post(
             notes,
             totIds,
             contributions: prepared.top,
+            trainersMode: prepared.topMode,
             providedBySupervisorId: provider.supervisorId,
             providedByGuestTrainerId: provider.guestTrainerId,
             providedByExternalTrainerId: provider.externalTrainerId,
@@ -2498,6 +2512,8 @@ router.get(
         );
         if (!occRows.length) return res.status(404).json({ error: "Session occasion not found" });
         const o = occRows[0];
+        // The day's trainers (migration 040) and how they worked that day.
+        const dayContributions = (await loadContributions(db, "tot_occasion", [o.id])).get(Number(o.id)) || [];
 
         const { rows: rosterRows } = await db.query(
             `SELECT sup.id AS tot_id, sup.full_name, ta.status, ta.minutes_completed, ta.excuse_reason_code
@@ -2516,7 +2532,8 @@ router.get(
                 date: o.session_date,
                 time: o.session_time,
                 durationMinutes: o.duration_minutes,
-                contributions: (await loadContributions(db, "tot_occasion", [o.id])).get(Number(o.id)) || [],
+                contributions: dayContributions,
+                trainersMode: inferTrainersMode(dayContributions, o.duration_minutes),
                 createdBy: { id: o.created_by_id, name: o.created_by_name },
                 providedBy: { id: o.provided_by_id, name: o.provided_by_name, guestTrainerId: o.provided_by_guest_id ?? null, isGuest: o.provided_by_guest_id != null, externalTrainerId: o.provided_by_external_id ?? null, isExternal: o.provided_by_external_id != null },
             },

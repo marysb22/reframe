@@ -428,10 +428,29 @@
   // ---- Several trainers on one day (migration 040) -------------------------
   // TrainerRows.mount(container, opts) renders an editable list of
   // { trainer, title, hours } rows plus "+ Add trainer"; TrainerRows.read
-  // returns the API's contributions array. A day's trainers work at the
-  // same time: each keeps their own hours, and the day lasts as long as the
-  // longest of them. A title is descriptive only -- it
-  // never grants a role or permission.
+  // returns the API's contributions array and trainersMode. Each trainer
+  // always keeps their own hours. With two or more trainers the day asks how
+  // they worked:
+  //   Together   -- all in the session at the same time (the default, and
+  //                 how every earlier day was saved): the day lasts as long
+  //                 as the longest of them
+  //   Separately -- the session split between them: the day is their hours
+  //                 added up
+  // A title is descriptive only -- it never grants a role or permission.
+  const TRAINERS_MODES = ["together", "separately"];
+  let modeGroupSeq = 0;
+
+  /** "together" | "separately" chosen in a mounted block. */
+  function trainersModeOf(container) {
+    const checked = container.querySelector(".tr-mode input:checked");
+    return checked && TRAINERS_MODES.includes(checked.value) ? checked.value : "together";
+  }
+
+  /** The day's length for a list of trainer amounts (hours or minutes) and a mode. */
+  function dayLengthOf(hours, mode) {
+    if (mode === "separately") return hours.reduce((t, h) => t + h, 0);
+    return hours.reduce((m, h) => Math.max(m, h), 0);
+  }
   let titles = null;
   let titlesPromise = null;
   function loadTitles(force) {
@@ -469,7 +488,15 @@
     const list = container.querySelector(".tr-rows");
     const row = document.createElement("div");
     row.className = "tr-row";
-    const hours = c && c.minutes != null ? Math.round((c.minutes / 60) * 100) / 100 : "";
+    let hours = c && c.minutes != null ? Math.round((c.minutes / 60) * 100) / 100 : "";
+    // A trainer added to a day whose trainers work together starts with the
+    // day's full hours (everyone is there for the whole session); it stays
+    // editable, and a day split separately starts empty.
+    if (hours === "" && !c && list.children.length && trainersModeOf(container) === "together") {
+      const current = Array.from(list.querySelectorAll(".tr-hours")).map((i) => Number(i.value) || 0);
+      const full = dayLengthOf(current, "together");
+      if (full > 0) hours = Math.round(full * 100) / 100;
+    }
     row.innerHTML = `
       <div class="tr-f tr-f-who"><label>Trainer</label><select class="tr-who" required></select></div>
       <div class="tr-f tr-f-title"><label title="A professional title only -- it never changes anyone's account or permissions">Title</label><select class="tr-title"></select></div>
@@ -512,18 +539,24 @@
   function refreshTrainerRows(container) {
     const rows = Array.from(container.querySelectorAll(".tr-row"));
     rows.forEach((r) => (r.querySelector(".tr-remove").style.visibility = rows.length > 1 ? "visible" : "hidden"));
-    // Trainers on one day work at the SAME TIME: the day lasts as long as
-    // the longest trainer (what trainees attend); each trainer keeps their
-    // own hours, so the trainers' hours add up separately.
+    // The "how did they work" choice only means something with two or more
+    // trainers; with one, the day is simply that trainer's hours.
+    const modeBox = container.querySelector(".tr-mode");
+    if (modeBox) modeBox.hidden = rows.length < 2;
+    const mode = trainersModeOf(container);
+    // Each trainer keeps their own hours either way; only the day's own
+    // length (what trainees attend) depends on the mode.
     const hours = rows.map((r) => Number(r.querySelector(".tr-hours").value) || 0);
     const round = (v) => Math.round(v * 100) / 100;
-    const dayLen = hours.reduce((m, h) => Math.max(m, h), 0);
+    const dayLen = dayLengthOf(hours, mode);
     const trainerTotal = hours.reduce((t, h) => t + h, 0);
     const out = container.querySelector(".tr-total");
     if (out) {
-      out.innerHTML = rows.length > 1
-        ? `Session length: <strong>${round(dayLen)}h</strong> <span class="tr-hint">· trainers together · trainer hours ${round(trainerTotal)}h (${hours.map(round).join(" + ")})</span>`
-        : `Session length: <strong>${round(dayLen)}h</strong>`;
+      out.innerHTML = rows.length < 2
+        ? `Session length: <strong>${round(dayLen)}h</strong>`
+        : mode === "separately"
+          ? `Session length: <strong>${round(dayLen)}h</strong> <span class="tr-hint">· separately · ${hours.map(round).join(" + ")} = ${round(dayLen)}h</span>`
+          : `Session length: <strong>${round(dayLen)}h</strong> <span class="tr-hint">· together · trainer hours ${round(trainerTotal)}h (${hours.map(round).join(" + ")})</span>`;
     }
     if (typeof container._trOnChange === "function") container._trOnChange();
   }
@@ -535,17 +568,33 @@
    *                    contributions existed: shown as one row
    *   defaultKey    -- provider key for a brand-new first row
    *   filter(p)     -- limit selectable providers (e.g. no ToTs on a ToT session)
+   *   trainersMode  -- "together" (default) | "separately", as the API
+   *                    returned it for an existing day
    *   onChange()    -- called whenever a row changes
    */
   async function mountTrainerRows(container, opts = {}) {
     container.classList.add("tr-block");
+    const group = `trmode-${++modeGroupSeq}`;
+    const mode = TRAINERS_MODES.includes(opts.trainersMode) ? opts.trainersMode : "together";
     container.innerHTML = `
       <div class="tr-rows"></div>
+      <fieldset class="tr-mode" hidden>
+        <legend>How did the trainers work?</legend>
+        <label class="tr-mode-opt">
+          <input type="radio" name="${group}" value="together"${mode === "together" ? " checked" : ""}>
+          <span><strong>Together</strong> <span class="tr-hint">all of them for the whole session -- each gets the full hours, the session isn't longer</span></span>
+        </label>
+        <label class="tr-mode-opt">
+          <input type="radio" name="${group}" value="separately"${mode === "separately" ? " checked" : ""}>
+          <span><strong>Separately</strong> <span class="tr-hint">the session split between them -- their hours add up</span></span>
+        </label>
+      </fieldset>
       <div class="tr-foot">
         <button type="button" class="btn btn-secondary tr-add" style="width:auto;margin:0;"><i class="fa fa-user-plus"></i> Add trainer</button>
         <span class="tr-total" aria-live="polite"></span>
       </div>`;
     container._trOnChange = opts.onChange;
+    container.querySelectorAll(".tr-mode input").forEach((r) => r.addEventListener("change", () => refreshTrainerRows(container)));
     const rowOpts = { filter: opts.filter, defaultKey: opts.defaultKey };
     container.querySelector(".tr-add").addEventListener("click", () => addTrainerRow(container, null, rowOpts));
     const list = Array.isArray(opts.contributions) && opts.contributions.length ? opts.contributions : null;
@@ -559,7 +608,7 @@
     refreshTrainerRows(container);
   }
 
-  /** { contributions, totalMinutes, error } from a mounted block. */
+  /** { contributions, trainersMode, totalMinutes, trainerMinutes, error } from a mounted block. */
   function readTrainerRows(container) {
     const rows = Array.from(container.querySelectorAll(".tr-row"));
     const contributions = [];
@@ -581,12 +630,16 @@
       });
     }
     if (!contributions.length) return { error: "Add at least one trainer" };
-    // totalMinutes = the day's length (longest trainer, same time); the
-    // server recomputes it the same way from the contributions anyway.
+    // trainersMode is only a choice with two or more trainers. totalMinutes
+    // = the day's length for that mode; the server recomputes it the same
+    // way from the contributions and the mode anyway.
+    const trainersMode = contributions.length > 1 ? trainersModeOf(container) : "together";
+    const minutes = contributions.map((c) => c.minutes);
     return {
       contributions,
-      totalMinutes: contributions.reduce((m, c) => Math.max(m, c.minutes), 0),
-      trainerMinutes: contributions.reduce((t, c) => t + c.minutes, 0),
+      trainersMode,
+      totalMinutes: dayLengthOf(minutes, trainersMode),
+      trainerMinutes: minutes.reduce((t, m) => t + m, 0),
     };
   }
 
@@ -604,7 +657,22 @@
       .filter(Boolean);
   }
 
-  window.TrainerRows = { mount: mountTrainerRows, read: readTrainerRows, names: trainerRowsNames, loadTitles, defaultTitleFor };
+  /** The day's length in hours as a mounted block stands (for live summaries). */
+  function trainerRowsDayHours(container) {
+    const rows = Array.from(container.querySelectorAll(".tr-row"));
+    const hours = rows.map((r) => Number(r.querySelector(".tr-hours").value) || 0);
+    return dayLengthOf(hours, rows.length > 1 ? trainersModeOf(container) : "together");
+  }
+
+  window.TrainerRows = {
+    mount: mountTrainerRows,
+    read: readTrainerRows,
+    names: trainerRowsNames,
+    dayHours: trainerRowsDayHours,
+    mode: trainersModeOf,
+    loadTitles,
+    defaultTitleFor,
+  };
 
   // Styles for the trainers block, injected once (both dashboards share it).
   if (!document.getElementById("trainer-rows-style")) {
@@ -621,6 +689,12 @@
       .tr-total { font-size: 12.5px; color: var(--muted); }
       .tr-total strong { color: var(--text); }
       .tr-hint { font-size: 11.5px; }
+      .tr-mode { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px 6px; margin: 2px 0 8px; min-width: 0; }
+      .tr-mode[hidden] { display: none; }
+      .tr-mode legend { font-size: 12px; font-weight: 600; padding: 0 4px; }
+      .tr-mode-opt { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 4px; font-size: 12.5px; font-weight: 400; cursor: pointer; }
+      .tr-mode-opt input { width: auto; margin: 2px 0 0; flex: none; }
+      .tr-mode-opt .tr-hint { color: var(--muted); }
       @media (max-width: 640px) {
         .tr-row { grid-template-columns: 1fr 1fr; grid-template-areas: "who who" "title hours" "remove remove"; }
         .tr-f-who { grid-area: who; } .tr-f-title { grid-area: title; } .tr-f-hours { grid-area: hours; }

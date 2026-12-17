@@ -4,7 +4,7 @@
 // the TOT-level equivalent of groupSessions.js, used by
 // routes/Mastertrainer.js's POST/GET /group-tot-sessions. See migration 024.
 
-const { writeContributions, dayMinutes, leadProvider } = require("./contributions");
+const { writeContributions, dayLength, DEFAULT_TRAINERS_MODE, leadProvider } = require("./contributions");
 
 const ATTENDANCE_STATUSES = ["present", "absent", "excused", "partial"];
 
@@ -27,11 +27,13 @@ async function createTotSessionOccasion(db, params) {
   // so there's no other eligible provider to select yet. Carried through
   // for schema/UI symmetry with the trainee-facing sessions and so Session
   // Details can show Created By/Hours Provided By consistently everywhere.
-  const { masterTrainerId, title, date, time, durationMinutes: requestedDurationMinutes, notes, totIds, contributions = null } = params;
-  // Several trainers on this day (migration 040): duration = their sum,
-  // provided_by_* mirror the first one, attribution reads the contributions.
+  const { masterTrainerId, title, date, time, durationMinutes: requestedDurationMinutes, notes, totIds, contributions = null, trainersMode = DEFAULT_TRAINERS_MODE } = params;
+  // Several trainers on this day (migration 040): duration = the longest
+  // when they worked together (default), their sum when separately (see
+  // dayLength); provided_by_* mirror the first one, attribution reads the
+  // contributions.
   const contribs = Array.isArray(contributions) && contributions.length ? contributions : null;
-  const durationMinutes = contribs ? dayMinutes(contribs) : requestedDurationMinutes;
+  const durationMinutes = contribs ? dayLength(contribs, trainersMode || DEFAULT_TRAINERS_MODE) : requestedDurationMinutes;
   const lead = contribs ? leadProvider(contribs) : null;
   const providedBySupervisorId = lead ? lead.providedBySupervisorId : params.providedBySupervisorId === undefined ? masterTrainerId : params.providedBySupervisorId;
   const providedByGuestTrainerId = lead ? lead.providedByGuestTrainerId : params.providedByGuestTrainerId ?? null;

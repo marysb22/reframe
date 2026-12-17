@@ -6781,6 +6781,7 @@ function mountRecordTrainers(editing) {
   const me = GuestProviders.providerKey(getMyUserIdForTrainers());
   TrainerRows.mount(box, {
     contributions: editing && editing.contributions,
+    trainersMode: editing && editing.trainersMode,
     // A session saved before trainers existed was delivered by whoever logged it.
     legacy: editing && !(editing.contributions && editing.contributions.length) ? { provider: { supervisorId: editing.supervisorId, name: editing.providedByName || editing.supervisorName }, minutes } : null,
     defaultKey: me,
@@ -6958,6 +6959,7 @@ async function submitRecordForm(e, type) {
     const trainers = TrainerRows.read(trainerBox);
     if (trainers.error) return showToast(trainers.error, "error");
     payload.contributions = trainers.contributions;
+    payload.trainersMode = trainers.trainersMode;
     payload.durationMinutes = trainers.totalMinutes;
   }
   if (get("rf_title")) payload.title = get("rf_title");
@@ -8391,7 +8393,7 @@ async function addSessionDayRow(day) {
         <div><label>Date</label><input type="date" class="gs-day-date" value="${date}" required></div>
         <div><label>Start time <span style="font-weight:400;color:var(--muted);">(optional)</span></label><input type="time" class="gs-day-time" value="${time}"></div>
       </div>
-      <div class="gs-day-trainers-label">Trainers on this day <span>-- they train at the same time; each keeps their own hours</span></div>
+      <div class="gs-day-trainers-label">Trainers on this day <span>-- each keeps their own hours</span></div>
       <div class="gs-day-trainers"></div>`;
     list.appendChild(row);
     updateSessionDayRemoveButtons();
@@ -8406,6 +8408,7 @@ async function addSessionDayRow(day) {
             : null;
     await TrainerRows.mount(row.querySelector(".gs-day-trainers"), {
         contributions: day && day.contributions,
+        trainersMode: day && day.trainersMode,
         legacy: legacyProvider ? { provider: legacyProvider, minutes: day.durationMinutes } : null,
         defaultKey,
         onChange: refreshSessionDayCards,
@@ -8433,17 +8436,18 @@ function refreshSessionDayCards() {
     const rows = Array.from(document.querySelectorAll("#gsDaysList .gs-day-row"));
     const totals = new Map();
     let grand = 0; // trainer hours: each trainer's own, added up
-    let sessionTotal = 0; // session length: trainers work at the same time
+    let sessionTotal = 0; // session length: each day's own length, added up
     const round = (n) => Math.round(n * 100) / 100;
     rows.forEach((row, i) => {
         row.querySelector(".gs-day-badge").textContent = rows.length === 1 ? "Session day" : `Day ${i + 1} of ${rows.length}`;
         const trainerBlock = row.querySelector(".gs-day-trainers");
         const names = TrainerRows.names(trainerBlock);
-        let dayHours = 0;
+        // The day's length: the longest trainer when they worked together, their
+        // hours added up when separately (the choice on the day's trainers).
+        const dayHours = TrainerRows.dayHours(trainerBlock);
         trainerBlock.querySelectorAll(".tr-row").forEach((tr) => {
             const who = tr.querySelector(".tr-who");
             const hours = Number(tr.querySelector(".tr-hours").value) || 0;
-            dayHours = Math.max(dayHours, hours); // same time: the day lasts as long as its longest trainer
             grand += hours;
             const label = TrainerRows.names({ querySelectorAll: () => [who] })[0];
             if (!label) return;
@@ -8484,6 +8488,7 @@ function readSessionDayRows() {
             time: row.querySelector(".gs-day-time").value || undefined,
             durationMinutes: read.totalMinutes,
             contributions: read.contributions,
+            trainersMode: read.trainersMode,
             providedBySupervisorId: first.providedBySupervisorId,
             providedByGuestTrainerId: first.providedByGuestTrainerId,
             providedByExternalTrainerId: first.providedByExternalTrainerId,
@@ -8542,7 +8547,7 @@ async function editGroupSessionOccasion(occasionId) {
   await renderProvidedByOptions(document.getElementById("gsProvidedBy"), o.providedBy);
   document.getElementById("gsDaysList").innerHTML = "";
   gsDayRowSeq = 0;
-  await addSessionDayRow({ date: o.date, time: o.time, durationMinutes: o.durationMinutes, providedBySupervisorId: o.providedBy && o.providedBy.id, providedByGuestTrainerId: o.providedBy && o.providedBy.guestTrainerId, providedByExternalTrainerId: o.providedBy && o.providedBy.externalTrainerId, providedByName: o.providedBy && o.providedBy.name, contributions: o.contributions });
+  await addSessionDayRow({ date: o.date, time: o.time, durationMinutes: o.durationMinutes, providedBySupervisorId: o.providedBy && o.providedBy.id, providedByGuestTrainerId: o.providedBy && o.providedBy.guestTrainerId, providedByExternalTrainerId: o.providedBy && o.providedBy.externalTrainerId, providedByName: o.providedBy && o.providedBy.name, contributions: o.contributions, trainersMode: o.trainersMode });
   openModal("groupSessionModal");
 }
 
@@ -8598,7 +8603,7 @@ document.getElementById("groupSessionForm").addEventListener("submit", async (e)
     result = await apiRequest(`/supervisor/session-occasions/${editOccasionId}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionType, title, notes, date: d.date, time: d.time, durationMinutes: d.durationMinutes, providedBySupervisorId, providedByGuestTrainerId, providedByExternalTrainerId, contributions: d.contributions }),
+      body: JSON.stringify({ sessionType, title, notes, date: d.date, time: d.time, durationMinutes: d.durationMinutes, providedBySupervisorId, providedByGuestTrainerId, providedByExternalTrainerId, contributions: d.contributions, trainersMode: d.trainersMode }),
     });
   } else if (days.length > 1) {
     if (attachmentFile) {
@@ -8621,7 +8626,7 @@ document.getElementById("groupSessionForm").addEventListener("submit", async (e)
     }
   } else {
     const d = days[0];
-    const payload = { sessionType, title, date: d.date, time: d.time, durationMinutes: d.durationMinutes, notes, providedBySupervisorId, providedByGuestTrainerId, providedByExternalTrainerId, contributions: d.contributions };
+    const payload = { sessionType, title, date: d.date, time: d.time, durationMinutes: d.durationMinutes, notes, providedBySupervisorId, providedByGuestTrainerId, providedByExternalTrainerId, contributions: d.contributions, trainersMode: d.trainersMode };
     if (attachmentFile) {
       const form = new FormData();
       Object.entries(payload).forEach(([k, v]) => {
@@ -8889,6 +8894,7 @@ function openSessionModal(session) {
   const me = GuestProviders.providerKey(getMyUserIdForTrainers());
   TrainerRows.mount(document.getElementById("sesTrainers"), {
     contributions: session && session.contributions,
+    trainersMode: session && session.trainersMode,
     legacy:
       session && !(session.contributions && session.contributions.length)
         ? { provider: session.providedById ? { supervisorId: session.providedById, name: session.providedByName } : { supervisorId: getMyUserIdForTrainers() }, minutes: session.durationMinutes }
@@ -8915,6 +8921,7 @@ function activityToSessionRecord(a) {
     durationMinutes: a.durationMinutes,
     content: a.notes,
     contributions: a.contributions,
+    trainersMode: a.trainersMode,
     providedById: a.providedById,
     providedByName: a.providedByName,
   };
@@ -8951,6 +8958,7 @@ document.getElementById("sessionModalForm").addEventListener("submit", async (e)
   const trainers = TrainerRows.read(document.getElementById("sesTrainers"));
   if (trainers.error) return showToast(trainers.error, "error");
   payload.contributions = trainers.contributions;
+  payload.trainersMode = trainers.trainersMode;
   payload.durationMinutes = trainers.totalMinutes;
 
   const url = editId ? `/supervisor/records/${editType}/${editId}` : `/supervisor/students/${studentId}/records`;
