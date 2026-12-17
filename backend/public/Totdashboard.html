@@ -4683,6 +4683,7 @@
                     </div>
 
                     <div id="libraryAccessPanel"></div>
+                    <div id="libraryLoansPanel"></div>
                     <div class="toolbar" style="margin-top:14px;">
                         <input type="text" id="librarySearch" placeholder="Search by title, author, publisher, category, or type..." oninput="applyLibraryFilters()">
                     </div>
@@ -5489,6 +5490,7 @@
     </script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
+    <script src="scripts/library-loans.js?v=20261217"></script>
     <script src="scripts/guest-providers.js?v=20270128"></script>
     <script src="scripts/trainer-space.js?v=20261208"></script>
     <script src="scripts/weekly-reports.js?v=20270127"></script>
@@ -6237,6 +6239,7 @@
             loadNotifUnreadCount();
             closeNotifDropdown();
             if (LibraryAccess.handleNotification(relatedEntityType, relatedEntityId)) return;
+            if (LibraryLoans.handleNotification(relatedEntityType, relatedEntityId)) return;
             if (relatedEntityType === "weekly_report" && relatedEntityId) {
                 if (weeklyReportUi) { showSection("weekly-report"); weeklyReportUi.openReport(relatedEntityId); }
                 else { pendingWeeklyReportId = relatedEntityId; showSection("weekly-report"); pendingWeeklyReportId = null; }
@@ -11150,6 +11153,7 @@ async function loadLibrary() {
   if (!data) return;
   libraryBooksRaw = data.books;
   LibraryAccess.onLibraryLoaded(data);
+  LibraryLoans.onLibraryLoaded();
   applyLibraryFilters();
 }
 
