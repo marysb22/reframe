@@ -801,6 +801,11 @@
             background: var(--warning-bg);
             color: var(--warning);
         }
+
+        .sched-badge.note {
+            background: #e6f4ee;
+            color: #1f7a55;
+        }
         
         .activity-feed {
             list-style: none;
@@ -4513,7 +4518,7 @@
                 <section class="widget-row" style="grid-template-columns:1fr;">
                     <div class="widget">
                         <div class="widget-title">
-                            <h3><i class="fa fa-calendar-day"></i>Today &amp; upcoming training activities</h3><span class="tag" id="schedCount">&mdash;</span></div>
+                            <h3><i class="fa fa-calendar-day"></i>Today &amp; upcoming training activities &amp; meetings</h3><span class="tag" id="schedCount">&mdash;</span></div>
                         <ul class="sched-list" id="scheduleList">
                             <li class="empty-state">Loading schedule...</li>
                         </ul>
@@ -5461,6 +5466,7 @@
     <script src="scripts/assignments-v2.js?v=20271216m"></script>
     <script src="scripts/document-details.js?v=20271216e"></script>
     <script src="scripts/weekly-notes.js?v=20271216n"></script>
+    <script src="scripts/upcoming-extras.js?v=20261217"></script>
     <script src="scripts/my-program-plan.js?v=20271216"></script>
     <script>
         MyProgramPlan.mount(document.getElementById("myProgramPlanWidget"), { endpoint: "/api/supervisor/program-plan/mine" });
@@ -6406,30 +6412,41 @@
             document.getElementById("kpiAssignments").textContent = summary ? summary.openAssignments : "&mdash;";
         }
 
+        // Today & upcoming: training activities plus the Meetings and Calendar
+        // notes from today on (same visibility as the Meetings page and the
+        // Calendar -- GET /supervisor/schedule, src/utils/upcomingExtras.js).
         async function loadSchedule() {
             const data = await apiRequest("/supervisor/schedule");
             const list = document.getElementById("scheduleList");
             if (!data) return;
 
-            const items = [...data.today.map((i) => ({...i,
+            const todayStr = data.todayDate || null;
+            const sessionRows = [...data.today.map((i) => ({...i,
                 isToday: true
-            })), ...data.upcoming];
-            document.getElementById("schedCount").textContent = `${data.today.length} today`;
-
-            if (!items.length) {
-                list.innerHTML = '<li class="empty-state">No upcoming training activities scheduled.</li>';
-                return;
-            }
-
-            list.innerHTML = items
-                .map((i) => `
+            })), ...data.upcoming].map((i) => ({
+                date: i.isToday && todayStr ? todayStr : String(i.date).slice(0, 10),
+                time: i.time || null,
+                isToday: !!i.isToday,
+                html: `
       <li class="sched-item">
         <div class="sched-time">${i.time || "--:--"}<small>${i.isToday ? "Today" : i.date}</small></div>
         <div class="sinfo"><strong dir="auto">${escapeHtml(i.title || hourTypeLabel(i.hourTypeCode) + " activity")}</strong><span>${escapeHtml(i.studentName)} &middot; ${escapeHtml(i.studentCode)}</span></div>
         <span class="sched-badge ${i.recordType}">${hourTypeLabel(i.hourTypeCode)}</span>
-      </li>
-    `)
-                .join("");
+      </li>`,
+            }));
+            const extraRows = window.UpcomingExtras
+                ? UpcomingExtras.rows(data).map((x) => ({ ...x, isToday: !!todayStr && x.date === todayStr, html: UpcomingExtras.rowHtml(x, todayStr) }))
+                : [];
+            const all = [...sessionRows, ...extraRows];
+            const items = window.UpcomingExtras ? UpcomingExtras.sortRows(all) : all;
+            document.getElementById("schedCount").textContent = `${items.filter((i) => i.isToday).length} today`;
+
+            if (!items.length) {
+                list.innerHTML = '<li class="empty-state">No upcoming training activities or meetings scheduled.</li>';
+                return;
+            }
+
+            list.innerHTML = items.map((i) => i.html).join("");
         }
 
         document.getElementById("studentSearch").addEventListener("input", renderStudents);

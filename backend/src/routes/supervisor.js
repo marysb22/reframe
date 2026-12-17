@@ -24,6 +24,7 @@ const { optimizeImageIfPossible } = require("../utils/imageOptimize");
 const { checkFileContent } = require("../utils/fileTypeCheck");
 const { parseSubmissionUpload, removeFiles: removeSubmissionFiles } = require("../utils/submissionUploadParse");
 const { getMaterialsInRange, getDocumentsInRange, getAssignmentsInRange, notifyCalendarNoteRecipients, noteVisibility } = require("../utils/calendarQuery");
+const { upcomingExtras } = require("../utils/upcomingExtras");
 const {
   buildRecordsQuery,
   RECORD_TYPE_TABLES,
@@ -4510,7 +4511,19 @@ router.get(
       (String(r.date) === todayStr ? today : upcoming).push(item);
     }
 
-    res.json({ today, upcoming: upcoming.slice(0, 10) });
+    // Plus the Meetings and Calendar notes from today on, with the same
+    // visibility as GET /meetings and GET /calendar-events below.
+    const team = await teamIds(db, req.user.id);
+    const notesVis = noteVisibility({ kind: "tot", id: req.user.id, ownIds: team });
+    const extras = await upcomingExtras(db, {
+      meetingsWhere: `m.supervisor_id IN (?) OR m.target_supervisor_id IN (?)
+                      OR m.target_group_id = (SELECT group_id FROM supervisors WHERE id = ?)`,
+      meetingsParams: [team, team, req.user.id],
+      notesWhere: notesVis.where,
+      notesParams: notesVis.params,
+    });
+
+    res.json({ today, upcoming: upcoming.slice(0, 10), meetings: extras.meetings, notes: extras.notes, todayDate: extras.today });
   })
 );
 

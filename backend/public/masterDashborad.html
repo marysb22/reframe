@@ -1549,6 +1549,11 @@
             background: var(--warning-bg);
             color: var(--warning);
         }
+
+        .sched-badge.note {
+            background: #e6f4ee;
+            color: #1f7a55;
+        }
         
         .activity-feed {
             list-style: none;
@@ -5222,6 +5227,7 @@
     <script src="scripts/assignments-v2.js?v=20271216m"></script>
     <script src="scripts/document-details.js?v=20271216e"></script>
     <script src="scripts/weekly-notes.js?v=20271216n"></script>
+    <script src="scripts/upcoming-extras.js?v=20261217"></script>
     <script>
         WeeklyNotes.mount(document.getElementById("weeklyNotesWidget"), {
             emptyText: "Calendar notes your ToTs write will appear here.",
@@ -5706,25 +5712,39 @@
             return t.charAt(0).toUpperCase() + t.slice(1).replace(/_/g, " ");
         }
 
+        // Today & upcoming: the Group's training activities plus its Meetings
+        // and Calendar notes from today on (same visibility as the Meetings
+        // page and the Calendar -- GET /master-trainer/schedule).
         async function loadSchedule() {
             await GuestProviders.loadProviders(); // trainer kinds for the name badges
             const data = await apiRequest("/master-trainer/schedule");
             const list = document.getElementById("scheduleList");
             if (!data) return;
-            const items = [...data.today.map((i) => ({...i,
+            const todayStr = data.todayDate || null;
+            const sessionRows = [...data.today.map((i) => ({...i,
                 isToday: true
-            })), ...data.upcoming];
-            document.getElementById("schedCount").textContent = `${data.today.length} today`;
-            if (!items.length) {
-                list.innerHTML = '<li class="empty-state">No upcoming training activities in your Group.</li>';
-                return;
-            }
-            list.innerHTML = items.map((i) => `
+            })), ...data.upcoming].map((i) => ({
+                date: i.isToday && todayStr ? todayStr : String(i.date).slice(0, 10),
+                time: i.time || null,
+                isToday: !!i.isToday,
+                html: `
         <li class="sched-item">
           <div class="sched-time">${i.time || "--:--"}<small>${i.isToday ? "Today" : i.date}</small></div>
           <div class="sinfo"><strong>${escapeHtml(i.title || (i.recordType === "training_session" ? "Training activity" : "Supervision activity"))}</strong><span>${escapeHtml(i.studentName)} &middot; with ${escapeHtml(i.trainerName)}${deliveredByHtml(i)}</span></div>
           <span class="sched-badge ${i.recordType}">${escapeHtml(schedTypeLabel(i))}</span>
-        </li>`).join("");
+        </li>`,
+            }));
+            const extraRows = window.UpcomingExtras
+                ? UpcomingExtras.rows(data).map((x) => ({ ...x, isToday: !!todayStr && x.date === todayStr, html: UpcomingExtras.rowHtml(x, todayStr) }))
+                : [];
+            const all = [...sessionRows, ...extraRows];
+            const items = window.UpcomingExtras ? UpcomingExtras.sortRows(all) : all;
+            document.getElementById("schedCount").textContent = `${items.filter((i) => i.isToday).length} today`;
+            if (!items.length) {
+                list.innerHTML = '<li class="empty-state">No upcoming training activities or meetings in your Group.</li>';
+                return;
+            }
+            list.innerHTML = items.map((i) => i.html).join("");
         }
 
         function fmtPct(value) {
