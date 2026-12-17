@@ -14,6 +14,8 @@
 // Meeting times are the database's wall-clock time (dateStrings: true), so
 // "2026-12-20 10:00:00" -> date "2026-12-20", time "10:00", no timezone shift.
 
+const { notCancelledSql } = require("./meetingStatus");
+
 const LIMIT = 10;
 
 /**
@@ -26,12 +28,14 @@ async function upcomingExtras(db, vis) {
   const { rows: t } = await db.query("SELECT CURDATE() AS today");
   const today = String(t[0].today).slice(0, 10);
 
+  // A cancelled meeting (migration 057) is not upcoming.
+  const live = await notCancelledSql(db, "m");
   const [meetingsRes, notesRes] = await Promise.all([
     db.query(
       `SELECT m.id, m.title, m.scheduled_at, m.duration_minutes, org.full_name AS by_name
          FROM meetings m
          LEFT JOIN supervisors org ON org.id = m.supervisor_id
-        WHERE (${vis.meetingsWhere}) AND m.scheduled_at IS NOT NULL AND m.scheduled_at >= ?
+        WHERE (${vis.meetingsWhere}) AND ${live} AND m.scheduled_at IS NOT NULL AND m.scheduled_at >= ?
         ORDER BY m.scheduled_at ASC, m.id ASC
         LIMIT 300`,
       [...vis.meetingsParams, today]

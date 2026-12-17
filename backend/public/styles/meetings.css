@@ -41,6 +41,10 @@
 .mtg-status.live { background: var(--success-bg, #e4f5ea); color: var(--success, #1d7a4c); }
 .mtg-status.live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: mtg-pulse 1.6s infinite; }
 .mtg-status.soon { background: var(--warning-bg, #fcf0dc); color: var(--warning, #b5730f); }
+/* A cancelled meeting (migration 057) stays listed, marked and dimmed. */
+.mtg-status.cancelled { background: var(--danger-bg, #fbe9e7); color: var(--danger, #b3372e); }
+.mtg-item.is-cancelled .mtg-title > span:first-child { text-decoration: line-through; color: var(--muted, #6b7280); }
+.mtg-item.is-cancelled .mtg-where, .mtg-item.is-cancelled .mtg-meta { opacity: .6; }
 @keyframes mtg-pulse { 50% { opacity: .35; } }
 
 .mtg-where { display: flex; flex-direction: column; gap: 3px; font-size: 13.5px; color: var(--text, #16211f); }

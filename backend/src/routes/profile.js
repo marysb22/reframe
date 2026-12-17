@@ -1969,6 +1969,9 @@ router.get(
         locationName: r.location_name || null,
         locationAddress: r.location_address || null,
         locationDetails: r.location_details || null,
+        // scheduled | cancelled (migration 057): a cancelled meeting stays
+        // listed, marked "Cancelled", so the trainee sees it was called off.
+        status: r.status === "cancelled" ? "cancelled" : "scheduled",
       })),
     });
   })

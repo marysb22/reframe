@@ -1402,6 +1402,17 @@
             border: 1px solid var(--border-soft);
         }
         
+        .kpi-card .kpi-also {
+            display: block;
+            margin-top: 4px;
+            font-size: 12px;
+            color: var(--muted);
+        }
+
+        .kpi-card .kpi-also[hidden] {
+            display: none;
+        }
+
         .kpi-card label {
             color: var(--muted);
             font-size: 12px;
@@ -3806,7 +3817,7 @@
         }
     </style>
     <link rel="stylesheet" href="styles/chat.css?v=20270107">
-    <link rel="stylesheet" href="styles/meetings.css?v=20270110">
+    <link rel="stylesheet" href="styles/meetings.css?v=20270111">
     <link rel="stylesheet" href="styles/activity-log.css?v=20270113">
 </head>
 
@@ -4006,6 +4017,7 @@
                         </div>
                         <label>Cancelled training activities</label>
                         <h2 id="kpiSessionsCancelled">&mdash;</h2>
+                        <span class="kpi-also" id="kpiAlsoCancelled" hidden></span>
                     </div>
                     <div class="kpi-card">
                         <div class="kpi-top">
@@ -4032,7 +4044,7 @@
                         <div class="kpi-top">
                             <div class="kpi-icon"><i class="fa fa-book"></i></div>
                         </div>
-                        <label>Materials added this week</label>
+                        <label title="This week, Friday to Thursday, books included">Materials added this week</label>
                         <h2 id="kpiMaterialsWeek">&mdash;</h2>
                     </div>
                     <div class="kpi-card">
@@ -4298,6 +4310,7 @@
                                 <th>Trainer</th>
                                 <th>Duration</th>
                                 <th>Status</th>
+                                <th aria-label="Actions"></th>
                             </tr>
                         </thead>
                         <tbody id="allSessionsBody">
@@ -5219,7 +5232,7 @@
     <script src="scripts/material-files.js?v=20261206"></script>
     <script src="scripts/group-switcher.js?v=20261210"></script>
     <script src="scripts/hours-by-group.js?v=20261213"></script>
-    <script src="scripts/mt-analytics.js?v=20270126"></script>
+    <script src="scripts/mt-analytics.js?v=20270127"></script>
     <script src="scripts/mt-milestones.js?v=20261211"></script>
     <script src="scripts/program-plan.js?v=20270125"></script>
     <script src="scripts/mt-needs-attention.js?v=20261213"></script>
@@ -5228,6 +5241,7 @@
     <script src="scripts/document-details.js?v=20271216e"></script>
     <script src="scripts/weekly-notes.js?v=20271216n"></script>
     <script src="scripts/upcoming-extras.js?v=20261217"></script>
+    <script src="scripts/activity-plan.js?v=20261217"></script>
     <script>
         WeeklyNotes.mount(document.getElementById("weeklyNotesWidget"), {
             emptyText: "Calendar notes your ToTs write will appear here.",
@@ -5708,6 +5722,7 @@
 
         /** "Training", "Supervision", or the activity's own hour type (e.g. "Application"). */
         function schedTypeLabel(i) {
+            if (i.forTots) return "ToT training";
             const t = String(i.sessionType || (i.recordType === "training_session" ? "training" : "supervision"));
             return t.charAt(0).toUpperCase() + t.slice(1).replace(/_/g, " ");
         }
@@ -5730,8 +5745,9 @@
                 html: `
         <li class="sched-item">
           <div class="sched-time">${i.time || "--:--"}<small>${i.isToday ? "Today" : i.date}</small></div>
-          <div class="sinfo"><strong>${escapeHtml(i.title || (i.recordType === "training_session" ? "Training activity" : "Supervision activity"))}</strong><span>${escapeHtml(i.studentName)} &middot; with ${escapeHtml(i.trainerName)}${deliveredByHtml(i)}</span></div>
-          <span class="sched-badge ${i.recordType}">${escapeHtml(schedTypeLabel(i))}</span>
+          <div class="sinfo"><strong dir="auto">${escapeHtml(i.title || (i.forTots ? "ToT session" : i.recordType === "training_session" ? "Training activity" : "Supervision activity"))}</strong><span dir="auto">${escapeHtml(i.studentName)} &middot; with ${escapeHtml(i.trainerName)}${deliveredByHtml(i)}</span></div>
+          <span class="sched-badge ${i.forTots ? "training_session" : i.recordType}">${escapeHtml(schedTypeLabel(i))}</span>
+          ${planButtonHtml({ ...i, status: "scheduled" }, "")}
         </li>`,
             }));
             const extraRows = window.UpcomingExtras
@@ -5769,6 +5785,14 @@
             document.getElementById("kpiSessionsCompleted").textContent = data.sessionsCompleted;
             document.getElementById("kpiSessionsUpcoming").textContent = data.sessionsUpcoming;
             document.getElementById("kpiSessionsCancelled").textContent = data.sessionsCancelled;
+            // Cancelled ToT sessions and meetings, beside the trainees' number.
+            const also = data.alsoCancelled || {};
+            const alsoParts = [];
+            if (Number(also.totSessions)) alsoParts.push(`${also.totSessions} ToT session${Number(also.totSessions) === 1 ? "" : "s"}`);
+            if (Number(also.meetings)) alsoParts.push(`${also.meetings} meeting${Number(also.meetings) === 1 ? "" : "s"}`);
+            const alsoEl = document.getElementById("kpiAlsoCancelled");
+            alsoEl.textContent = alsoParts.length ? `Also cancelled: ${alsoParts.join(", ")}` : "";
+            alsoEl.hidden = !alsoParts.length;
             document.getElementById("kpiAssignmentsCompleted").textContent = data.assignmentsCompleted;
             document.getElementById("kpiAssignmentsPending").textContent =
                 Math.max(0, data.assignmentsTotal - data.assignmentsCompleted - data.assignmentsOverdue);
@@ -8227,7 +8251,7 @@
         async function loadAllSessions() {
             await GuestProviders.loadProviders(); // trainer kinds for the name badges
             const body = document.getElementById("allSessionsBody");
-            body.innerHTML = '<tr class="loading-row"><td colspan="8">Loading training activities...</td></tr>';
+            body.innerHTML = '<tr class="loading-row"><td colspan="9">Loading training activities...</td></tr>';
             const data = await apiRequest("/master-trainer/sessions");
             if (!data) return;
             allSessions = data.sessions;
@@ -8248,11 +8272,11 @@
             });
             const body = document.getElementById("allSessionsBody");
             if (!allSessions.length) {
-                body.innerHTML = '<tr><td colspan="8" class="empty-state">No training activities found for your Group.</td></tr>';
+                body.innerHTML = '<tr><td colspan="9" class="empty-state">No training activities found for your Group.</td></tr>';
                 return;
             }
             if (!filtered.length) {
-                body.innerHTML = '<tr><td colspan="8" class="empty-state">No training activities match your filters.</td></tr>';
+                body.innerHTML = '<tr><td colspan="9" class="empty-state">No training activities match your filters.</td></tr>';
                 return;
             }
             body.innerHTML = filtered.map((s) => `
@@ -8264,8 +8288,47 @@
           <td>${escapeHtml(s.studentName)}</td>
           <td dir="auto">${escapeHtml(s.trainerName)}${deliveredByHtml(s)}</td>
           <td>${s.durationMinutes ? s.durationMinutes + " min" : "&mdash;"}</td>
-          <td><span class="pill ${s.status}">${escapeHtml(s.status)}</span></td>
+          <td>${ActivityPlan.statusPill(s.status, s.date, todayLocalStr())}</td>
+          <td>${planButtonHtml(s, "loadAllSessions")}</td>
         </tr>`).join("");
+        }
+
+        // Cancel / Reschedule / Restore (scripts/activity-plan.js): only on
+        // what this Master Trainer's team logged -- a ToT changes their own
+        // from their dashboard.
+        function todayLocalStr() {
+            const d = new Date();
+            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        }
+        const planItems = new Map();
+        function planButtonHtml(item, reload) {
+            if (!item.canPlan || item.status === "completed") return "";
+            const key = `${item.planKind}:${item.planId}`;
+            planItems.set(key, item);
+            const label = item.status === "cancelled" ? "Restore" : "Change";
+            const icon = item.status === "cancelled" ? "fa-rotate-left" : "fa-calendar-days";
+            return `<button type="button" class="btn btn-secondary btn-sm" style="width:auto;white-space:nowrap;" title="${item.status === "cancelled" ? "Restore this activity" : "Cancel or reschedule this activity"}" onclick="openActivityPlan('${key}', '${reload}')"><i class="fa ${icon}"></i> ${label}</button>`;
+        }
+        function openActivityPlan(key, reload) {
+            const item = planItems.get(key);
+            if (!item) return;
+            ActivityPlan.open({
+                base: "/master-trainer",
+                kind: item.planKind,
+                id: item.planId,
+                title: item.title || (item.forTots ? "ToT session" : "Training activity"),
+                date: String(item.date || "").slice(0, 10),
+                time: item.time,
+                status: item.status || "scheduled",
+                request: apiRequest,
+                onDone: (activity, action) => {
+                    showToast(action === "cancel" ? "Activity cancelled" : action === "restore" ? "Activity restored" : "Activity rescheduled", "success");
+                    // Every list and count that shows this activity.
+                    if (typeof loadAllSessions === "function") loadAllSessions();
+                    loadSchedule();
+                    loadDashboardSummary();
+                },
+            });
         }
         document.getElementById("sessionSearch").addEventListener("input", renderAllSessions);
         document.getElementById("sessionStatusFilter").addEventListener("change", renderAllSessions);
@@ -8395,6 +8458,24 @@
             return "Their trainees";
         }
         let groupMeetings = [];
+        let meetingStatusSupported = false;
+        /** Cancel or restore a meeting (every copy of a meeting sent to several ToTs). */
+        async function setGroupMeetingStatus(m, status) {
+            const copies = (m._copies || [m]).filter((x) => (x.status === "cancelled" ? "cancelled" : "scheduled") !== status);
+            if (!copies.length) return;
+            if (status === "cancelled" && !confirm(copies.length > 1
+                ? `Cancel this meeting? It stays on the list marked Cancelled for all ${copies.length} Trainers, and leaves the upcoming list. You can restore it.`
+                : "Cancel this meeting? It stays on the list marked Cancelled, and leaves the upcoming list. You can restore it.")) return;
+            const results = await Promise.all(copies.map((x) => apiRequest(`/supervisor/meetings/${x.id}/status`, {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ status }),
+            })));
+            if (results.every(Boolean)) showToast(status === "cancelled" ? "Meeting cancelled" : "Meeting restored", "success");
+            loadAllMeetings();
+            if (typeof loadSchedule === "function") loadSchedule();
+            if (typeof loadDashboardSummary === "function") loadDashboardSummary();
+        }
         async function loadAllMeetings() {
             const wrap = document.getElementById("allMeetingsList");
             if (!wrap._mtg) wrap.innerHTML = '<div class="empty-state">Loading meetings...</div>';
@@ -8402,10 +8483,14 @@
             if (!data) return;
             // A meeting sent to every ToT is stored once per ToT: one row here.
             groupMeetings = Meetings.mergeCopies(data.meetings || []);
+            meetingStatusSupported = !!data.statusSupported;
             Meetings.render(wrap, groupMeetings, {
                 audience: meetingAudience,
                 organizer: (m) => (Number(m.is_mine) ? "You" : `by ${escapeHtml(m.trainer_name)}`),
                 canManage: (m) => !!Number(m.is_mine),
+                // Cancel / Restore shows only once database update 057 is in.
+                canCancel: (m) => meetingStatusSupported && !!Number(m.is_mine),
+                onStatus: setGroupMeetingStatus,
                 onEdit: (m) => openAddMeetingModal(m),
                 onDelete: (m) => {
                     const ids = (m._copies || [m]).map((x) => x.id);
@@ -11276,7 +11361,7 @@ async function deleteLibraryBook(id) {
 }
     </script>
     <script src="scripts/chat.js?v=20270107"></script>
-    <script src="scripts/meetings.js?v=20270110"></script>
+    <script src="scripts/meetings.js?v=20270111"></script>
     <script>
         // Chat 2027: the unified chat replaces this page's previous chat
         // screens. Every place that used to open or count chats (the

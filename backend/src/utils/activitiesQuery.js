@@ -45,7 +45,13 @@ const UNION_BASE = `
          -- untouched/unused here beyond the WHERE scoping below). Falls
          -- back to the creator when no explicit provider was set, same
          -- COALESCE convention used everywhere else this column is read.
-         occ_provider.id AS provided_by_id, COALESCE(occ_provider_guest.full_name, occ_provider_ext.full_name, occ_provider.full_name) AS provided_by_name, so.provided_by_guest_trainer_id AS provided_by_guest_id, so.provided_by_external_trainer_id AS provided_by_external_id
+         occ_provider.id AS provided_by_id, COALESCE(occ_provider_guest.full_name, occ_provider_ext.full_name, occ_provider.full_name) AS provided_by_name, so.provided_by_guest_trainer_id AS provided_by_guest_id, so.provided_by_external_trainer_id AS provided_by_external_id,
+         -- The day's status, the rule every count uses (utils/mtAnalytics.js):
+         -- completed if any trainee row is; else scheduled if any is; else cancelled.
+         (SELECT CASE WHEN SUM(s.status = 'completed') > 0 THEN 'completed'
+                      WHEN COUNT(*) = 0 OR SUM(s.status = 'scheduled') > 0 THEN 'scheduled'
+                      ELSE 'cancelled' END
+            FROM sessions s WHERE s.occasion_id = so.id) AS activity_status
   FROM session_occasions so
   JOIN hour_types ht ON ht.code = so.session_type
   LEFT JOIN supervisors occ_provider ON occ_provider.id = IF(so.provided_by_guest_trainer_id IS NULL AND so.provided_by_external_trainer_id IS NULL, COALESCE(so.provided_by_supervisor_id, so.supervisor_id), NULL)
@@ -64,7 +70,8 @@ const UNION_BASE = `
          CONCAT(st.full_name, ' ', uc.member_code) AS trainee_blob,
          1 AS day_count,
          1 AS slot_count,
-         single_provider.id AS provided_by_id, COALESCE(single_provider_guest.full_name, single_provider_ext.full_name, single_provider.full_name) AS provided_by_name, s.provided_by_guest_trainer_id AS provided_by_guest_id, s.provided_by_external_trainer_id AS provided_by_external_id
+         single_provider.id AS provided_by_id, COALESCE(single_provider_guest.full_name, single_provider_ext.full_name, single_provider.full_name) AS provided_by_name, s.provided_by_guest_trainer_id AS provided_by_guest_id, s.provided_by_external_trainer_id AS provided_by_external_id,
+         s.status AS activity_status
   FROM sessions s
   JOIN students st ON st.id = s.student_id
   JOIN user_credentials uc ON uc.id = st.id
@@ -107,7 +114,8 @@ const UNION_BASE = `
          -- updateSessionSeries in groupSessions.js) -- all days share the
          -- same provider by design, so reading it off the series row
          -- itself (not per-day) is correct, not an approximation.
-         series_provider.id AS provided_by_id, COALESCE(series_provider_guest.full_name, series_provider_ext.full_name, series_provider.full_name) AS provided_by_name, ss.provided_by_guest_trainer_id AS provided_by_guest_id, ss.provided_by_external_trainer_id AS provided_by_external_id
+         series_provider.id AS provided_by_id, COALESCE(series_provider_guest.full_name, series_provider_ext.full_name, series_provider.full_name) AS provided_by_name, ss.provided_by_guest_trainer_id AS provided_by_guest_id, ss.provided_by_external_trainer_id AS provided_by_external_id,
+         NULL AS activity_status
   FROM session_series ss
   JOIN hour_types ht ON ht.code = ss.session_type
   LEFT JOIN supervisors series_provider ON series_provider.id = IF(ss.provided_by_guest_trainer_id IS NULL AND ss.provided_by_external_trainer_id IS NULL, COALESCE(ss.provided_by_supervisor_id, ss.supervisor_id), NULL)

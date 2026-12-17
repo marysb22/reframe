@@ -1,3 +1,4 @@
+const { notCancelledSql } = require("./meetingStatus");
 const { createNotification, getUserContactInfo } = require("./notifications");
 const { providerNameSql } = require("./guestTrainers");
 const { attachContributions, attachToSessionRows } = require("./contributions");
@@ -168,9 +169,12 @@ async function getMeetingsInRange(db, scope, start, end) {
     where = "1=1";
     params = [];
   }
+  // A cancelled meeting (migration 057) leaves the Calendar, like a
+  // cancelled session does; it stays on the Meetings page, marked "Cancelled".
+  const live = await notCancelledSql(db, "m");
   const { rows } = await db.query(
     `SELECT m.id, m.title, DATE(m.scheduled_at) AS date FROM meetings m
-     WHERE ${where} AND m.scheduled_at IS NOT NULL AND DATE(m.scheduled_at) BETWEEN ? AND ?`,
+     WHERE ${where} AND ${live} AND m.scheduled_at IS NOT NULL AND DATE(m.scheduled_at) BETWEEN ? AND ?`,
     [...params, start, end]
   );
   return rows.map((r) => ({ type: "meeting", id: r.id, date: String(r.date), title: r.title || "Meeting" }));
