@@ -5223,6 +5223,11 @@
                 <input type="text" id="annTitle" dir="auto" required>
                 <label>Message</label>
                 <textarea id="annContent" dir="auto" rows="6" required></textarea>
+                <div id="annFilesWrap">
+                    <label for="annFiles">Attachments <span style="font-weight:400;color:var(--faint);">(optional: pictures, videos, audio, PDF, Word, Excel, PowerPoint)</span></label>
+                    <div id="annExistingFiles"></div>
+                    <input type="file" id="annFiles" multiple>
+                </div>
                 <div class="modal-actions">
                     <button type="button" class="btn btn-secondary" onclick="closeModal('announcementModal')">Cancel</button>
                     <button type="submit" class="btn" id="announcementSubmitBtn">Post to all trainees</button>
@@ -5464,6 +5469,7 @@
     <script src="scripts/activity-log.js?v=20270116"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
     <script src="scripts/assignments-v2.js?v=20271216m"></script>
+    <script src="scripts/announcement-files.js?v=20261217"></script>
     <script src="scripts/document-details.js?v=20271216e"></script>
     <script src="scripts/weekly-notes.js?v=20271216n"></script>
     <script src="scripts/upcoming-extras.js?v=20261217"></script>
@@ -7583,12 +7589,17 @@ async function deleteMaterial(id) {
 
 let announcementsCache = [];
 let annEditingId = null;
+// File ids of the announcement being edited that are marked "Remove".
+let annRemoveIds = new Set();
+// False until the database update for announcement files (056) is in.
+let annFilesSupported = false;
 
 async function loadAnnouncements() {
   const data = await apiRequest("/supervisor/announcements");
   const list = document.getElementById("announcementsList");
   if (!data) return;
   announcementsCache = data.announcements;
+  annFilesSupported = data.attachmentsSupported === true;
   if (!announcementsCache.length) {
     list.innerHTML = '<li class="empty-state">No announcements posted yet.</li>';
     return;
@@ -7600,6 +7611,7 @@ async function loadAnnouncements() {
           <strong dir="auto">${escapeHtml(a.title)}</strong>
           <div class="rmeta">${new Date(a.createdAt).toLocaleString()}</div>
           <div class="rcontent" dir="auto">${escapeHtml(a.content)}</div>
+          ${window.AnnouncementFiles ? AnnouncementFiles.listHtml(a) : ""}
         </div>
         <div class="row-actions">
           <button class="icon-btn" title="Edit" onclick="openEditAnnouncementModal(${a.id})"><i class="fa fa-pen"></i></button>
@@ -7610,9 +7622,25 @@ async function loadAnnouncements() {
     .join("");
 }
 
+// Same "Add files" picker as assignments and learning materials; hidden
+// until the server says announcement files are switched on.
+function prepareAnnouncementFiles(a) {
+  const wrap = document.getElementById("annFilesWrap");
+  const input = document.getElementById("annFiles");
+  wrap.style.display = annFilesSupported ? "" : "none";
+  annRemoveIds = new Set();
+  if (window.AnnouncementFiles) input.accept = AnnouncementFiles.ACCEPT;
+  if (window.MaterialFiles) MaterialFiles.enhanceInput(input, { noun: "announcement" });
+  else input.value = "";
+  const existing = document.getElementById("annExistingFiles");
+  if (a && window.AnnouncementFiles) AnnouncementFiles.renderExisting(existing, a, annRemoveIds);
+  else existing.innerHTML = "";
+}
+
 function openAnnouncementModal() {
   annEditingId = null;
   document.getElementById("announcementForm").reset();
+  prepareAnnouncementFiles(null);
   document.getElementById("announcementModalTitle").textContent = "New announcement";
   document.getElementById("announcementSubmitBtn").textContent = "Post to all trainees";
   openModal("announcementModal");
@@ -7624,6 +7652,7 @@ function openEditAnnouncementModal(id) {
   annEditingId = id;
   document.getElementById("annTitle").value = a.title;
   document.getElementById("annContent").value = a.content;
+  prepareAnnouncementFiles(a);
   document.getElementById("announcementModalTitle").textContent = "Edit announcement";
   document.getElementById("announcementSubmitBtn").textContent = "Save changes";
   openModal("announcementModal");
@@ -7637,13 +7666,44 @@ document.getElementById("announcementForm").addEventListener("submit", async (e)
   const originalLabel = submitBtn.textContent;
   const isEdit = annEditingId != null;
 
+  const input = document.getElementById("annFiles");
+  const files = annFilesSupported ? (window.MaterialFiles ? MaterialFiles.files(input) : Array.from(input.files || [])) : [];
+  const editing = isEdit ? announcementsCache.find((x) => x.id === annEditingId) : null;
+  const kept = editing ? (editing.attachments || []).filter((f) => !annRemoveIds.has(f.id)).length : 0;
+  const maxFiles = window.AnnouncementFiles ? AnnouncementFiles.MAX_FILES : 10;
+  if (files.length + kept > maxFiles) {
+    showToast(`At most ${maxFiles} files per announcement`, "error");
+    return;
+  }
+  if (submitBtn.disabled) return;
+
   submitBtn.disabled = true;
-  submitBtn.textContent = isEdit ? "Saving..." : "Posting...";
-  const result = await apiRequest(isEdit ? `/supervisor/announcements/${annEditingId}` : "/supervisor/announcements", {
-    method: isEdit ? "PUT" : "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ title, content }),
-  });
+  submitBtn.textContent = isEdit ? "Saving..." : files.length ? "Uploading..." : "Posting...";
+  const url = isEdit ? `/supervisor/announcements/${annEditingId}` : "/supervisor/announcements";
+  const method = isEdit ? "PUT" : "POST";
+  let result = null;
+  if (files.length || annRemoveIds.size) {
+    // Multipart, same as an assignment with files.
+    const form = new FormData();
+    form.append("title", title);
+    form.append("content", content);
+    files.forEach((f) => form.append("attachments", f));
+    if (isEdit) form.append("removeAttachmentIds", JSON.stringify([...annRemoveIds]));
+    try {
+      const res = await fetch(`${API}${url}`, { method, headers: { Authorization: `Bearer ${token}` }, body: form });
+      const body = await res.json().catch(() => null);
+      if (res.ok) result = body || {};
+      else showToast((body && body.error) || "Could not save the announcement", "error");
+    } catch (err) {
+      showToast("Could not reach the server. Check your connection and try again.", "error");
+    }
+  } else {
+    result = await apiRequest(url, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, content }),
+    });
+  }
   submitBtn.disabled = false;
   submitBtn.textContent = originalLabel;
 

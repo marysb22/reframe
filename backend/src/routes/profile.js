@@ -33,6 +33,7 @@ const { DOCUMENT_SELECT } = require("../utils/documentsQuery");
 const { documentDetailsEnabled, readDocumentDetails, uploadDocumentDetails, detailsInsertParts } = require("../utils/documentDetails");
 const { teamIds } = require("../utils/groupTeam");
 const { upcomingExtras } = require("../utils/upcomingExtras");
+const { withAnnouncementFiles } = require("../utils/announcementFiles");
 const { recordSubmission } = require("../utils/assignmentSubmit");
 const { parseSubmissionUpload, removeFiles: removeSubmissionFiles } = require("../utils/submissionUploadParse");
 const { submissionRateLimited } = require("../utils/assignmentLifecycle");
@@ -1842,7 +1843,7 @@ router.get(
        ORDER BY a.created_at DESC`,
       params
     );
-    res.json({ announcements: rows.map(toAnnouncement) });
+    res.json({ announcements: await withAnnouncementFiles(db, rows.map(toAnnouncement)) });
   })
 );
 

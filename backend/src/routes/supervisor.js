@@ -22,6 +22,7 @@ const { createUploadGuard, hashFile } = require("../utils/uploadGuard");
 const { fetchEventChildren, writeEventChildren, generateUniqueSlug } = require("../utils/eventChildren");
 const { optimizeImageIfPossible } = require("../utils/imageOptimize");
 const { checkFileContent } = require("../utils/fileTypeCheck");
+const annFiles = require("../utils/announcementFiles");
 const { parseSubmissionUpload, removeFiles: removeSubmissionFiles } = require("../utils/submissionUploadParse");
 const { getMaterialsInRange, getDocumentsInRange, getAssignmentsInRange, notifyCalendarNoteRecipients, noteVisibility } = require("../utils/calendarQuery");
 const { upcomingExtras } = require("../utils/upcomingExtras");
@@ -4314,24 +4315,35 @@ router.get(
       [await teamIds(db, req.user.id)]
     );
     // A co-Master Trainer's announcement shows its real author's name.
+    const list = rows.map((r) =>
+      toAnnouncement({ ...r, supervisor_name: Number(r.supervisor_id) === Number(req.user.id) ? req.user.member_code : r.author_name || req.user.member_code })
+    );
     res.json({
-      announcements: rows.map((r) =>
-        toAnnouncement({ ...r, supervisor_name: Number(r.supervisor_id) === Number(req.user.id) ? req.user.member_code : r.author_name || req.user.member_code })
-      ),
+      announcements: await annFiles.withAnnouncementFiles(db, list),
+      attachmentsSupported: await annFiles.announcementFilesEnabled(db),
     });
   })
 );
 
+// POST /api/supervisor/announcements -- JSON { title, content }, or
+// multipart with the same fields and up to 10 files in "attachments"
+// (migration 056). The announcement and its files are saved together.
 router.post(
   "/announcements",
+  annFiles.parseAnnouncementUpload,
   asyncRoute(async (req, res, db) => {
     const { title, content } = req.body || {};
     if (!title || !content) return res.status(400).json({ error: "title and content are required" });
+    const files = req.announcementFiles || [];
+    if (files.length && !(await annFiles.announcementFilesEnabled(db))) {
+      return res.status(400).json({ error: annFiles.NOT_READY });
+    }
 
     const insert = await db.query(
       "INSERT INTO announcements (supervisor_id, title, content) VALUES (?, ?, ?)",
       [req.user.id, title, content]
     );
+    if (files.length) await annFiles.insertAnnouncementFiles(db, insert.insertId, files, req.user.id);
 
     // Broadcast to every trainee currently assigned to this supervisor --
     // announcements have no per-trainee scoping, they're always caseload-wide
@@ -4356,7 +4368,8 @@ router.post(
     }
 
     const { rows } = await db.query("SELECT * FROM announcements WHERE id = ?", [insert.insertId]);
-    res.status(201).json(toAnnouncement({ ...rows[0], supervisor_name: req.user.member_code }));
+    const [created] = await annFiles.withAnnouncementFiles(db, [toAnnouncement({ ...rows[0], supervisor_name: req.user.member_code })]);
+    res.status(201).json(created);
   })
 );
 
@@ -4364,31 +4377,89 @@ router.post(
 // edits an existing announcement in place (never creates a new one).
 // Ownership-scoped exactly like DELETE above: the WHERE clause itself is
 // the authorization check, not just the UI hiding the Edit button.
+// Multipart also takes new files in "attachments" and removeAttachmentIds
+// (a JSON list of this announcement's file ids to take off).
 router.put(
   "/announcements/:announcementId",
+  annFiles.parseAnnouncementUpload,
   asyncRoute(async (req, res, db) => {
     const { title, content } = req.body || {};
     if (!title || !String(title).trim() || !content || !String(content).trim()) {
       return res.status(400).json({ error: "title and content are required" });
     }
-    const { affectedRows } = await db.query(
-      "UPDATE announcements SET title = ?, content = ? WHERE id = ? AND supervisor_id IN (?)",
-      [title.trim(), content.trim(), req.params.announcementId, await teamIds(db, req.user.id)]
+    const files = req.announcementFiles || [];
+    let removeIds = [];
+    if (req.body.removeAttachmentIds != null && req.body.removeAttachmentIds !== "") {
+      try {
+        const raw = typeof req.body.removeAttachmentIds === "string" ? JSON.parse(req.body.removeAttachmentIds) : req.body.removeAttachmentIds;
+        if (!Array.isArray(raw)) throw new Error("not a list");
+        removeIds = [...new Set(raw.map(Number))];
+        if (removeIds.some((n) => !Number.isInteger(n) || n <= 0)) throw new Error("bad id");
+      } catch (e) {
+        return res.status(400).json({ error: "removeAttachmentIds must be a list of file ids" });
+      }
+    }
+    const filesOn = await annFiles.announcementFilesEnabled(db);
+    if ((files.length || removeIds.length) && !filesOn) return res.status(400).json({ error: annFiles.NOT_READY });
+
+    const { rows: own } = await db.query(
+      "SELECT id FROM announcements WHERE id = ? AND supervisor_id IN (?) FOR UPDATE",
+      [req.params.announcementId, await teamIds(db, req.user.id)]
     );
-    if (!affectedRows) return res.status(404).json({ error: "Announcement not found" });
-    const { rows } = await db.query("SELECT * FROM announcements WHERE id = ?", [req.params.announcementId]);
-    res.json(toAnnouncement({ ...rows[0], supervisor_name: req.user.member_code }));
+    if (!own.length) return res.status(404).json({ error: "Announcement not found" });
+    const announcementId = Number(own[0].id);
+
+    if (filesOn) {
+      const { rows: current } = await db.query(
+        "SELECT id, filename, position FROM announcement_attachments WHERE announcement_id = ?",
+        [announcementId]
+      );
+      const currentIds = new Set(current.map((f) => Number(f.id)));
+      if (removeIds.some((id) => !currentIds.has(id))) {
+        return res.status(400).json({ error: "One of the files to remove isn't on this announcement" });
+      }
+      const kept = current.length - removeIds.length;
+      if (kept + files.length > annFiles.MAX_ANNOUNCEMENT_FILES) {
+        return res.status(400).json({ error: `At most ${annFiles.MAX_ANNOUNCEMENT_FILES} files per announcement` });
+      }
+      if (removeIds.length) {
+        await db.query("DELETE FROM announcement_attachments WHERE announcement_id = ? AND id IN (?)", [announcementId, removeIds]);
+        annFiles.removeStoredAfterSuccess(
+          res,
+          current.filter((f) => removeIds.includes(Number(f.id))).map((f) => f.filename)
+        );
+      }
+      const lastPosition = current.reduce((m, f) => Math.max(m, Number(f.position) || 0), 0);
+      if (files.length) await annFiles.insertAnnouncementFiles(db, announcementId, files, req.user.id, lastPosition);
+    }
+
+    await db.query("UPDATE announcements SET title = ?, content = ? WHERE id = ?", [String(title).trim(), String(content).trim(), announcementId]);
+    const { rows } = await db.query("SELECT * FROM announcements WHERE id = ?", [announcementId]);
+    const [updated] = await annFiles.withAnnouncementFiles(db, [toAnnouncement({ ...rows[0], supervisor_name: req.user.member_code })]);
+    res.json(updated);
   })
 );
 
 router.delete(
   "/announcements/:announcementId",
   asyncRoute(async (req, res, db) => {
+    const team = await teamIds(db, req.user.id);
+    // Its files leave the disk only after the delete has committed.
+    let stored = [];
+    if (await annFiles.announcementFilesEnabled(db)) {
+      const { rows } = await db.query(
+        `SELECT f.filename FROM announcement_attachments f JOIN announcements a ON a.id = f.announcement_id
+          WHERE a.id = ? AND a.supervisor_id IN (?)`,
+        [req.params.announcementId, team]
+      );
+      stored = rows.map((r) => r.filename);
+    }
     const { affectedRows } = await db.query("DELETE FROM announcements WHERE id = ? AND supervisor_id IN (?)", [
       req.params.announcementId,
-      await teamIds(db, req.user.id),
+      team,
     ]);
     if (!affectedRows) return res.status(404).json({ error: "Announcement not found" });
+    annFiles.removeStoredAfterSuccess(res, stored);
     res.json({ success: true });
   })
 );

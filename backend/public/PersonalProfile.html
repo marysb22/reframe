@@ -4168,6 +4168,7 @@
     <script src="scripts/activity-log.js?v=20270116"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
     <script src="scripts/assignments-v2.js?v=20271216m"></script>
+    <script src="scripts/announcement-files.js?v=20261217"></script>
     <script src="scripts/document-details.js?v=20271216e"></script>
     <script src="scripts/weekly-notes.js?v=20271216n"></script>
     <script src="scripts/upcoming-extras.js?v=20261217"></script>
@@ -6875,6 +6876,7 @@ async function loadAnnouncements() {
       <strong dir="auto">${escapeHtml(a.title)}</strong>
       <div class="rmeta">Sent by: ${escapeHtml(a.supervisorName)} \u00b7 ${new Date(a.createdAt).toLocaleString()}</div>
       <div class="rcontent" dir="auto">${escapeHtml(a.content)}</div>
+      ${window.AnnouncementFiles ? AnnouncementFiles.listHtml(a) : ""}
     </li>`)
     .join("");
 }
