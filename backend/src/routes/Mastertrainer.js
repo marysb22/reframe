@@ -52,7 +52,7 @@ const {
     updateExternalDetails,
 } = require("../utils/guestTrainers");
 const { summarizeSeriesProviders, applySeriesSummary } = require("../utils/seriesProviders");
-const { creditedActivityCountSql, creditedTotActivityCountSql } = require("../utils/creditedActivities");
+const { creditedActivityCountSql, creditedTotActivityCountSql, deliveredAttendanceCountSql } = require("../utils/creditedActivities");
 const {
     creditRowsSql,
     normalizeContributions,
@@ -742,6 +742,10 @@ router.delete(
 
 // Correlated to sup.id, no bound parameters (see utils/creditedActivities.js).
 const CREDITED_ALL_SQL = creditedActivityCountSql("sup.id").sql;
+// Trainees' attendance on the activities each trainer DELIVERED (the same
+// people as their activities and hours), not on the ones they logged.
+const DELIVERED_ATTENDANCE_ALL_SQL = deliveredAttendanceCountSql("sup.id").sql;
+const DELIVERED_ATTENDANCE_ATTENDED_SQL = deliveredAttendanceCountSql("sup.id", { attendedOnly: true }).sql;
 
 // GET /api/master-trainer/tots — list with aggregated stats (single query, DB-side)
 //
@@ -829,10 +833,13 @@ router.get(
                       ELSE ROUND(100 * SUM(CASE WHEN a2.status = 'completed' THEN 1 ELSE 0 END) / COUNT(*), 1) END
                  FROM assignments a2 WHERE a2.student_id IS NOT NULL AND a2.supervisor_id = sup.id) AS completion_pct,
               -- whole number, like every other screen that shows this rate
-              -- (tests/attendance-rate-consistency.test.js)
-              (SELECT CASE WHEN COUNT(*) = 0 THEN NULL
-                      ELSE ROUND(100 * SUM(CASE WHEN att.status IN ('present', 'partial') THEN 1 ELSE 0 END) / COUNT(*), 0) END
-                 FROM attendance att WHERE att.supervisor_id = sup.id) AS attendance_rate
+              -- (tests/attendance-rate-consistency.test.js). Attendance on
+              -- the activities this trainer DELIVERED (utils/creditedActivities.js
+              -- deliveredAttendanceCountSql) -- it used to be the ones they
+              -- logged, so a ToT who entered a day their Master Trainer
+              -- delivered got its attendance and the Master Trainer got "—".
+              (CASE WHEN ${DELIVERED_ATTENDANCE_ALL_SQL} = 0 THEN NULL
+                    ELSE ROUND(100 * ${DELIVERED_ATTENDANCE_ATTENDED_SQL} / ${DELIVERED_ATTENDANCE_ALL_SQL}, 0) END) AS attendance_rate
        FROM supervisors sup
        JOIN user_credentials uc ON uc.id = sup.id
        WHERE sup.group_id = ? AND sup.supervisor_type IN ('in_training', 'primary')
@@ -2664,10 +2671,17 @@ router.get(
     })
 );
 
-// GET /api/master-trainer/sessions?status=&from=&to= — full sessions overview
+// GET /api/master-trainer/sessions?status=&from=&to= — full activities overview
 // (completed/upcoming/cancelled), unlike /schedule which only ever shows
-// today+upcoming. Same join shape as /schedule, with the CURRENT_DATE
-// floor dropped and optional status/date-range filters added.
+// today+upcoming. Same rules as /schedule and the Dashboard's counts
+// (utils/mtAnalytics.js): an activity belongs to the Group of its TRAINEES,
+// and a Group Session day is ONE row however many trainees it has. This
+// list used to return one row per trainee row -- 2 Group Sessions of 9
+// trainees showed 18 rows while the Dashboard said 2 -- and picked rows by
+// the Group of whoever logged them.
+// A Group Session day's status: completed if any of its trainee rows is
+// completed; otherwise scheduled if any is scheduled; otherwise cancelled
+// (the same rule as mtAnalytics.loadActivities).
 router.get(
     "/sessions",
     asyncRoute(async(req, res, db) => {
@@ -2675,12 +2689,14 @@ router.get(
         if (!groupId) return noGroupResponse(res, { sessions: [] });
 
         const { status, from, to } = req.query;
-        const clauses = ["sup.group_id = ?"];
-        const params = [groupId];
-        if (status && ["scheduled", "completed", "cancelled"].includes(status)) {
-            clauses.push("s.status = ?");
-            params.push(status);
-        }
+        const traineeIds = await mtAnalytics.groupTraineeIds(db, groupId);
+        if (!traineeIds.length) return res.json({ sessions: [] });
+
+        const statusSql = `CASE WHEN SUM(s.status = 'completed') > 0 THEN 'completed'
+                                WHEN SUM(s.status = 'scheduled') > 0 THEN 'scheduled'
+                                ELSE 'cancelled' END`;
+        const clauses = ["s.student_id IN (?)"];
+        const params = [traineeIds];
         if (from) {
             clauses.push("s.session_date >= ?");
             params.push(from);
@@ -2689,42 +2705,87 @@ router.get(
             clauses.push("s.session_date <= ?");
             params.push(to);
         }
+        let having = "";
+        if (status && ["scheduled", "completed", "cancelled"].includes(status)) {
+            // The full expression, not its alias (MariaDB, see /schedule).
+            having = `HAVING (${statusSql}) = ?`;
+            params.push(status);
+        }
+        // Step 1: one key per activity (a Group Session day once) with its
+        // trainee count and status; step 2: the details of one row of each.
+        const { rows: keys } = await db.query(
+            `SELECT MIN(s.id) AS id, COUNT(*) AS trainees, ${statusSql} AS status
+               FROM sessions s
+              WHERE ${clauses.join(" AND ")}
+              GROUP BY COALESCE(s.occasion_id, -s.id)
+              ${having}
+              ORDER BY MIN(s.session_date) DESC, (MIN(s.session_time) IS NULL), MIN(s.session_time) DESC, MIN(s.id) DESC
+              LIMIT 300`,
+            params
+        );
+        if (!keys.length) return res.json({ sessions: [] });
+        const keyOf = new Map(keys.map((k) => [Number(k.id), { trainees: Number(k.trainees), status: k.status }]));
 
         const { rows } = await db.query(
-            `SELECT s.id, s.session_type, s.title, s.session_date AS date, s.session_time AS time,
-              s.duration_minutes, s.location, s.notes, s.status,
+            `SELECT s.id, s.occasion_id, s.session_type, s.title, s.session_date AS date, s.session_time AS time,
+              s.duration_minutes, s.location, s.notes,
               st.full_name AS student_name, sup.id AS tot_id, sup.full_name AS trainer_name,
               ${providerNameSql("s")} AS provided_by_name, s.provided_by_guest_trainer_id AS provided_by_guest_id, s.provided_by_external_trainer_id AS provided_by_external_id
        FROM sessions s
        JOIN students st ON st.id = s.student_id
-       JOIN supervisors sup ON sup.id = s.supervisor_id
-       WHERE ${clauses.join(" AND ")}
-       ORDER BY s.session_date DESC, (s.session_time IS NULL), s.session_time DESC
-       LIMIT 300`,
-            params
+       LEFT JOIN supervisors sup ON sup.id = s.supervisor_id
+       WHERE s.id IN (?)
+       ORDER BY s.session_date DESC, (s.session_time IS NULL), s.session_time DESC, s.id DESC`,
+            [[...keyOf.keys()]]
         );
 
+        // A Group Session day's trainees (this Group's only), so searching
+        // the list for a trainee still finds the Group days they were in.
+        const occIds = [...new Set(rows.filter((r) => r.occasion_id != null).map((r) => Number(r.occasion_id)))];
+        const namesOf = new Map();
+        if (occIds.length) {
+            const { rows: names } = await db.query(
+                `SELECT s.occasion_id, st.full_name
+                   FROM sessions s JOIN students st ON st.id = s.student_id
+                  WHERE s.occasion_id IN (?) AND s.student_id IN (?)
+                  ORDER BY st.full_name`,
+                [occIds, traineeIds]
+            );
+            for (const n of names) {
+                const k = Number(n.occasion_id);
+                if (!namesOf.has(k)) namesOf.set(k, []);
+                namesOf.get(k).push(n.full_name);
+            }
+        }
+
         res.json({
-            sessions: await attachToSessionRows(db, rows.map((r) => ({
-                id: r.id,
-                recordType: r.session_type === "training" ? "training_session" : "supervision_session",
-                title: r.title,
-                date: r.date,
-                time: r.time,
-                durationMinutes: r.duration_minutes,
-                location: r.location,
-                notes: r.notes,
-                status: r.status,
-                studentName: r.student_name,
-                totId: r.tot_id,
-                trainerName: r.trainer_name,
-                // Who actually delivered it (migration 035/038) -- may differ from
-                // trainerName (who logged it), including an external Guest Trainer.
-                providedByName: r.provided_by_name,
-                providedByIsGuest: r.provided_by_guest_id != null,
-                providedByExternalTrainerId: r.provided_by_external_id ?? null,
-                providedByIsExternal: r.provided_by_external_id != null,
-            })), (x) => x.id),
+            sessions: await attachToSessionRows(db, rows.map((r) => {
+                const k = keyOf.get(Number(r.id));
+                const isGroupDay = r.occasion_id != null;
+                return {
+                    id: r.id,
+                    occasionId: isGroupDay ? Number(r.occasion_id) : null,
+                    traineeCount: k.trainees,
+                    recordType: r.session_type === "training" ? "training_session" : "supervision_session",
+                    title: r.title,
+                    date: r.date,
+                    time: r.time,
+                    durationMinutes: r.duration_minutes,
+                    location: r.location,
+                    notes: r.notes,
+                    status: k.status,
+                    studentName: isGroupDay && k.trainees > 1 ? `${k.trainees} trainees` : r.student_name,
+                    traineeNames: isGroupDay ? namesOf.get(Number(r.occasion_id)) || [] : [r.student_name],
+                    totId: r.tot_id,
+                    trainerName: r.trainer_name,
+                    // Who actually delivered it (migration 035/038) -- may differ from
+                    // trainerName (who logged it), including an external Guest Trainer.
+                    providedByName: r.provided_by_name,
+                    providedByIsGuest: r.provided_by_guest_id != null,
+                    providedByExternalTrainerId: r.provided_by_external_id ?? null,
+                    providedByIsExternal: r.provided_by_external_id != null,
+                };
+            }), (x) => x.id),
         });
     })
 );

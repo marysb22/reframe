@@ -465,10 +465,28 @@ async function updateExternalDetails(db, externalTrainerId, input) {
 /** Every External Trainer recorded for a Group, with how many Session rows (days) they delivered. */
 async function listGroupExternals(db, groupId) {
   const { rows } = await db.query(
+    // "Sessions delivered": every day or session they delivered -- as its
+    // provider, or as one of the trainers of a day with several
+    // (session_contributions, migration 040). A day with a trainer list
+    // counts for the trainers on the list (its provider is one of them);
+    // without one, for its provider -- the same rule as hours
+    // (utils/contributions.js), so each day counts once. Only the provider
+    // used to be counted: a day where they were the second trainer was
+    // left out. A Group Session day / ToT Group day is one however many
+    // trainees or ToTs it has.
     `SELECT et.id, et.full_name, et.organization, et.email, et.phone, et.specialization, et.created_at,
-            (SELECT COUNT(*) FROM session_occasions so WHERE so.provided_by_external_trainer_id = et.id) +
-            (SELECT COUNT(*) FROM sessions s WHERE s.provided_by_external_trainer_id = et.id AND s.occasion_id IS NULL) +
-            (SELECT COUNT(*) FROM tot_session_occasions tso WHERE tso.provided_by_external_trainer_id = et.id) AS sessions_delivered
+            (SELECT COUNT(*) FROM session_contributions sc WHERE sc.external_trainer_id = et.id
+               AND (sc.occasion_id IS NOT NULL OR sc.tot_occasion_id IS NOT NULL
+                    OR (sc.session_id IS NOT NULL AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = sc.session_id AND s.occasion_id IS NULL))
+                    OR (sc.tot_session_id IS NOT NULL AND EXISTS (SELECT 1 FROM tot_training_sessions ts WHERE ts.id = sc.tot_session_id AND ts.occasion_id IS NULL)))) +
+            (SELECT COUNT(*) FROM session_occasions so WHERE so.provided_by_external_trainer_id = et.id
+               AND NOT EXISTS (SELECT 1 FROM session_contributions x WHERE x.occasion_id = so.id)) +
+            (SELECT COUNT(*) FROM sessions s WHERE s.provided_by_external_trainer_id = et.id AND s.occasion_id IS NULL
+               AND NOT EXISTS (SELECT 1 FROM session_contributions x WHERE x.session_id = s.id)) +
+            (SELECT COUNT(*) FROM tot_session_occasions tso WHERE tso.provided_by_external_trainer_id = et.id
+               AND NOT EXISTS (SELECT 1 FROM session_contributions x WHERE x.tot_occasion_id = tso.id)) +
+            (SELECT COUNT(*) FROM tot_training_sessions ts WHERE ts.provided_by_external_trainer_id = et.id AND ts.occasion_id IS NULL
+               AND NOT EXISTS (SELECT 1 FROM session_contributions x WHERE x.tot_session_id = ts.id)) AS sessions_delivered
        FROM external_trainers et
       WHERE et.owner_group_id = ?
       ORDER BY et.full_name`,

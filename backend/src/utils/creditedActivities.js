@@ -180,4 +180,59 @@ function creditedTotActivityCountSql(who, opts = {}) {
   return { sql: `(${parts.join(" + ")})`, params };
 }
 
-module.exports = { creditedActivityCountSql, creditedTotActivityCountSql };
+/**
+ * Trainees' attendance on the activities a trainer DELIVERED -- the
+ * "Attendance" of a trainer's row on the Master Trainer's Trainers table and
+ * of the ToT's own "Training delivered" card. Who delivered an activity is
+ * the same rule as creditedActivityCountSql above (and as their hours):
+ * every account trainer on its trainer list (session_contributions), or,
+ * with no list, its provider -- provided_by_supervisor_id, or whoever
+ * logged it when none was set; a Guest/External provider is no account.
+ * For a Group Session day the trainer list and provider are the day's own
+ * (session_occasions); every trainee row of the day carries that day.
+ * This rate used to read attendance.supervisor_id, which is whoever LOGGED
+ * the session: a ToT who entered a day delivered by their Master Trainer
+ * got its attendance, and the Master Trainer who delivered it got "—".
+ * One attendance row per session (uq_attendance_session) and each part
+ * below a disjoint set, so nothing is counted twice; each part starts from
+ * an indexed column. Correlated scalar subqueries only (no derived tables).
+ *
+ * @param {string} who  an outer column such as "sup.id", or "?" with opts.id.
+ * @param {object} [opts]
+ * @param {boolean} [opts.attendedOnly]  count only present/partial rows.
+ * @param {number} [opts.id]  with who = "?", the trainer id to bind.
+ * @returns {{ sql: string, params: any[] }} one scalar SQL expression.
+ */
+function deliveredAttendanceCountSql(who, opts = {}) {
+  const { attendedOnly = false, id } = opts;
+  if (who !== "?" && !/^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/i.test(who)) {
+    throw new Error("deliveredAttendanceCountSql: who must be '?' or a column reference");
+  }
+  const params = [];
+  const W = () => {
+    if (who === "?") params.push(id);
+    return who;
+  };
+  const att = attendedOnly ? " AND att.status IN ('present', 'partial')" : "";
+  const accountProvider = (x) => `${x}.provided_by_guest_trainer_id IS NULL AND ${x}.provided_by_external_trainer_id IS NULL`;
+  const noList = (x, col) => `NOT EXISTS (SELECT 1 FROM session_contributions scn WHERE scn.${col} = ${x}.id)`;
+  const parts = [
+    // Standalone sessions: listed / legacy provider / legacy logger.
+    `(SELECT COUNT(*) FROM session_contributions sc JOIN sessions s ON s.id = sc.session_id JOIN attendance att ON att.session_id = s.id
+       WHERE sc.supervisor_id = ${W()} AND s.occasion_id IS NULL${att})`,
+    `(SELECT COUNT(*) FROM sessions s JOIN attendance att ON att.session_id = s.id
+       WHERE s.provided_by_supervisor_id = ${W()} AND s.occasion_id IS NULL AND ${accountProvider("s")} AND ${noList("s", "session_id")}${att})`,
+    `(SELECT COUNT(*) FROM sessions s JOIN attendance att ON att.session_id = s.id
+       WHERE s.supervisor_id = ${W()} AND s.provided_by_supervisor_id IS NULL AND s.occasion_id IS NULL AND ${accountProvider("s")} AND ${noList("s", "session_id")}${att})`,
+    // Group Session days (single- and multi-day alike): listed / legacy provider / legacy logger.
+    `(SELECT COUNT(*) FROM session_contributions sc JOIN sessions s ON s.occasion_id = sc.occasion_id JOIN attendance att ON att.session_id = s.id
+       WHERE sc.supervisor_id = ${W()}${att})`,
+    `(SELECT COUNT(*) FROM session_occasions so JOIN sessions s ON s.occasion_id = so.id JOIN attendance att ON att.session_id = s.id
+       WHERE so.provided_by_supervisor_id = ${W()} AND ${accountProvider("so")} AND ${noList("so", "occasion_id")}${att})`,
+    `(SELECT COUNT(*) FROM session_occasions so JOIN sessions s ON s.occasion_id = so.id JOIN attendance att ON att.session_id = s.id
+       WHERE so.supervisor_id = ${W()} AND so.provided_by_supervisor_id IS NULL AND ${accountProvider("so")} AND ${noList("so", "occasion_id")}${att})`,
+  ];
+  return { sql: `(${parts.join(" + ")})`, params };
+}
+
+module.exports = { creditedActivityCountSql, creditedTotActivityCountSql, deliveredAttendanceCountSql };

@@ -4277,7 +4277,7 @@
                             <h2>Training Activities across your Group</h2>
                         </div>
                     </div>
-                    <p class="card-subtitle">Logged by each Trainer in Training from their own dashboard, or by you above via "Add Session".</p>
+                    <p class="card-subtitle">Logged by each Trainer in Training from their own dashboard, or by you above via "Add Session". A Group Session counts once per day, however many trainees attend it.</p>
                     <div class="toolbar">
                         <input type="text" id="sessionSearch" placeholder="Search by title or trainee...">
                         <select id="sessionStatusFilter">
@@ -8240,7 +8240,8 @@
             const filtered = allSessions.filter((s) => {
                 if (statusFilter && s.status !== statusFilter) return false;
                 if (search) {
-                    const hay = `${s.title || ""} ${s.studentName || ""}`.toLowerCase();
+                    // A Group Session day is one row: its trainees' names are searched too.
+                    const hay = `${s.title || ""} ${s.studentName || ""} ${(s.traineeNames || []).join(" ")}`.toLowerCase();
                     if (!hay.includes(search)) return false;
                 }
                 return true;

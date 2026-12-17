@@ -52,7 +52,7 @@ const { resolveWeekRange } = require("../utils/weekPeriod");
 const { teamIds } = require("../utils/groupTeam");
 const meetingLoc = require("../utils/meetingLocation");
 const programPlan = require("../utils/programPlan");
-const { creditedActivityCountSql } = require("../utils/creditedActivities");
+const { creditedActivityCountSql, deliveredAttendanceCountSql } = require("../utils/creditedActivities");
 const {
   createSessionOccasion,
   recordSessionOccasionAttendance,
@@ -1673,16 +1673,19 @@ router.get(
         const credits = creditRowsSql({ internalProviderId: true }, { internalProviderId: supervisorId });
         return db.query(`SELECT COALESCE(SUM(hours), 0) AS hours FROM (${credits.sql}) combined`, credits.params);
       })(),
-      db.query(
+      (() => {
         // 'partial' counts as attended -- the same rule computeProgressSummary
         // and every other attendance-rate calculation in the app already
         // uses ("Present / Partial = attended"). This query used to count
         // 'present' only, silently under-counting the numerator whenever
         // any trainee had a partially-attended session.
-        `SELECT COUNT(CASE WHEN status IN ('present', 'partial') THEN 1 END) AS present, COUNT(*) AS total
-         FROM attendance WHERE supervisor_id = ?`,
-        [supervisorId]
-      ),
+        // On the activities this ToT DELIVERED (the same people as their
+        // hours and activities), not the ones they logged -- the same
+        // number as their row on the Master Trainer's Trainers table.
+        const attended = deliveredAttendanceCountSql("?", { attendedOnly: true, id: supervisorId });
+        const all = deliveredAttendanceCountSql("?", { id: supervisorId });
+        return db.query(`SELECT ${attended.sql} AS present, ${all.sql} AS total`, [...attended.params, ...all.params]);
+      })(),
       db.query(
         // "Trained" means actually attended at least one session, not
         // merely having a session row scheduled -- a trainee with only a
