@@ -3817,6 +3817,7 @@
                     </div>
 
                     <div id="libraryAccessPanel"></div>
+                    <div id="libraryLoansPanel"></div>
                     <div class="toolbar" style="margin-top:14px;">
                         <input type="text" id="librarySearch" placeholder="Search by title, author, publisher, category, or type..." oninput="applyLibraryFilters()">
                     </div>
@@ -4175,6 +4176,7 @@
     <script src="scripts/my-program-plan.js?v=20271216"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
+    <script src="scripts/library-loans.js?v=20261217"></script>
     <script src="scripts/my-profile.js?v=20261225"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.1/socket.io.min.js"></script>
     <script>
@@ -4700,6 +4702,7 @@
             loadNotifUnreadCount();
             closeNotifDropdown();
             if (LibraryAccess.handleNotification(relatedEntityType, relatedEntityId)) return;
+            if (LibraryLoans.handleNotification(relatedEntityType, relatedEntityId)) return;
             if (relatedEntityType === "assignment" && relatedEntityId) {
                 showSection("assignments");
                 await loadAssignments();
@@ -7366,6 +7369,7 @@ async function loadLibrary() {
   if (!data) return;
   libraryBooksRaw = data.books;
   LibraryAccess.onLibraryLoaded(data);
+  LibraryLoans.onLibraryLoaded();
   applyLibraryFilters();
 }
 
