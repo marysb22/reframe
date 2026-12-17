@@ -16,11 +16,13 @@ const { toRecord, toDocument, toMaterial, toMessage, computeTrainingProgress, co
 const { attachMaterialFiles } = require("../utils/materialFiles");
 const { broadcastMessage } = require("../realtime/chatSocket");
 const chatCore = require("../utils/chatCore");
-const { resolveWeekRange, listRecentWeeks, shiftDate } = require("../utils/weekPeriod");
+const { resolveWeekRange, getCurrentWeekRange, listRecentWeeks, shiftDate } = require("../utils/weekPeriod");
 const { resolveMonth, getCurrentMonth, listRecentMonths } = require("../utils/monthPeriod");
 const { buildTotHoursBreakdownQuery, TRAINEE_ACTIVITY_ENTITY_TYPES } = require("../utils/recordsQuery");
 const { getSessionsInRange, getMaterialsInRange, getDocumentsInRange, getAssignmentsInRange, notifyCalendarNoteRecipients } = require("../utils/calendarQuery");
 const { upcomingExtras } = require("../utils/upcomingExtras");
+const { planActivity } = require("../utils/activityPlan");
+const meetingStatus = require("../utils/meetingStatus");
 const { noticeRequiredForRole, hasAcceptedCurrentVersion } = require("../utils/trainingMaterialsNotice");
 const { TRAINING_DURATION_YEARS, calculateTrainingProgress } = require("../utils/trainingTimeline");
 const { isRealDate, isValidDurationYears } = require("../utils/profileValidation");
@@ -485,18 +487,47 @@ router.get(
         const act = mtAnalytics.summarizeActivities(allActs, today);
         const asg = allAssignments.totals;
 
+        // "Materials added this week": this Friday -> Thursday week (the
+        // same week as everywhere else), books the Group's trainers added
+        // included. weekEnd is exclusive.
+        const week = await getCurrentWeekRange(db);
         const { rows } = await db.query(
             `SELECT
         (SELECT COUNT(*) FROM learning_materials lm JOIN supervisors sup ON sup.id = lm.supervisor_id
-           WHERE sup.group_id = ? AND lm.material_type != 'book' AND lm.visibility <> 'training_team' AND lm.created_at >= DATE_SUB(CURRENT_DATE, INTERVAL 7 DAY)) AS materials_week,
+           WHERE sup.group_id = ? AND lm.visibility <> 'training_team'
+             AND lm.created_at >= ? AND lm.created_at < ?) AS materials_week,
         (SELECT COUNT(*) FROM students WHERE group_id = ? AND lifecycle_status NOT IN (?)) AS trainee_count,
         (SELECT COUNT(*) FROM training_milestones WHERE is_active = TRUE) AS active_milestone_count,
         (SELECT COUNT(*) FROM trainee_milestone_progress tmp JOIN students st ON st.id = tmp.student_id
            JOIN training_milestones tm ON tm.id = tmp.milestone_id AND tm.is_active = TRUE
            WHERE st.group_id = ? AND st.lifecycle_status NOT IN (?) AND tmp.status = 'completed') AS milestones_completed`,
-            [groupId, groupId, mtMilestones.EXCLUDED_LIFECYCLES, groupId, mtMilestones.EXCLUDED_LIFECYCLES]
+            [groupId, week.weekStart, week.weekEnd, groupId, mtMilestones.EXCLUDED_LIFECYCLES, groupId, mtMilestones.EXCLUDED_LIFECYCLES]
         );
         const r = rows[0];
+
+        // Shown beside "Cancelled training activities" (which stays the
+        // trainees' activities): this team's cancelled ToT session days
+        // (a Group ToT session counts once), and the Group's cancelled
+        // meetings (a meeting sent to every ToT counts once). Meetings only
+        // once database update 057 is in.
+        const { rows: totCancelRows } = await db.query(
+            `SELECT COUNT(DISTINCT COALESCE(occasion_id, -id)) AS n
+               FROM tot_training_sessions
+              WHERE master_trainer_id IN (?) AND status = 'cancelled'`,
+            [req.masterTrainer.teamIds]
+        );
+        let cancelledMeetings = 0;
+        if (await meetingStatus.hasMeetingStatus(db)) {
+            const { rows: mtgRows } = await db.query(
+                `SELECT COUNT(*) AS n FROM (
+                   SELECT m.supervisor_id, m.title, m.scheduled_at
+                     FROM meetings m JOIN supervisors sup ON sup.id = m.supervisor_id
+                    WHERE sup.group_id = ? AND m.status = 'cancelled'
+                    GROUP BY m.supervisor_id, m.title, m.scheduled_at) x`,
+                [groupId]
+            );
+            cancelledMeetings = Number(mtgRows[0].n);
+        }
 
         // "My training + supervision hours": Individual Hours(signed-in
         // person, THIS Group) -- only this person's own hours (all of their
@@ -542,6 +573,7 @@ router.get(
             sessionsUpcoming: act.upcoming,
             sessionsCancelled: act.cancelled,
             sessionsNotMarked: act.notMarked,
+            alsoCancelled: { totSessions: Number(totCancelRows[0].n), meetings: cancelledMeetings },
             assignmentsTotal,
             assignmentsCompleted,
             assignmentsOverdue: asg.overdue,
@@ -2616,15 +2648,18 @@ router.get(
             ? await db.query(
                 `SELECT s.id, s.session_type, s.title, s.session_date AS date, s.session_time AS time,
                   s.duration_minutes, st.full_name AS student_name, sup.full_name AS trainer_name,
-                  ${providerNameSql("s")} AS provided_by_name, s.provided_by_guest_trainer_id AS provided_by_guest_id, s.provided_by_external_trainer_id AS provided_by_external_id
+                  ${providerNameSql("s")} AS provided_by_name, s.provided_by_guest_trainer_id AS provided_by_guest_id, s.provided_by_external_trainer_id AS provided_by_external_id,
+                  s.occasion_id, COALESCE(so.supervisor_id, s.supervisor_id) AS owner_id
                  FROM sessions s
                  JOIN students st ON st.id = s.student_id
                  LEFT JOIN supervisors sup ON sup.id = s.supervisor_id
+                 LEFT JOIN session_occasions so ON so.id = s.occasion_id
                 WHERE s.id IN (?)
                 ORDER BY s.session_date ASC, (s.session_time IS NULL), s.session_time ASC, s.id ASC`,
                 [[...countOf.keys()]]
             )
             : { rows: [] };
+        const team = new Set(req.masterTrainer.teamIds.map(Number));
 
         const today = [],
             upcoming = [];
@@ -2649,9 +2684,72 @@ router.get(
                 time: r.time,
                 durationMinutes: r.duration_minutes,
                 title: r.title,
+                // What Cancel / Reschedule acts on (PUT /activities/:kind/:id/plan),
+                // and whether this account may: only what this Master
+                // Trainer's team logged -- a ToT's own stay theirs to change.
+                planKind: r.occasion_id != null ? "occasion" : "session",
+                planId: r.occasion_id != null ? Number(r.occasion_id) : Number(r.id),
+                canPlan: team.has(Number(r.owner_id)),
             };
             (item.date === todayStr ? today : upcoming).push(item);
         }
+
+        // This Master Trainer's Group Sessions for ToTs (logged via Add
+        // Session, tot_session_occasions) and single ToT sessions -- one item
+        // per day, however many ToTs it has; never a cancelled one. Same
+        // scope as the "Group Sessions (ToTs)" list: this account and its
+        // co-Master Trainers.
+        const { rows: totKeys } = await db.query(
+            `SELECT MIN(ts.id) AS id, MIN(ts.occasion_id) AS occasion_id, COUNT(DISTINCT ts.tot_id) AS tots
+               FROM tot_training_sessions ts
+              WHERE ts.master_trainer_id IN (?) AND ts.session_date >= ? AND ts.status <> 'cancelled'
+              GROUP BY COALESCE(ts.occasion_id, -ts.id)
+              ORDER BY MIN(ts.session_date) ASC, (MIN(ts.session_time) IS NULL), MIN(ts.session_time) ASC, MIN(ts.id) ASC
+              LIMIT 100`,
+            [req.masterTrainer.teamIds, todayStr]
+        );
+        const totCount = new Map(totKeys.map((k) => [Number(k.id), Number(k.tots)]));
+        const { rows: totRows } = totKeys.length
+            ? await db.query(
+                `SELECT ts.id, ts.occasion_id, ts.title, ts.session_date AS date, ts.session_time AS time, ts.duration_minutes,
+                        tot.full_name AS tot_name, mt.full_name AS trainer_name,
+                        ${providerNameSql("ts", "master_trainer_id")} AS provided_by_name,
+                        ts.provided_by_guest_trainer_id AS provided_by_guest_id, ts.provided_by_external_trainer_id AS provided_by_external_id
+                   FROM tot_training_sessions ts
+                   JOIN supervisors tot ON tot.id = ts.tot_id
+                   LEFT JOIN supervisors mt ON mt.id = ts.master_trainer_id
+                  WHERE ts.id IN (?)`,
+                [[...totCount.keys()]]
+            )
+            : { rows: [] };
+        const totToday = [],
+            totUpcoming = [];
+        for (const r of totRows) {
+            const n = totCount.get(Number(r.id)) || 1;
+            const item = {
+                id: r.id,
+                forTots: true,
+                traineeCount: n,
+                studentName: r.occasion_id != null ? `${n} ToT${n === 1 ? "" : "s"}` : r.tot_name,
+                trainerName: r.trainer_name,
+                providedByName: r.provided_by_name,
+                providedByIsGuest: r.provided_by_guest_id != null,
+                providedByExternalTrainerId: r.provided_by_external_id ?? null,
+                providedByIsExternal: r.provided_by_external_id != null,
+                recordType: "tot_session",
+                sessionType: "tot_training",
+                date: String(r.date).slice(0, 10),
+                time: r.time,
+                durationMinutes: r.duration_minutes,
+                title: r.title,
+                planKind: r.occasion_id != null ? "tot_occasion" : "tot_session",
+                planId: r.occasion_id != null ? Number(r.occasion_id) : Number(r.id),
+                canPlan: true,
+            };
+            (item.date === todayStr ? totToday : totUpcoming).push(item);
+        }
+        const withTotTrainers = (list) =>
+            attachContributions(db, list, (x) => [x.planKind, x.planId]);
         // A day with several trainers (migration 040) names all of them.
         // Plus the Group's Meetings and Calendar notes from today on, with the
         // same visibility as GET /meetings and GET /calendar-events below.
@@ -2661,9 +2759,21 @@ router.get(
             notesWhere: "ce.owner_id IN (SELECT id FROM supervisors WHERE group_id = ?)",
             notesParams: [groupId],
         });
+        // Trainee activities and ToT sessions together, in date and time
+        // order (an activity with no time goes after the timed ones of its day).
+        const byWhen = (a, b) =>
+            a.date.localeCompare(b.date) ||
+            (a.time == null) - (b.time == null) ||
+            String(a.time || "").localeCompare(String(b.time || "")) ||
+            Number(a.id) - Number(b.id);
+        const todayAll = [...(await attachToSessionRows(db, today, (x) => x.id)), ...(await withTotTrainers(totToday))].sort(byWhen);
+        const upcomingAll = [
+            ...(await attachToSessionRows(db, upcoming.slice(0, 15), (x) => x.id)),
+            ...(await withTotTrainers(totUpcoming.slice(0, 15))),
+        ].sort(byWhen).slice(0, 15);
         res.json({
-            today: await attachToSessionRows(db, today, (x) => x.id),
-            upcoming: await attachToSessionRows(db, upcoming.slice(0, 15), (x) => x.id),
+            today: todayAll,
+            upcoming: upcomingAll,
             meetings: extras.meetings,
             notes: extras.notes,
             todayDate: extras.today,
@@ -2730,14 +2840,17 @@ router.get(
             `SELECT s.id, s.occasion_id, s.session_type, s.title, s.session_date AS date, s.session_time AS time,
               s.duration_minutes, s.location, s.notes,
               st.full_name AS student_name, sup.id AS tot_id, sup.full_name AS trainer_name,
-              ${providerNameSql("s")} AS provided_by_name, s.provided_by_guest_trainer_id AS provided_by_guest_id, s.provided_by_external_trainer_id AS provided_by_external_id
+              ${providerNameSql("s")} AS provided_by_name, s.provided_by_guest_trainer_id AS provided_by_guest_id, s.provided_by_external_trainer_id AS provided_by_external_id,
+              COALESCE(so.supervisor_id, s.supervisor_id) AS owner_id
        FROM sessions s
        JOIN students st ON st.id = s.student_id
        LEFT JOIN supervisors sup ON sup.id = s.supervisor_id
+       LEFT JOIN session_occasions so ON so.id = s.occasion_id
        WHERE s.id IN (?)
        ORDER BY s.session_date DESC, (s.session_time IS NULL), s.session_time DESC, s.id DESC`,
             [[...keyOf.keys()]]
         );
+        const team = new Set(req.masterTrainer.teamIds.map(Number));
 
         // A Group Session day's trainees (this Group's only), so searching
         // the list for a trainee still finds the Group days they were in.
@@ -2784,9 +2897,38 @@ router.get(
                     providedByIsGuest: r.provided_by_guest_id != null,
                     providedByExternalTrainerId: r.provided_by_external_id ?? null,
                     providedByIsExternal: r.provided_by_external_id != null,
+                    // Cancel / Reschedule / Restore (PUT /activities/:kind/:id/plan):
+                    // only what this Master Trainer's team logged.
+                    planKind: isGroupDay ? "occasion" : "session",
+                    planId: isGroupDay ? Number(r.occasion_id) : Number(r.id),
+                    canPlan: team.has(Number(r.owner_id)),
                 };
             }), (x) => x.id),
         });
+    })
+);
+
+// PUT /api/master-trainer/activities/:kind/:id/plan
+//   { action: "cancel" | "restore" | "reschedule", date?, time? }
+// kind: session | occasion (the Group's trainee activities) or
+// tot_session | tot_occasion (this Master Trainer's sessions for ToTs).
+// Only what this account or a co-Master Trainer of the Group logged -- a
+// ToT's own activities stay theirs to change (utils/activityPlan.js).
+router.put(
+    "/activities/:kind/:id/plan",
+    asyncRoute(async (req, res, db) => {
+        const { action, date, time } = req.body || {};
+        const result = await planActivity(db, {
+            kind: req.params.kind,
+            id: req.params.id,
+            ownerIds: req.masterTrainer.teamIds,
+            actorId: req.masterTrainer.id,
+            action,
+            date,
+            time,
+        });
+        if (result.error) return res.status(result.status).json({ error: result.error });
+        res.json({ activity: result.activity });
     })
 );
 
@@ -2978,6 +3120,35 @@ router.get(
         // while a request already holds one deadlocked the pool under load.
         const data = await groupAnalytics(db, { groupId, from: range.from, to: range.to, today });
         data.range.preset = range.preset;
+        // Beside "Scheduled" (which stays the trainees' activities): the
+        // Group's meetings and Calendar notes still ahead in this period,
+        // from today (or the period's start, if later) to its end. Same
+        // visibility as the Meetings page and the Calendar; a meeting sent
+        // to every ToT counts once, a cancelled one (057) not at all.
+        const aheadFrom = range.from > today ? range.from : today;
+        let aheadMeetings = 0;
+        let aheadNotes = 0;
+        if (aheadFrom <= range.to) {
+            const live = await meetingStatus.notCancelledSql(db, "m");
+            const { rows: mRows } = await db.query(
+                `SELECT COUNT(*) AS n FROM (
+                   SELECT m.supervisor_id, m.title, m.scheduled_at
+                     FROM meetings m JOIN supervisors sup ON sup.id = m.supervisor_id
+                    WHERE sup.group_id = ? AND ${live} AND m.scheduled_at IS NOT NULL
+                      AND m.scheduled_at >= ? AND m.scheduled_at < DATE_ADD(?, INTERVAL 1 DAY)
+                    GROUP BY m.supervisor_id, m.title, m.scheduled_at) x`,
+                [groupId, aheadFrom, range.to]
+            );
+            const { rows: nRows } = await db.query(
+                `SELECT COUNT(*) AS n FROM calendar_events ce
+                  WHERE ce.owner_id IN (SELECT id FROM supervisors WHERE group_id = ?)
+                    AND ce.event_date >= ? AND ce.event_date <= ?`,
+                [groupId, aheadFrom, range.to]
+            );
+            aheadMeetings = Number(mRows[0].n);
+            aheadNotes = Number(nRows[0].n);
+        }
+        data.ahead = { from: aheadFrom, to: range.to, meetings: aheadMeetings, notes: aheadNotes };
         res.json({
             ...data,
             // Older field names, kept so a page loaded before this release
@@ -3447,7 +3618,9 @@ router.get(
        ORDER BY (m.scheduled_at IS NULL), m.scheduled_at DESC
        LIMIT 300`, [req.masterTrainer.teamIds, groupId]
         );
-        res.json({ meetings: rows });
+        // status (migration 057) comes with m.*; statusSupported tells the
+        // page whether it may offer Cancel yet.
+        res.json({ meetings: rows, statusSupported: await meetingStatus.hasMeetingStatus(db) });
     })
 );
 

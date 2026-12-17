@@ -239,6 +239,13 @@
     const att = d.attendance;
     const g = d.assignments;
     const pending = a.upcoming + a.notMarked;
+    // Meetings and Calendar notes still ahead in this period: their own
+    // number beside "Scheduled", never added into it.
+    const ah = d.ahead || {};
+    const aheadParts = [];
+    if (Number(ah.meetings)) aheadParts.push(`${num(ah.meetings)} meeting${Number(ah.meetings) === 1 ? "" : "s"}`);
+    if (Number(ah.notes)) aheadParts.push(`${num(ah.notes)} calendar note${Number(ah.notes) === 1 ? "" : "s"}`);
+    const aheadText = aheadParts.length ? `<br><span title="Meetings and Calendar notes from today to the end of this period, not counted in Scheduled">Also ahead: ${aheadParts.join(", ")}</span>` : "";
     const actParts = [
       { label: "Completed", value: a.completed, color: C.completed },
       { label: "Upcoming", value: a.upcoming, color: C.upcoming },
@@ -260,7 +267,7 @@
     el.innerHTML = `
       <div class="mta-kpis">
         ${kpi("fa-circle-check", "Activities completed", num(a.completed), a.total ? `of ${num(a.total)} in this period` : "No activities in this period")}
-        ${kpi("fa-calendar-day", "Scheduled", num(pending), a.notMarked ? `${num(a.upcoming)} upcoming · <span style="color:var(--warning)">${num(a.notMarked)} not marked</span>` : `${num(a.upcoming)} upcoming`)}
+        ${kpi("fa-calendar-day", "Scheduled", num(pending), (a.notMarked ? `${num(a.upcoming)} upcoming · <span style="color:var(--warning)">${num(a.notMarked)} not marked</span>` : `${num(a.upcoming)} upcoming`) + aheadText)}
         ${kpi("fa-user-check", "Attendance rate", pctText(att.ratePct), att.recorded ? `${num(att.attended)} of ${num(att.recorded)} recorded` : att.expected ? "No attendance recorded yet" : "No sessions to attend yet")}
         ${kpi("fa-list-check", "Assignment completion", pctText(g.completionRatePct), g.recipients ? `${num(g.completed)} of ${num(g.recipients)} · ${num(g.assignments)} assignment${g.assignments === 1 ? "" : "s"}` : "No assignments in this period")}
       </div>

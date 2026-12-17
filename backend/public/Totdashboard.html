@@ -4316,7 +4316,7 @@
         }
     </style>
     <link rel="stylesheet" href="styles/chat.css?v=20270107">
-    <link rel="stylesheet" href="styles/meetings.css?v=20270110">
+    <link rel="stylesheet" href="styles/meetings.css?v=20270111">
     <link rel="stylesheet" href="styles/activity-log.css?v=20270113">
 </head>
 
@@ -5473,6 +5473,7 @@
     <script src="scripts/document-details.js?v=20271216e"></script>
     <script src="scripts/weekly-notes.js?v=20271216n"></script>
     <script src="scripts/upcoming-extras.js?v=20261217"></script>
+    <script src="scripts/activity-plan.js?v=20261217"></script>
     <script src="scripts/my-program-plan.js?v=20271216"></script>
     <script>
         MyProgramPlan.mount(document.getElementById("myProgramPlanWidget"), { endpoint: "/api/supervisor/program-plan/mine" });
@@ -8170,10 +8171,12 @@ function renderActivities() {
         : isOccasion
         ? `<div class="row-actions">
              <button class="btn btn-secondary btn-sm" style="width:auto;" onclick="event.stopPropagation();openAttendanceModal(${a.id})">Attendance</button>
+             ${actPlanButton(a)}
              <button class="icon-btn" title="Edit" onclick="event.stopPropagation();editGroupSessionOccasion(${a.id})"><i class="fa fa-pen"></i></button>
              <button class="icon-btn danger" title="Delete" onclick="event.stopPropagation();deleteGroupSessionOccasion(${a.id})"><i class="fa fa-trash"></i></button>
            </div>`
         : `<div class="row-actions">
+             ${actPlanButton(a)}
              <button class="icon-btn" title="Edit" onclick="event.stopPropagation();editSession(${a.id})"><i class="fa fa-pen"></i></button>
              <button class="icon-btn danger" title="Delete" onclick="event.stopPropagation();confirmDeleteSession(${a.id})"><i class="fa fa-trash"></i></button>
            </div>`;
@@ -8194,6 +8197,7 @@ function renderActivities() {
             <div class="act-title-text">
               <strong dir="auto">${escapeHtml(a.title || "Untitled")}</strong>
               ${kindBadge}
+              ${a.status && a.status !== "completed" ? ActivityPlan.statusPill(a.status, String(a.date || "").slice(0, 10), actTodayStr()) : ""}
               ${a.providedByName ? `<div style="color:var(--faint);font-size:11px;font-weight:400;" dir="auto">Hours provided by: ${escapeHtml(GuestProviders.deliveredByText(a))}</div>` : ""}
             </div>
           </div>
@@ -8212,6 +8216,40 @@ function renderActivities() {
       return `<div class="act-item ${expanded ? "expanded" : ""}">${mainRow}${detailRow}</div>`;
     })
     .join("");
+}
+
+// Cancel / Reschedule / Restore one activity (scripts/activity-plan.js,
+// PUT /supervisor/activities/:kind/:id/plan). Nothing is deleted: a
+// cancelled activity stays here, marked "Cancelled", and can be restored.
+// A completed one has attendance and hours, so it gets no button.
+function actTodayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function actPlanButton(a) {
+  if (!a.planKind || !a.status || a.status === "completed") return "";
+  const cancelled = a.status === "cancelled";
+  return `<button class="icon-btn" title="${cancelled ? "Restore this activity" : "Cancel or reschedule"}" aria-label="${cancelled ? "Restore this activity" : "Cancel or reschedule"}" onclick="event.stopPropagation();openActPlan('${a.kind}', ${Number(a.id)})"><i class="fa ${cancelled ? "fa-rotate-left" : "fa-calendar-days"}"></i></button>`;
+}
+function openActPlan(kind, id) {
+  const a = allActivities.find((x) => x.kind === kind && Number(x.id) === Number(id));
+  if (!a) return;
+  ActivityPlan.open({
+    base: "/supervisor",
+    kind: a.planKind,
+    id: a.id,
+    title: a.title || "Training activity",
+    date: String(a.date || "").slice(0, 10),
+    time: a.time,
+    status: a.status,
+    request: apiRequest,
+    onDone: (activity, action) => {
+      showToast(action === "cancel" ? "Activity cancelled" : action === "restore" ? "Activity restored" : "Activity rescheduled", "success");
+      loadActivities();
+      loadActivitiesSummary();
+      if (typeof loadSchedule === "function") loadSchedule();
+    },
+  });
 }
 
 function actSeriesDetailHtml(a) {
@@ -9004,7 +9042,28 @@ async function loadMeetings() {
     return;
   }
   allMeetings = data.meetings || [];
+  meetingStatusSupported = !!data.statusSupported;
   renderMeetings();
+}
+
+// Cancel / Restore (database update 057): the meeting stays on this list
+// marked Cancelled, and leaves the calendar and the upcoming box.
+let meetingStatusSupported = false;
+async function setMeetingStatus(m, status) {
+  const run = async () => {
+    const result = await apiRequest(`/supervisor/meetings/${m.id}/status`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status }),
+    });
+    if (result) {
+      showToast(status === "cancelled" ? "Meeting cancelled" : "Meeting restored", "success");
+      loadMeetings();
+      loadSchedule();
+    }
+  };
+  if (status === "cancelled") openConfirm("Cancel this meeting?", "It stays on your list marked Cancelled, and leaves the upcoming list. You can restore it.", run);
+  else run();
 }
 
 // The shared agenda (scripts/meetings.js): Upcoming / Past, by day, with
@@ -9015,6 +9074,8 @@ function renderMeetings() {
     audience: (m) => m.organizerName ? (m.isGroupMeeting ? "Your Group" : "You") : m.studentName ? escapeHtml(m.studentName) : "Whole caseload",
     organizer: (m) => m.organizerName ? `by ${escapeHtml(m.organizerName)}` : "",
     canManage: (m) => !m.organizerName,
+    canCancel: (m) => meetingStatusSupported && !m.organizerName,
+    onStatus: setMeetingStatus,
     onEdit: (m) => openMeetingModal(m),
     onDelete: (m) => confirmDeleteMeeting(m.id),
     empty: "No upcoming meetings",
@@ -11463,7 +11524,7 @@ async function deleteLibraryBook(id) {
 }
     </script>
     <script src="scripts/chat.js?v=20270107"></script>
-    <script src="scripts/meetings.js?v=20270110"></script>
+    <script src="scripts/meetings.js?v=20270111"></script>
     <script>
         // Chat 2027: the unified chat replaces this page's previous chat
         // screens. Every place that used to open or count chats (the

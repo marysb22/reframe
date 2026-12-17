@@ -64,6 +64,8 @@
       place: g("locationName", "location_name") || null,
       address: g("locationAddress", "location_address") || null,
       details: g("locationDetails", "location_details") || null,
+      // scheduled | cancelled (migration 057)
+      cancelled: m.status === "cancelled",
     };
   }
   const mapsUrl = (x) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([x.place, x.address].filter(Boolean).join(", "))}`;
@@ -83,7 +85,7 @@
       const n = normalize(m);
       const target = m.target_supervisor_name || m.targetSupervisorName;
       if (!target) { out.push(m); continue; }
-      const key = [m.supervisor_id || m.supervisorId || m.trainer_name || "", n.title, n.start ? n.start.getTime() : "", n.url, n.type, n.place, n.address].join("|");
+      const key = [m.supervisor_id || m.supervisorId || m.trainer_name || "", n.title, n.start ? n.start.getTime() : "", n.url, n.type, n.place, n.address, n.cancelled ? "cancelled" : ""].join("|");
       if (byKey.has(key)) {
         const first = byKey.get(key);
         first._copies.push(m);
@@ -119,19 +121,25 @@
     return `<div class="mtg-where" title="${esc(k.label)}">${parts.join("")}</div>`;
   }
   function itemHtml(x, opts, now, past) {
-    const st = past ? null : statusOf(x, now);
+    const st = x.cancelled ? { cls: "cancelled", text: "Cancelled" } : past ? null : statusOf(x, now);
     const m = x.raw;
     const who = opts.audience ? opts.audience(m) : "";
     const by = opts.organizer ? opts.organizer(m) : "";
     const manage = opts.canManage ? opts.canManage(m) : false;
     const actions = [];
-    if (!past && x.url && x.type !== "in_person") {
+    if (!past && !x.cancelled && x.url && x.type !== "in_person") {
       actions.push(`<a class="mtg-btn${st && st.cls === "live" ? " primary" : ""}" href="${esc(x.url)}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>Join</a>`);
     }
-    if (!past && x.type !== "online" && (x.place || x.address)) {
+    if (!past && !x.cancelled && x.type !== "online" && (x.place || x.address)) {
       actions.push(`<a class="mtg-btn" href="${mapsUrl(x)}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-diamond-turn-right" aria-hidden="true"></i>Directions</a>`);
     }
     if (x.url && x.type !== "in_person") actions.push(`<button type="button" class="mtg-icon" data-mtg="copy" data-url="${esc(x.url)}" title="Copy link" aria-label="Copy meeting link"><i class="fa-regular fa-copy"></i></button>`);
+    // Cancel / restore (migration 057): only where the page says it can.
+    if (manage && opts.canCancel && opts.canCancel(m)) {
+      actions.push(x.cancelled
+        ? `<button type="button" class="mtg-icon" data-mtg="restore" data-id="${esc(m.id)}" title="Restore meeting" aria-label="Restore meeting"><i class="fa-solid fa-rotate-left"></i></button>`
+        : `<button type="button" class="mtg-icon danger" data-mtg="cancel" data-id="${esc(m.id)}" title="Cancel meeting" aria-label="Cancel meeting"><i class="fa-regular fa-calendar-xmark"></i></button>`);
+    }
     if (manage) {
       actions.push(`<button type="button" class="mtg-icon" data-mtg="edit" data-id="${esc(m.id)}" title="Edit" aria-label="Edit meeting"><i class="fa-solid fa-pen"></i></button>`);
       actions.push(`<button type="button" class="mtg-icon danger" data-mtg="delete" data-id="${esc(m.id)}" title="Delete" aria-label="Delete meeting"><i class="fa-regular fa-trash-can"></i></button>`);
@@ -154,7 +162,8 @@
   /**
    * Draws the agenda into `el`. opts:
    *   audience(m) -> HTML-safe text ("Whole caseload", "Sami"), organizer(m) -> text,
-   *   canManage(m) -> bool, onEdit(m), onDelete(m), empty: text when there are none.
+   *   canManage(m) -> bool, onEdit(m), onDelete(m), empty: text when there are none,
+   *   canCancel(m) -> bool and onStatus(m, "cancelled" | "scheduled") for Cancel / Restore.
    */
   function render(el, meetings, opts = {}) {
     if (!el) return;
@@ -174,6 +183,7 @@
           try { await navigator.clipboard.writeText(b.dataset.url); flash(b, "Copied"); } catch (err) { window.prompt("Copy the meeting link:", b.dataset.url); }
         } else if (b.dataset.mtg === "edit" && m && o.onEdit) o.onEdit(m);
         else if (b.dataset.mtg === "delete" && m && o.onDelete) o.onDelete(m);
+        else if ((b.dataset.mtg === "cancel" || b.dataset.mtg === "restore") && m && o.onStatus) o.onStatus(m, b.dataset.mtg === "cancel" ? "cancelled" : "scheduled");
       });
     }
   }

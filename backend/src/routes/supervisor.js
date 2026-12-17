@@ -26,6 +26,8 @@ const annFiles = require("../utils/announcementFiles");
 const { parseSubmissionUpload, removeFiles: removeSubmissionFiles } = require("../utils/submissionUploadParse");
 const { getMaterialsInRange, getDocumentsInRange, getAssignmentsInRange, notifyCalendarNoteRecipients, noteVisibility } = require("../utils/calendarQuery");
 const { upcomingExtras } = require("../utils/upcomingExtras");
+const { planActivity } = require("../utils/activityPlan");
+const meetingStatus = require("../utils/meetingStatus");
 const {
   buildRecordsQuery,
   RECORD_TYPE_TABLES,
@@ -1085,6 +1087,31 @@ router.delete(
 // the full design note; this replaces the old client-side N+1
 // GET /students/:id loop the previous flat list used. --------------------
 
+// PUT /api/supervisor/activities/:kind/:id/plan
+//   { action: "cancel" | "restore" | "reschedule", date?, time? }
+// kind: session (a single-trainee activity) | occasion (a Group Session
+// day). Only activities this account logged (or a co-Master Trainer of the
+// same Group) -- the same rule as editing or deleting them
+// (utils/activityPlan.js).
+router.put(
+  "/activities/:kind/:id/plan",
+  asyncRoute(async (req, res, db) => {
+    const { action, date, time } = req.body || {};
+    const result = await planActivity(db, {
+      kind: req.params.kind,
+      id: req.params.id,
+      ownerIds: await teamIds(db, req.user.id),
+      actorId: req.user.id,
+      action,
+      date,
+      time,
+      allowedKinds: ["session", "occasion"],
+    });
+    if (result.error) return res.status(result.status).json({ error: result.error });
+    res.json({ activity: result.activity });
+  })
+);
+
 // GET /api/supervisor/activities?search=&type=&dateFrom=&dateTo=&traineeId=&sort=&page=&pageSize=
 router.get(
   "/activities",
@@ -1142,6 +1169,11 @@ router.get(
         studentName: r.student_name,
         studentCode: r.student_code,
         attendanceStatus: r.attendance_status,
+        // scheduled | completed | cancelled ('occasion'/'single'; null for a
+        // whole multi-day Session) -- with planKind for Cancel / Reschedule
+        // (PUT /activities/:kind/:id/plan).
+        status: r.activity_status || null,
+        planKind: r.kind === "occasion" ? "occasion" : r.kind === "single" ? "session" : null,
         providedById: r.provided_by_id,
         providedByName: r.provided_by_name,
         providedByGuestTrainerId: r.provided_by_guest_id ?? null,
@@ -4656,6 +4688,8 @@ function toMeeting(row) {
     targetSupervisorName: row.target_supervisor_name || null,
     isGroupMeeting: row.target_group_id != null,
     createdAt: row.created_at,
+    // scheduled | cancelled (migration 057); "scheduled" until it is run.
+    status: row.status === "cancelled" ? "cancelled" : "scheduled",
     ...meetingLoc.locationOf(row),
   };
 }
@@ -4686,7 +4720,9 @@ router.get(
         ORDER BY (m.scheduled_at IS NULL), m.scheduled_at ASC`,
       [req.user.id, team, team, req.user.id]
     );
-    res.json({ meetings: rows.map(toMeeting) });
+    // statusSupported: whether a meeting can be cancelled here yet
+    // (migration 057) -- the page shows the Cancel button only then.
+    res.json({ meetings: rows.map(toMeeting), statusSupported: await meetingStatus.hasMeetingStatus(db) });
   })
 );
 
@@ -4880,6 +4916,36 @@ router.put(
       [req.user.id, meetingId, JSON.stringify(existingRows[0])]
     );
     const { rows } = await db.query("SELECT * FROM meetings WHERE id = ?", [meetingId]);
+    res.json(toMeeting(rows[0]));
+  })
+);
+
+// PUT /api/supervisor/meetings/:id/status  { status: "cancelled" | "scheduled" }
+// Cancels a meeting without deleting it (everyone invited still sees it,
+// marked "Cancelled"), or restores it. Only the organizer or a co-Master
+// Trainer of the same Group, like editing it. Needs migration 057.
+router.put(
+  "/meetings/:id/status",
+  asyncRoute(async (req, res, db) => {
+    if (!(await meetingStatus.hasMeetingStatus(db))) {
+      return res.status(409).json({ error: "Cancelling a meeting isn't switched on yet (database update 057)" });
+    }
+    const status = (req.body || {}).status;
+    if (!["cancelled", "scheduled"].includes(status)) return res.status(400).json({ error: "status must be 'cancelled' or 'scheduled'" });
+    const { rows: existingRows } = await db.query("SELECT * FROM meetings WHERE id = ? AND supervisor_id IN (?) FOR UPDATE", [
+      req.params.id,
+      await teamIds(db, req.user.id),
+    ]);
+    if (!existingRows.length) return res.status(404).json({ error: "Meeting not found" });
+    if (existingRows[0].status === status) {
+      return res.status(409).json({ error: status === "cancelled" ? "This meeting is already cancelled" : "This meeting isn't cancelled" });
+    }
+    await db.query("UPDATE meetings SET status = ?, updated_at = NOW() WHERE id = ?", [status, req.params.id]);
+    await db.query(
+      "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, old_values) VALUES (?, ?, 'meetings', ?, ?)",
+      [req.user.id, status === "cancelled" ? "meeting cancelled" : "meeting restored", req.params.id, JSON.stringify(existingRows[0])]
+    );
+    const { rows } = await db.query("SELECT * FROM meetings WHERE id = ?", [req.params.id]);
     res.json(toMeeting(rows[0]));
   })
 );
