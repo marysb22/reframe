@@ -20,6 +20,7 @@ const { resolveWeekRange, listRecentWeeks, shiftDate } = require("../utils/weekP
 const { resolveMonth, getCurrentMonth, listRecentMonths } = require("../utils/monthPeriod");
 const { buildTotHoursBreakdownQuery, TRAINEE_ACTIVITY_ENTITY_TYPES } = require("../utils/recordsQuery");
 const { getSessionsInRange, getMaterialsInRange, getDocumentsInRange, getAssignmentsInRange, notifyCalendarNoteRecipients } = require("../utils/calendarQuery");
+const { upcomingExtras } = require("../utils/upcomingExtras");
 const { noticeRequiredForRole, hasAcceptedCurrentVersion } = require("../utils/trainingMaterialsNotice");
 const { TRAINING_DURATION_YEARS, calculateTrainingProgress } = require("../utils/trainingTimeline");
 const { isRealDate, isValidDurationYears } = require("../utils/profileValidation");
@@ -2559,7 +2560,7 @@ router.get(
     "/schedule",
     asyncRoute(async(req, res, db) => {
         const { groupId } = req.masterTrainer;
-        if (!groupId) return noGroupResponse(res, { today: [], upcoming: [] });
+        if (!groupId) return noGroupResponse(res, { today: [], upcoming: [], meetings: [], notes: [] });
 
         // The Group's activities from today on -- same rules as the
         // Dashboard's counts (utils/mtAnalytics.js): an activity belongs to
@@ -2628,9 +2629,20 @@ router.get(
             (item.date === todayStr ? today : upcoming).push(item);
         }
         // A day with several trainers (migration 040) names all of them.
+        // Plus the Group's Meetings and Calendar notes from today on, with the
+        // same visibility as GET /meetings and GET /calendar-events below.
+        const extras = await upcomingExtras(db, {
+            meetingsWhere: "m.supervisor_id IN (SELECT id FROM supervisors WHERE group_id = ?)",
+            meetingsParams: [groupId],
+            notesWhere: "ce.owner_id IN (SELECT id FROM supervisors WHERE group_id = ?)",
+            notesParams: [groupId],
+        });
         res.json({
             today: await attachToSessionRows(db, today, (x) => x.id),
             upcoming: await attachToSessionRows(db, upcoming.slice(0, 15), (x) => x.id),
+            meetings: extras.meetings,
+            notes: extras.notes,
+            todayDate: extras.today,
         });
     })
 );

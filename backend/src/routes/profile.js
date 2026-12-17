@@ -32,6 +32,8 @@ const { attachMaterialFiles } = require("../utils/materialFiles");
 const { DOCUMENT_SELECT } = require("../utils/documentsQuery");
 const { documentDetailsEnabled, readDocumentDetails, uploadDocumentDetails, detailsInsertParts } = require("../utils/documentDetails");
 const { teamIds } = require("../utils/groupTeam");
+const { upcomingExtras } = require("../utils/upcomingExtras");
+const { withAnnouncementFiles } = require("../utils/announcementFiles");
 const { recordSubmission } = require("../utils/assignmentSubmit");
 const { parseSubmissionUpload, removeFiles: removeSubmissionFiles } = require("../utils/submissionUploadParse");
 const { submissionRateLimited } = require("../utils/assignmentLifecycle");
@@ -1841,7 +1843,7 @@ router.get(
        ORDER BY a.created_at DESC`,
       params
     );
-    res.json({ announcements: rows.map(toAnnouncement) });
+    res.json({ announcements: await withAnnouncementFiles(db, rows.map(toAnnouncement)) });
   })
 );
 
@@ -1969,6 +1971,29 @@ router.get(
         locationDetails: r.location_details || null,
       })),
     });
+  })
+);
+
+// GET /api/profile/upcoming -- the Meetings and Calendar notes from today
+// on for the dashboard's "Upcoming training activities & meetings" box
+// (the training activities themselves still come from /profile/records).
+// Same visibility as this trainee's own Meetings page (GET /meetings above)
+// and Calendar (getNotesInRange's student scope) -- see utils/upcomingExtras.js.
+router.get(
+  "/upcoming",
+  requireStudent,
+  asyncRoute(async (req, res, db) => {
+    const notes = noteVisibility({ kind: "student", id: req.user.id });
+    res.set("Cache-Control", "no-store");
+    res.json(
+      await upcomingExtras(db, {
+        meetingsWhere: `m.supervisor_id IN (SELECT supervisor_id FROM supervisor_students WHERE student_id = ?)
+                        AND (m.student_id IS NULL OR m.student_id = ?)`,
+        meetingsParams: [req.user.id, req.user.id],
+        notesWhere: notes.where,
+        notesParams: notes.params,
+      })
+    );
   })
 );
 

@@ -25,6 +25,7 @@ const { canReceiveBookFile } = require("../utils/libraryAccess");
 // For a ToT, team is just themself, so nothing changes for them.
 const { teamIds } = require("../utils/groupTeam");
 const { submissionFilesEnabled } = require("../utils/submissionFiles");
+const { announcementFilesEnabled } = require("../utils/announcementFiles");
 const inTeam = async (userId, otherId) => otherId != null && (await teamIds(pool, userId)).includes(Number(otherId));
 
 const router = express.Router();
@@ -402,6 +403,36 @@ const AUTHORIZERS = Object.assign(Object.create(null), {
   // row is checked -- not only the first one found (which refused every
   // trainee of the session but one).
   sessions: async (user, filename) => fileOwnedByRow("sessions", user, filename),
+
+  // A file on an announcement (migration 056): exactly the people who see
+  // that announcement in their list. A trainee: posted by one of their own
+  // trainers, to everyone or to their own cohort (GET /profile/announcements).
+  // A trainer: its author or the author's co-Master Trainer
+  // (GET /supervisor/announcements). Admin. Nobody else.
+  announcements: async (user, filename) => {
+    if (!(await announcementFilesEnabled(pool))) return false;
+    const { rows } = await pool.query(
+      `SELECT a.supervisor_id, a.cohort_id FROM announcement_attachments f
+         JOIN announcements a ON a.id = f.announcement_id WHERE f.filename = ?`,
+      [filename]
+    );
+    if (!rows.length) return false;
+    const { supervisor_id: authorId } = rows[0];
+    if (user.role === "admin") return true;
+    if (user.role === "supervisor") return inTeam(user.id, authorId);
+    if (user.role === "trainee") {
+      const { rows: ok } = await pool.query(
+        `SELECT 1 FROM announcement_attachments f JOIN announcements a ON a.id = f.announcement_id
+          WHERE f.filename = ?
+            AND a.supervisor_id IN (SELECT supervisor_id FROM supervisor_students WHERE student_id = ?)
+            AND (a.cohort_id IS NULL OR a.cohort_id = (SELECT cohort_id FROM students WHERE id = ?))
+          LIMIT 1`,
+        [filename, user.id, user.id]
+      );
+      return ok.length > 0;
+    }
+    return false;
+  },
 
   // A Notes record's own optional "Memo" attachment -- same ownership
   // shape as a session/assignment attachment: the trainee it's about, or

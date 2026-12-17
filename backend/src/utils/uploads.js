@@ -250,6 +250,30 @@ const noteAttachmentUpload = multer({
 // Group chat attachments: broader than a plain document (adds Excel/
 // PowerPoint/ZIP per the Group Chats feature's requirements) but capped
 // lower than learning materials, since chat isn't meant for large media.
+// Announcement files (migration 056): pictures, videos, audio, PDF and
+// Office files, up to 10 per announcement. Chosen by the file's own
+// extension (browsers often send no useful type for .mov or .m4a); the
+// route then checks the real bytes match that extension's kind
+// (utils/announcementFiles.js), so a renamed file is refused.
+const ANNOUNCEMENT_FILE_KINDS = {
+  ".jpg": "image", ".jpeg": "image", ".png": "image", ".gif": "image", ".webp": "image",
+  ".pdf": "pdf",
+  ".doc": "office", ".docx": "office", ".xls": "office", ".xlsx": "office", ".ppt": "office", ".pptx": "office",
+  ".mp4": "media", ".mov": "media", ".m4a": "media", ".mp3": "media", ".wav": "media",
+};
+const ANNOUNCEMENT_UPLOAD_MAX_BYTES = config.announcementUploadMaxMb * 1024 * 1024;
+const announcementAttachmentUpload = multer({
+  storage: makeDiskStorage("announcements"),
+  limits: { fileSize: ANNOUNCEMENT_UPLOAD_MAX_BYTES },
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(String(file.originalname || "")).toLowerCase();
+    if (!Object.prototype.hasOwnProperty.call(ANNOUNCEMENT_FILE_KINDS, ext)) {
+      return cb(new Error("Only pictures, videos, audio, PDF, Word, Excel or PowerPoint files can be attached"));
+    }
+    cb(null, true);
+  },
+});
+
 const ALLOWED_CHAT_ATTACHMENT_TYPES = new Set([
   "application/pdf",
   "application/msword",
@@ -293,6 +317,9 @@ module.exports = {
   MATERIAL_UPLOAD_MAX_BYTES,
   submissionUpload,
   assignmentAttachmentUpload,
+  announcementAttachmentUpload,
+  ANNOUNCEMENT_FILE_KINDS,
+  ANNOUNCEMENT_UPLOAD_MAX_BYTES,
   sessionAttachmentUpload,
   noteAttachmentUpload,
   chatAttachmentUpload,

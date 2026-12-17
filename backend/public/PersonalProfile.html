@@ -753,6 +753,11 @@
             background: var(--warning-bg);
             color: var(--warning);
         }
+
+        .sched-badge.note {
+            background: #e6f4ee;
+            color: #1f7a55;
+        }
         
         .activity-feed {
             list-style: none;
@@ -4163,8 +4168,10 @@
     <script src="scripts/activity-log.js?v=20270116"></script>
     <script src="scripts/material-files.js?v=20261206"></script>
     <script src="scripts/assignments-v2.js?v=20271216m"></script>
+    <script src="scripts/announcement-files.js?v=20261217"></script>
     <script src="scripts/document-details.js?v=20271216e"></script>
     <script src="scripts/weekly-notes.js?v=20271216n"></script>
+    <script src="scripts/upcoming-extras.js?v=20261217"></script>
     <script src="scripts/my-program-plan.js?v=20271216"></script>
     <script src="scripts/book-details.js?v=20261212"></script>
     <script src="scripts/library-access.js?v=20261211"></script>
@@ -4887,38 +4894,48 @@
             });
         }
 
-        // Upcoming schedule is derived from /profile/records (training_session /
-        // supervision_session entries with a date today or later) rather than a
-        // dedicated schedule endpoint, since students don't have one yet -- this
-        // keeps the widget working with zero new backend routes.
+        // Upcoming box: training activities from /profile/records (training /
+        // supervision entries dated today or later) plus the Meetings and
+        // Calendar notes from today on (GET /profile/upcoming -- same
+        // visibility as the Meetings page and the Calendar). "Today" is the
+        // server's own date, so the box agrees with the lists it is built from.
         async function loadDashboardSchedule() {
-            const data = await apiRequest("/profile/records");
+            const [data, extras] = await Promise.all([apiRequest("/profile/records"), apiRequest("/profile/upcoming")]);
             const list = document.getElementById("scheduleList");
             if (!data) return;
             allRecords = data.records || [];
 
-            const todayStr = new Date().toISOString().slice(0, 10);
-            const upcoming = allRecords
+            const now = new Date();
+            const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+            const todayStr = (extras && extras.today) || localToday;
+            const sessionRows = allRecords
                 .filter((r) => (r.recordType === "training_session" || r.recordType === "supervision_session") && r.date && r.date >= todayStr)
-                .sort((a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")))
-                .slice(0, 8);
+                .map((r) => ({
+                    date: r.date,
+                    time: r.time || null,
+                    html: `
+      <li class="sched-item">
+        <div class="sched-time">${r.time || "--:--"}<small>${r.date === todayStr ? "Today" : r.date}</small></div>
+        <div class="sinfo"><strong>${escapeHtml(r.title || recordLabel(r))}</strong><span>logged by ${escapeHtml(r.supervisorName)}${r.providedByName && r.providedByName !== r.supervisorName ? ` \u00b7 delivered by <span dir="auto">${escapeHtml(r.providedByName)}</span>` : ""}</span></div>
+        <span class="sched-badge ${r.recordType}">${r.recordType === "training_session" ? "Training" : "Supervision"}</span>
+      </li>`,
+                }));
+            const extraRows = window.UpcomingExtras
+                ? UpcomingExtras.rows(extras).map((x) => ({ ...x, html: UpcomingExtras.rowHtml(x, todayStr) }))
+                : [];
+            const all = [...sessionRows, ...extraRows];
+            const upcoming = window.UpcomingExtras
+                ? UpcomingExtras.sortRows(all, 8)
+                : all.slice(0, 8);
 
             document.getElementById("schedCount").textContent = `${upcoming.length} upcoming`;
 
             if (!upcoming.length) {
-                list.innerHTML = '<li class="empty-state">No upcoming training activities scheduled.</li>';
+                list.innerHTML = '<li class="empty-state">No upcoming training activities or meetings scheduled.</li>';
                 return;
             }
 
-            list.innerHTML = upcoming
-                .map((r) => `
-      <li class="sched-item">
-        <div class="sched-time">${r.time || "--:--"}<small>${r.date}</small></div>
-        <div class="sinfo"><strong>${escapeHtml(r.title || recordLabel(r))}</strong><span>logged by ${escapeHtml(r.supervisorName)}${r.providedByName && r.providedByName !== r.supervisorName ? ` \u00b7 delivered by <span dir="auto">${escapeHtml(r.providedByName)}</span>` : ""}</span></div>
-        <span class="sched-badge ${r.recordType}">${r.recordType === "training_session" ? "Training" : "Supervision"}</span>
-      </li>
-    `)
-                .join("");
+            list.innerHTML = upcoming.map((r) => r.html).join("");
         }
 
         // ---- Learning materials (read-only) ------------------------------------
@@ -6859,6 +6876,7 @@ async function loadAnnouncements() {
       <strong dir="auto">${escapeHtml(a.title)}</strong>
       <div class="rmeta">Sent by: ${escapeHtml(a.supervisorName)} \u00b7 ${new Date(a.createdAt).toLocaleString()}</div>
       <div class="rcontent" dir="auto">${escapeHtml(a.content)}</div>
+      ${window.AnnouncementFiles ? AnnouncementFiles.listHtml(a) : ""}
     </li>`)
     .join("");
 }
