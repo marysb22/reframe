@@ -33,7 +33,7 @@
   const DEFAULT_PERIOD = 14;
 
   let mine = { loans: [], today: null, canManage: false, enabled: false };
-  const staff = { status: "active", q: "", timer: null, rows: [], overdueCount: 0 };
+  const staff = { status: "active", q: "", view: "book", page: 1, openKeys: new Set(), timer: null, rows: [], counts: null, truncated: false, overdueCount: 0 };
 
   // ------------------------------------------------------------------ helpers
 
@@ -168,13 +168,54 @@
       .lln-history .lln-mine-list { padding: 10px 0 0; }
       .lln-empty-mine { padding: 18px 14px; color: var(--muted); font-size: 12.5px; text-align: center; }
 
-      .lln-count-danger { background: var(--danger-bg); color: var(--danger); }
       .lln-head-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
       .lln-table tr.overdue td:first-child { box-shadow: inset 3px 0 0 var(--danger); }
       [dir="rtl"] .lln-table tr.overdue td:first-child { box-shadow: inset -3px 0 0 var(--danger); }
       .lln-late { color: var(--danger); font-weight: 600; }
       #llnStaffBody { overflow-x: auto; }
       .lln-btn-icon { padding: 6px 9px; }
+
+      .lln-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; padding: 12px 14px 0; }
+      .lln-stat { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; cursor: pointer; text-align: start; }
+      .lln-stat:hover { border-color: var(--primary); }
+      .lln-stat:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+      .lln-stat[aria-pressed="true"] { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); background: var(--surface-2, #f2f4f3); }
+      .lln-stat-n { font-size: 20px; font-weight: 700; line-height: 1.1; }
+      .lln-stat-l { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; }
+      .lln-stat-l .lln-ar { font-size: 11px; margin: 0; }
+      .lln-stat.danger .lln-stat-n { color: var(--danger); }
+      .lln-stat.danger { border-color: var(--danger); }
+      .lln-stat.warn .lln-stat-n { color: var(--warning); }
+      .lln-toolbar { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 12px 14px; border-bottom: 1px solid var(--border-soft, #eef2f1); }
+      .lln-toolbar .lda-search { flex: 1 1 240px; max-width: 360px; }
+      .lln-groups { display: flex; flex-direction: column; }
+      .lln-group { border-bottom: 1px solid var(--border-soft, #eef2f1); }
+      .lln-group:last-child { border-bottom: 0; }
+      .lln-group > summary { list-style: none; display: flex; align-items: center; gap: 10px; padding: 11px 14px; cursor: pointer; }
+      .lln-group > summary::-webkit-details-marker { display: none; }
+      .lln-group > summary:hover { background: var(--surface-2, #f2f4f3); }
+      .lln-group > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+      .lln-group.has-overdue > summary { box-shadow: inset 3px 0 0 var(--danger); }
+      [dir="rtl"] .lln-group.has-overdue > summary { box-shadow: inset -3px 0 0 var(--danger); }
+      .lln-chev { font-size: 11px; color: var(--muted); transition: transform .15s; flex: none; }
+      [dir="rtl"] .lln-chev { transform: rotate(180deg); }
+      .lln-group[open] > summary .lln-chev { transform: rotate(90deg); }
+      .lln-group-name { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; font-size: 13px; }
+      .lln-inline-sub { display: block; color: var(--muted); font-size: 11.5px; margin-top: 1px; overflow-wrap: anywhere; }
+      .lln-chips { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; flex: none; max-width: 60%; }
+      .lln-chip { padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: var(--surface-2, #f2f4f3); color: var(--text); white-space: nowrap; }
+      .lln-chip.danger { background: var(--danger-bg); color: var(--danger); }
+      .lln-chip.warn { background: var(--warning-bg); color: var(--warning); }
+      .lln-chip.muted { font-weight: 500; color: var(--muted); }
+      .lln-group-body { padding: 0 0 6px; background: var(--surface); }
+      .lln-group-body .lln-table th, .lln-group-body .lln-table td { padding-top: 7px; padding-bottom: 7px; }
+      .lln-group-body .lln-table td:first-child, .lln-group-body .lln-table th:first-child { padding-inline-start: 38px; }
+      .lln-table td { vertical-align: middle; }
+      .lln-nowrap { white-space: nowrap; }
+      .lln-pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border-soft, #eef2f1); font-size: 12.5px; color: var(--muted); }
+      .lln-pager .lda-btn[disabled] { opacity: .45; cursor: default; }
+      .lln-pager-n { color: var(--text); font-weight: 600; }
+      .lln-trunc { padding: 8px 14px 12px; }
 
       .lln-dialog { max-width: 520px; }
       .lln-field { margin-top: 12px; }
@@ -187,11 +228,36 @@
       .lln-due-preview strong { color: var(--text); }
       .lln-quick { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
       .lln-err { color: var(--danger); font-size: 12px; margin-top: 8px; min-height: 1em; }
+      .lln-dialog input[type="text"] { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font: inherit; font-size: 13px; background: var(--surface); color: var(--text); }
+      .lln-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+      .lln-label-row label { margin: 0; }
+      .lln-book-pane { margin-top: 8px; }
+      .lln-book-pane .lln-row2 { margin-top: 8px; }
+      .lln-people-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+      .lln-people-actions { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+      .lln-pick-count { margin-inline-start: auto; font-size: 12px; font-weight: 600; color: var(--muted); }
+      .lln-pick-count.has { color: var(--primary); }
+      .lln-people { margin-top: 6px; border: 1px solid var(--border); border-radius: 8px; max-height: 240px; overflow: auto; padding: 4px; }
+      .lln-person { display: flex !important; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 6px; cursor: pointer; font-size: 13px !important; font-weight: 400 !important; margin: 0 !important; }
+      .lln-person:hover { background: var(--surface-2, #f2f4f3); }
+      .lln-person input { margin: 0; flex: none; width: 16px; height: 16px; accent-color: var(--primary); }
+      .lln-person .lln-person-name { font-weight: 600; }
+      .lln-person .lda-sub { margin: 0; }
+      .lln-people-empty { padding: 12px; font-size: 12.5px; color: var(--muted); text-align: center; }
 
       @media (max-width: 720px) {
         .lln-mine-list { grid-template-columns: 1fr; padding: 12px; }
         .lln-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .lln-row2 { grid-template-columns: 1fr; }
+        .lln-people-tools { grid-template-columns: 1fr; }
+        .lln-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 10px 12px 0; }
+        .lln-stat { padding: 8px 10px; }
+        .lln-stat-n { font-size: 17px; }
+        .lln-toolbar .lda-search { max-width: none; }
+        .lln-group > summary { flex-wrap: wrap; }
+        .lln-chips { max-width: none; justify-content: flex-start; padding-inline-start: 21px; }
+        .lln-group-body .lln-table td:first-child { padding-inline-start: 0; }
+        .lln-pager { justify-content: center; flex-wrap: wrap; }
         .lln-table tr.overdue { box-shadow: inset 3px 0 0 var(--danger); }
         .lln-table tr.overdue td:first-child { box-shadow: none; }
       }`;
@@ -254,7 +320,7 @@
               <div class="lln-title">${esc(l.title)}</div>
               ${l.author ? `<div class="lln-meta">${esc(l.author)}</div>` : ""}
               ${l.category ? `<span class="lln-cat">${esc(l.category)}</span>` : ""}
-              ${l.bookAvailable ? "" : `<div class="lln-meta">No longer in the Library catalogue</div>`}
+              ${l.bookAvailable ? "" : `<div class="lln-meta">Not in the Library catalogue</div>`}
             </div>
             ${pillHtml(l)}
           </div>
@@ -310,35 +376,224 @@
       </div>`;
   }
 
-  function staffRowHtml(l) {
+  // ------------------------------------------------------------ staff panel
+  //
+  // Built for many loans (a whole group reading one book, or 20 people with
+  // 20 books): the numbers on top double as filters, loans are grouped by
+  // book or by person (one compact line per group, opened on demand) or
+  // shown as one compact list, and long lists go page by page.
+
+  const PAGE_SIZE = 15;
+  const VIEWS = { book: "By book", person: "By person", list: "List" };
+  const FILTERS = [
+    { key: "active", en: "On loan", ar: "مُعارة" },
+    { key: "due_soon", en: "Due soon", ar: "موعدها قريب" },
+    { key: "overdue", en: "Overdue", ar: "متأخرة" },
+    { key: "returned", en: "Returned", ar: "رجعت" },
+    { key: "all", en: "All", ar: "الكل" },
+  ];
+
+  function filterCount(counts, key) {
+    if (!counts) return 0;
+    if (key === "all") return (counts.active || 0) + (counts.returned || 0);
+    if (key === "due_soon") return counts.dueSoon || 0;
+    return counts[key] || 0;
+  }
+
+  // One group per book (a book from the Library by its id, a typed-in book
+  // by its title and author) or per person. Groups with late books first,
+  // then the nearest return date, then by name.
+  function groupLoans(loans, view) {
+    const map = new Map();
+    for (const l of loans) {
+      let key, title, sub;
+      if (view === "person") {
+        key = l.borrowerId != null ? `p${l.borrowerId}` : `pn:${String(l.borrowerName || "").toLowerCase()}`;
+        title = l.borrowerName;
+        sub = [l.borrowerRoleLabel, l.groupName].filter(Boolean).join(" · ");
+      } else {
+        key = l.bookId ? `b${l.bookId}` : `bt:${String(l.title || "").toLowerCase()}|${String(l.author || "").toLowerCase()}`;
+        title = l.title;
+        sub = [l.author, l.category].filter(Boolean).join(" · ") + (l.bookAvailable ? "" : `${l.author || l.category ? " · " : ""}not in the Library`);
+      }
+      if (!map.has(key)) map.set(key, { key, title, sub, loans: [], open: 0, overdue: 0, dueSoon: 0, nextDue: null });
+      const g = map.get(key);
+      g.loans.push(l);
+      if (l.status !== "returned") {
+        g.open++;
+        if (!g.nextDue || l.dueOn < g.nextDue) g.nextDue = l.dueOn;
+      }
+      if (l.status === "overdue") g.overdue++;
+      if (l.status === "due_soon") g.dueSoon++;
+    }
+    return [...map.values()].sort(
+      (a, b) =>
+        (b.overdue > 0) - (a.overdue > 0) ||
+        String(a.nextDue || "9999").localeCompare(String(b.nextDue || "9999")) ||
+        String(a.title || "").localeCompare(String(b.title || ""))
+    );
+  }
+
+  function paginate(items, page, size) {
+    const total = items.length;
+    const pages = Math.max(1, Math.ceil(total / size));
+    const p = Math.min(Math.max(1, page || 1), pages);
+    const start = (p - 1) * size;
+    return { items: items.slice(start, start + size), page: p, pages, total, from: total ? start + 1 : 0, to: Math.min(start + size, total) };
+  }
+
+  function statsHtml(counts, status) {
+    return `
+      <div class="lln-stats" role="group" aria-label="Show borrowings">
+        ${FILTERS.map((f) => {
+          const n = filterCount(counts, f.key);
+          const tone = f.key === "overdue" && n ? " danger" : f.key === "due_soon" && n ? " warn" : "";
+          return `<button type="button" class="lln-stat${tone}" data-lln-filter="${f.key}" aria-pressed="${status === f.key}">
+            <span class="lln-stat-n">${n}</span>
+            <span class="lln-stat-l">${esc(f.en)}<span class="lln-ar" lang="ar" dir="rtl">${esc(f.ar)}</span></span>
+          </button>`;
+        }).join("")}
+      </div>`;
+  }
+
+  function actionsHtml(l) {
+    if (l.status === "returned") return "";
+    const id = Number(l.id);
+    return `<div class="lda-row-actions">
+      <button type="button" class="lda-btn accept" data-lln-act="return" data-id="${id}"><i class="fa fa-rotate-left" aria-hidden="true"></i> Returned</button>
+      <button type="button" class="lda-btn lln-btn-icon" data-lln-act="extend" data-id="${id}" title="Extend" aria-label="Extend this borrowing"><i class="fa fa-calendar-plus" aria-hidden="true"></i></button>
+      <button type="button" class="lda-btn reject lln-btn-icon" data-lln-act="remove" data-id="${id}" title="Remove (recorded by mistake)" aria-label="Remove this borrowing"><i class="fa fa-trash" aria-hidden="true"></i></button>
+    </div>`;
+  }
+
+  // One compact line per loan. view decides the first column: the person
+  // (inside a book's group), the book (inside a person's group), or both.
+  function staffRowHtml(l, view) {
     const d = statusDetail(l);
     const open = l.status !== "returned";
+    const person = `<span class="lda-strong">${esc(l.borrowerName)}</span><span class="lln-inline-sub">${esc(l.borrowerRoleLabel)}${l.groupName ? ` · ${esc(l.groupName)}` : ""}</span>`;
+    const bookSub = [l.author, l.category].filter(Boolean).join(" · ") + (l.bookAvailable ? "" : `${l.author || l.category ? " · " : ""}not in the Library`);
+    const book = `<span class="lda-strong">${esc(l.title)}</span>${bookSub ? `<span class="lln-inline-sub">${esc(bookSub)}</span>` : ""}`;
+    const note = l.note ? `<div class="lda-sub"><i class="fa fa-note-sticky" aria-hidden="true"></i> ${esc(l.note)}</div>` : "";
+    const first =
+      view === "book" ? `<td data-label="Borrower">${person}${note}</td>`
+      : view === "person" ? `<td data-label="Book">${book}${note}</td>`
+      : `<td data-label="Borrower">${person}</td><td data-label="Book">${book}${note}</td>`;
+    const extra = [
+      l.renewals ? `extended ${l.renewals === 1 ? "once" : `${l.renewals}×`}` : "",
+      !open && l.returnedByName ? `by ${esc(l.returnedByName)}` : "",
+    ].filter(Boolean).join(" · ");
     return `
       <tr data-lln-row="${Number(l.id)}" class="${esc(l.status)}">
-        <td data-label="Borrower"><div class="lda-strong">${esc(l.borrowerName)}</div><div class="lda-sub">${esc(l.borrowerRoleLabel)}${l.groupName ? ` · ${esc(l.groupName)}` : ""}</div></td>
-        <td data-label="Book"><div class="lda-strong">${esc(l.title)}</div><div class="lda-sub">${esc([l.author, l.category].filter(Boolean).join(" · "))}${l.bookAvailable ? "" : `${l.author || l.category ? " · " : ""}removed from the Library`}</div>${l.note ? `<div class="lda-sub"><i class="fa fa-note-sticky" aria-hidden="true"></i> ${esc(l.note)}</div>` : ""}</td>
-        <td data-label="Borrowed"><div>${esc(fmtDay(l.issuedOn))}</div><div class="lda-sub">${esc(daysEn(l.loanDays))} · by ${esc(l.issuedByName)}</div></td>
-        <td data-label="${open ? "Return by" : "Returned"}"><div class="${l.status === "overdue" ? "lln-late" : ""}">${esc(fmtDay(open ? l.dueOn : l.returnedOn))}</div><div class="lda-sub">${esc(d.en)}${l.renewals ? ` · extended ${l.renewals === 1 ? "once" : `${l.renewals}×`}` : ""}${!open && l.returnedByName ? ` · by ${esc(l.returnedByName)}` : ""}</div></td>
+        ${first}
+        <td data-label="Borrowed" class="lln-nowrap" title="${esc(daysEn(l.loanDays))} · recorded by ${esc(l.issuedByName)}">${esc(fmtDay(l.issuedOn))}</td>
+        <td data-label="${open ? "Return by" : "Returned"}"><span class="lln-nowrap ${l.status === "overdue" ? "lln-late" : ""}">${esc(fmtDay(open ? l.dueOn : l.returnedOn))}</span><span class="lln-inline-sub">${esc(d.en)}${extra ? ` · ${extra}` : ""}</span></td>
         <td data-label="Status">${pillHtml(l)}</td>
-        <td>${open ? `<div class="lda-row-actions">
-          <button type="button" class="lda-btn accept" data-lln-act="return" data-id="${Number(l.id)}"><i class="fa fa-rotate-left" aria-hidden="true"></i> Returned</button>
-          <button type="button" class="lda-btn" data-lln-act="extend" data-id="${Number(l.id)}"><i class="fa fa-calendar-plus" aria-hidden="true"></i> Extend</button>
-          <button type="button" class="lda-btn reject lln-btn-icon" data-lln-act="remove" data-id="${Number(l.id)}" title="Remove (recorded by mistake)" aria-label="Remove this borrowing"><i class="fa fa-trash" aria-hidden="true"></i></button>
-        </div>` : ""}</td>
+        <td>${actionsHtml(l)}</td>
       </tr>`;
   }
 
-  function setOverdueCount(n) {
-    staff.overdueCount = n;
-    const count = document.getElementById("llnOverdueCount");
-    if (count) {
-      count.textContent = String(n);
-      count.classList.toggle("zero", n === 0);
-      count.classList.toggle("lln-count-danger", n > 0);
-      count.title = `${booksEn(n)} overdue`;
+  function tableHtml(loans, view) {
+    const sr = `<span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);">Actions</span>`;
+    const firstTh = view === "book" ? "<th>Borrower</th>" : view === "person" ? "<th>Book</th>" : "<th>Borrower</th><th>Book</th>";
+    const ret = loans.length && loans.every((l) => l.status === "returned") ? "Returned" : "Return by";
+    return `
+      <table class="lda-table lln-table">
+        <thead><tr>${firstTh}<th>Borrowed</th><th>${ret}</th><th>Status</th><th>${sr}</th></tr></thead>
+        <tbody>${loans.map((l) => staffRowHtml(l, view)).join("")}</tbody>
+      </table>`;
+  }
+
+  function groupHtml(g, view, isOpen) {
+    const chips = [];
+    chips.push(view === "person"
+      ? `<span class="lln-chip">${esc(booksEn(g.loans.length))}</span>`
+      : `<span class="lln-chip">${esc(peopleEn(g.loans.length))}</span>`);
+    if (g.overdue) chips.push(`<span class="lln-chip danger">${g.overdue} overdue</span>`);
+    if (g.dueSoon) chips.push(`<span class="lln-chip warn">${g.dueSoon} due soon</span>`);
+    if (g.nextDue) chips.push(`<span class="lln-chip muted">Next return ${esc(fmtDay(g.nextDue))}</span>`);
+    return `
+      <details class="lln-group${g.overdue ? " has-overdue" : ""}" data-lln-group="${esc(g.key)}"${isOpen ? " open" : ""}>
+        <summary>
+          <i class="fa fa-chevron-right lln-chev" aria-hidden="true"></i>
+          <span class="lln-group-name"><span class="lda-strong">${esc(g.title)}</span>${g.sub ? `<span class="lln-inline-sub">${esc(g.sub)}</span>` : ""}</span>
+          <span class="lln-chips">${chips.join("")}</span>
+        </summary>
+        <div class="lln-group-body">${tableHtml(g.loans, view)}</div>
+      </details>`;
+  }
+
+  function pagerHtml(p, noun) {
+    if (p.pages <= 1) return "";
+    return `
+      <div class="lln-pager">
+        <span>${p.from}–${p.to} of ${p.total} ${esc(noun)}</span>
+        <button type="button" class="lda-btn" data-lln-page="${p.page - 1}"${p.page <= 1 ? " disabled" : ""} aria-label="Previous page"><i class="fa fa-chevron-left" aria-hidden="true"></i></button>
+        <span class="lln-pager-n">Page ${p.page} of ${p.pages}</span>
+        <button type="button" class="lda-btn" data-lln-page="${p.page + 1}"${p.page >= p.pages ? " disabled" : ""} aria-label="Next page"><i class="fa fa-chevron-right" aria-hidden="true"></i></button>
+      </div>`;
+  }
+
+  const EMPTY = {
+    active: "No books are on loan right now.",
+    due_soon: "No books are due back in the next 2 days.",
+    overdue: "No overdue borrowings.",
+    returned: "No returned borrowings yet.",
+    all: "No borrowings recorded yet.",
+  };
+
+  // The whole list body for the current filter, view and page.
+  function staffBodyHtml(loans, opts) {
+    const { view, page, status, q, openKeys, truncated } = opts;
+    if (!loans.length) return { html: `<div class="lda-empty">${esc(q ? "No borrowings match your search." : EMPTY[status] || EMPTY.all)}</div>`, page: 1 };
+    let html;
+    let p;
+    if (view === "list") {
+      p = paginate(loans, page, PAGE_SIZE);
+      html = tableHtml(p.items, "list") + pagerHtml(p, "borrowings");
+    } else {
+      const groups = groupLoans(loans, view);
+      p = paginate(groups, page, PAGE_SIZE);
+      // A search, the Overdue filter or a single group: open them all.
+      const openAll = !!q || status === "overdue" || groups.length === 1;
+      html = `<div class="lln-groups">${p.items.map((g) => groupHtml(g, view, openAll || (openKeys && openKeys.has(g.key)))).join("")}</div>`
+        + pagerHtml(p, view === "person" ? (p.total === 1 ? "person" : "people") : p.total === 1 ? "book" : "books");
     }
-    const slot = document.getElementById("llnStaffAlertSlot");
-    if (slot) slot.innerHTML = staffAlertHtml();
+    if (truncated) html += `<div class="lda-hint lln-trunc">Showing the newest ${loans.length}. Search or pick a filter to see the rest.</div>`;
+    return { html, page: p.page };
+  }
+
+  function setCounts(counts) {
+    staff.counts = counts || { active: 0, dueSoon: 0, overdue: 0, returned: 0 };
+    staff.overdueCount = staff.counts.overdue || 0;
+    const slot = document.getElementById("llnStatsSlot");
+    if (slot) slot.innerHTML = statsHtml(staff.counts, staff.status);
+    const alertSlot = document.getElementById("llnStaffAlertSlot");
+    if (alertSlot) alertSlot.innerHTML = staffAlertHtml();
+  }
+
+  function drawStaffBody() {
+    const body = document.getElementById("llnStaffBody");
+    if (!body) return;
+    const out = staffBodyHtml(staff.rows, staff);
+    staff.page = out.page;
+    body.innerHTML = out.html;
+  }
+
+  // Where a loan sits (its page and group) so a notification click or a new
+  // recording can show it.
+  function revealLoan(id) {
+    const l = staff.rows.find((x) => Number(x.id) === Number(id));
+    if (!l) return;
+    if (staff.view === "list") {
+      staff.page = Math.floor(staff.rows.indexOf(l) / PAGE_SIZE) + 1;
+      return;
+    }
+    const groups = groupLoans(staff.rows, staff.view);
+    const gi = groups.findIndex((g) => g.loans.includes(l));
+    if (gi < 0) return;
+    staff.page = Math.floor(gi / PAGE_SIZE) + 1;
+    staff.openKeys.add(groups[gi].key);
   }
 
   async function refreshStaff(flashId) {
@@ -351,23 +606,11 @@
       body.innerHTML = `<div class="lda-empty">Couldn't load borrowings.</div>`;
       return;
     }
-    staff.rows = data.loans;
-    setOverdueCount(data.overdueCount || 0);
-    if (!staff.rows.length) {
-      const empty = {
-        active: "No books are on loan right now.",
-        overdue: "No overdue borrowings.",
-        returned: "No returned borrowings yet.",
-        all: "No borrowings recorded yet.",
-      };
-      body.innerHTML = `<div class="lda-empty">${esc(staff.q ? "No borrowings match your search." : empty[staff.status] || empty.all)}</div>`;
-    } else {
-      body.innerHTML = `
-        <table class="lda-table lln-table">
-          <thead><tr><th>Borrower</th><th>Book</th><th>Borrowed</th><th>${staff.status === "returned" ? "Returned" : "Return by"}</th><th>Status</th><th><span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);">Actions</span></th></tr></thead>
-          <tbody>${staff.rows.map(staffRowHtml).join("")}</tbody>
-        </table>`;
-    }
+    staff.rows = Array.isArray(data.loans) ? data.loans : [];
+    staff.truncated = data.truncated === true;
+    setCounts(data.counts || { active: 0, dueSoon: 0, overdue: data.overdueCount || 0, returned: 0 });
+    if (flashId) revealLoan(flashId);
+    drawStaffBody();
     if (flashId) {
       const row = body.querySelector(`[data-lln-row="${Number(flashId)}"]`);
       if (row) {
@@ -379,6 +622,7 @@
 
   function setStaffFilter(status) {
     staff.status = status;
+    staff.page = 1;
     const h = host();
     if (h) h.querySelectorAll("[data-lln-filter]").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.llnFilter === status)));
   }
@@ -388,17 +632,16 @@
       <div id="llnStaffAlertSlot">${staffAlertHtml()}</div>
       <section class="lda-panel" aria-labelledby="llnStaffTitle" id="llnStaff">
         <div class="lda-panel-head">
-          <div class="lda-panel-title" id="llnStaffTitle"><i class="fa fa-book-open-reader" aria-hidden="true" style="color:var(--primary);"></i>Borrowings <span class="lln-ar" lang="ar" dir="rtl" style="display:inline;margin:0;">الاستعارات</span>
-            <span class="lda-count zero" id="llnOverdueCount" title="overdue">0</span></div>
+          <div class="lda-panel-title" id="llnStaffTitle"><i class="fa fa-book-open-reader" aria-hidden="true" style="color:var(--primary);"></i>Borrowings <span class="lln-ar" lang="ar" dir="rtl" style="display:inline;margin:0;">الاستعارات</span></div>
           <div class="lln-head-actions">
-            <div class="lda-seg" role="group" aria-label="Filter borrowings">
-              <button type="button" data-lln-filter="active" aria-pressed="${staff.status === "active"}">On loan</button>
-              <button type="button" data-lln-filter="overdue" aria-pressed="${staff.status === "overdue"}">Overdue</button>
-              <button type="button" data-lln-filter="returned" aria-pressed="${staff.status === "returned"}">Returned</button>
-              <button type="button" data-lln-filter="all" aria-pressed="${staff.status === "all"}">All</button>
-            </div>
-            <input type="search" class="lda-search" id="llnSearch" placeholder="Search person, book or group" aria-label="Search borrowings" value="${esc(staff.q)}">
             <button type="button" class="lda-btn accept" data-lln-record><i class="fa fa-plus" aria-hidden="true"></i> Record borrowing</button>
+          </div>
+        </div>
+        <div id="llnStatsSlot">${statsHtml(staff.counts, staff.status)}</div>
+        <div class="lln-toolbar">
+          <input type="search" class="lda-search" id="llnSearch" placeholder="Search person, book or group" aria-label="Search borrowings" value="${esc(staff.q)}">
+          <div class="lda-seg" role="group" aria-label="Arrange borrowings">
+            ${Object.entries(VIEWS).map(([k, label]) => `<button type="button" data-lln-view="${k}" aria-pressed="${staff.view === k}">${esc(label)}</button>`).join("")}
           </div>
         </div>
         <div id="llnStaffBody"><div class="lda-empty">Loading...</div></div>
@@ -467,36 +710,125 @@
     });
   }
 
+  // ---- record dialog helpers (pure; covered by tests/library-loans-ui.test.js)
+
+  const NO_GROUP = "__none__";
+
+  // The groups present in the borrower list, for the "Group" filter.
+  function groupChoices(people) {
+    const names = new Map();
+    let noGroup = false;
+    for (const p of people) {
+      if (p.groupName) { if (!names.has(p.groupName.toLowerCase())) names.set(p.groupName.toLowerCase(), p.groupName); }
+      else noGroup = true;
+    }
+    const out = [...names.values()].sort((a, b) => a.localeCompare(b)).map((n) => ({ value: n, label: n }));
+    if (noGroup) out.push({ value: NO_GROUP, label: "No group" });
+    return out;
+  }
+
+  // Search by name or group, then keep one group ("" = every group).
+  function filterPeople(people, q, group) {
+    const needle = String(q || "").trim().toLowerCase();
+    return people.filter((p) => {
+      if (group === NO_GROUP && p.groupName) return false;
+      if (group && group !== NO_GROUP && String(p.groupName || "").toLowerCase() !== group.toLowerCase()) return false;
+      return !needle || `${p.name} ${p.groupName || ""} ${p.roleLabel || ""}`.toLowerCase().includes(needle);
+    });
+  }
+
+  function personRowHtml(p, checked) {
+    return `
+      <label class="lln-person">
+        <input type="checkbox" value="${Number(p.id)}" data-lln-person${checked ? " checked" : ""}>
+        <span><span class="lln-person-name">${esc(p.name)}</span>
+        <span class="lda-sub">${esc(p.roleLabel)}${p.groupName ? ` · ${esc(p.groupName)}` : ""}</span></span>
+      </label>`;
+  }
+
+  function peopleEn(n) {
+    return `${n} ${n === 1 ? "person" : "people"}`;
+  }
+
+  // The toast after recording: who got it, and who was skipped because they
+  // already had this book out.
+  function recordedMessage(loans, skipped, title) {
+    const due = loans.length ? fmtDay(loans[0].dueOn) : "";
+    const who = loans.length === 1 ? loans[0].borrowerName : peopleEn(loans.length);
+    let msg = `Recorded: ${who} borrowed “${title}” until ${due}.`;
+    if (skipped && skipped.length) {
+      const names = skipped.slice(0, 5).map((x) => x.name).join(", ");
+      msg += ` Skipped ${skipped.length === 1 ? "" : `${skipped.length} `}(already on loan): ${names}${skipped.length > 5 ? ", …" : ""}.`;
+    }
+    return msg;
+  }
+
   async function openRecordDialog() {
     const books = (typeof libraryBooksRaw !== "undefined" && Array.isArray(libraryBooksRaw) ? libraryBooksRaw : [])
+      .filter((b) => b && b.id)
       .slice()
       .sort((a, b) => String(a.title || "").localeCompare(String(b.title || "")));
-    if (!books.length) {
-      toast("Add a book to the Library first.", "info");
-      return;
-    }
     const people = await apiRequest("/library/loans/borrowers");
     if (!people) return;
     if (!people.borrowers.length) {
       toast("There is nobody you can record a borrowing for yet.", "info");
       return;
     }
+    const everyone = people.borrowers;
+    const groups = groupChoices(everyone);
+    const categories = [...new Set(books.map((b) => String(b.category || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
     const today = mine.today;
+    const picked = new Set();
+    let source = books.length ? "library" : "manual";
     const bookOpt = (b) => `<option value="${Number(b.id)}">${esc(b.title)}${b.author ? ` — ${esc(b.author)}` : ""}</option>`;
-    const personOpt = (p) => `<option value="${Number(p.id)}">${esc(p.name)} · ${esc(p.roleLabel)}${p.groupName ? ` · ${esc(p.groupName)}` : ""}</option>`;
     const saved = await openDialog({
       title: "Record a borrowing",
       okLabel: "Record borrowing",
       bodyHtml: `
         <div class="lln-field">
-          <label for="llnBookFilter">Book</label>
-          <input type="search" id="llnBookFilter" placeholder="Search title or author" autocomplete="off">
-          <select id="llnBook" size="5" aria-label="Book">${books.map(bookOpt).join("")}</select>
+          <div class="lln-label-row">
+            <label>Book</label>
+            <div class="lda-seg" role="group" aria-label="Where the book is">
+              <button type="button" data-lln-src="library" aria-pressed="${source === "library"}"${books.length ? "" : " disabled title=\"The Library has no books yet\""}>From the Library</button>
+              <button type="button" data-lln-src="manual" aria-pressed="${source === "manual"}">Not in the Library</button>
+            </div>
+          </div>
+          <div class="lln-book-pane" id="llnLibraryPane"${source === "library" ? "" : " hidden"}>
+            <input type="search" id="llnBookFilter" placeholder="Search title or author" autocomplete="off" aria-label="Search the Library">
+            <select id="llnBook" size="5" aria-label="Book">${books.map(bookOpt).join("")}</select>
+          </div>
+          <div class="lln-book-pane" id="llnManualPane"${source === "manual" ? "" : " hidden"}>
+            <label for="llnBookTitle">Title</label>
+            <input type="text" id="llnBookTitle" maxlength="255" autocomplete="off" placeholder="The book's title">
+            <div class="lln-row2">
+              <div>
+                <label for="llnBookAuthor">Author (optional)</label>
+                <input type="text" id="llnBookAuthor" maxlength="255" autocomplete="off">
+              </div>
+              <div>
+                <label for="llnBookCategory">Category (optional)</label>
+                <input type="text" id="llnBookCategory" maxlength="100" autocomplete="off" list="llnCategoryList">
+                <datalist id="llnCategoryList">${categories.map((c) => `<option value="${esc(c)}"></option>`).join("")}</datalist>
+              </div>
+            </div>
+            <div class="lda-hint">For a book that isn't in the Library. It isn't added to the Library.</div>
+          </div>
         </div>
         <div class="lln-field">
-          <label for="llnPersonFilter">Borrowed by</label>
-          <input type="search" id="llnPersonFilter" placeholder="Search name" autocomplete="off">
-          <select id="llnPerson" size="5" aria-label="Borrowed by">${people.borrowers.map(personOpt).join("")}</select>
+          <label>Borrowed by</label>
+          <div class="lln-people-tools">
+            <input type="search" id="llnPersonFilter" placeholder="Search name" autocomplete="off" aria-label="Search people">
+            <select id="llnGroupFilter" aria-label="Group">
+              <option value="">All groups</option>
+              ${groups.map((g) => `<option value="${esc(g.value)}">${esc(g.label)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="lln-people-actions">
+            <button type="button" class="lda-btn" data-lln-pick="shown"><i class="fa fa-check-double" aria-hidden="true"></i> Select all shown</button>
+            <button type="button" class="lda-btn" data-lln-pick="clear">Clear</button>
+            <span class="lln-pick-count" id="llnPickCount" aria-live="polite">0 selected</span>
+          </div>
+          <div class="lln-people" id="llnPeople" role="group" aria-label="People borrowing the book"></div>
         </div>
         <div class="lln-field lln-row2">
           <div>
@@ -519,23 +851,62 @@
         <div class="lln-field">
           <label for="llnNote">Note (optional)</label>
           <textarea id="llnNote" maxlength="500" placeholder="e.g. hard copy, condition, copy number"></textarea>
-          <div class="lda-hint">The borrower sees this note in My Borrowings.</div>
+          <div class="lda-hint">Each borrower sees this note in My Borrowings.</div>
         </div>`,
       onOpen(o) {
         const $ = (id) => o.querySelector("#" + id);
-        const wireFilter = (input, select, list, render) => {
-          input.addEventListener("input", () => {
-            const q = input.value.trim().toLowerCase();
-            const keep = select.value;
-            const matches = list.filter((x) => !q || render.text(x).toLowerCase().includes(q));
-            select.innerHTML = matches.map(render.opt).join("");
-            if (matches.some((x) => String(x.id) === keep)) select.value = keep;
-            else if (matches.length === 1) select.value = String(matches[0].id);
-          });
+
+        // Book: from the Library, or typed in.
+        const setSource = (src) => {
+          source = src;
+          o.querySelectorAll("[data-lln-src]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.llnSrc === src)));
+          $("llnLibraryPane").hidden = src !== "library";
+          $("llnManualPane").hidden = src !== "manual";
+          (src === "library" ? $("llnBookFilter") : $("llnBookTitle")).focus();
         };
-        wireFilter($("llnBookFilter"), $("llnBook"), books, { opt: bookOpt, text: (b) => `${b.title || ""} ${b.author || ""}` });
-        wireFilter($("llnPersonFilter"), $("llnPerson"), people.borrowers, { opt: personOpt, text: (p) => `${p.name} ${p.groupName || ""}` });
-        const preview = () => {
+        o.querySelectorAll("[data-lln-src]").forEach((b) => b.addEventListener("click", () => { if (!b.disabled) setSource(b.dataset.llnSrc); }));
+        $("llnBookFilter").addEventListener("input", () => {
+          const q = $("llnBookFilter").value.trim().toLowerCase();
+          const keep = $("llnBook").value;
+          const matches = books.filter((b) => !q || `${b.title || ""} ${b.author || ""}`.toLowerCase().includes(q));
+          $("llnBook").innerHTML = matches.map(bookOpt).join("");
+          if (matches.some((b) => String(b.id) === keep)) $("llnBook").value = keep;
+          else if (matches.length === 1) $("llnBook").value = String(matches[0].id);
+        });
+
+        // People: several at once. What's ticked stays ticked while the
+        // search or the group changes.
+        const shown = () => filterPeople(everyone, $("llnPersonFilter").value, $("llnGroupFilter").value);
+        const renderCount = () => {
+          const c = $("llnPickCount");
+          c.textContent = `${picked.size} selected`;
+          c.classList.toggle("has", picked.size > 0);
+          preview();
+        };
+        const renderPeople = () => {
+          const list = shown();
+          $("llnPeople").innerHTML = list.length
+            ? list.map((p) => personRowHtml(p, picked.has(p.id))).join("")
+            : `<div class="lln-people-empty">Nobody matches.</div>`;
+        };
+        $("llnPeople").addEventListener("change", (e) => {
+          const box = e.target.closest && e.target.closest("[data-lln-person]");
+          if (!box) return;
+          const id = Number(box.value);
+          if (box.checked) picked.add(id);
+          else picked.delete(id);
+          renderCount();
+        });
+        o.querySelectorAll("[data-lln-pick]").forEach((b) => b.addEventListener("click", () => {
+          if (b.dataset.llnPick === "clear") picked.clear();
+          else shown().forEach((p) => picked.add(p.id));
+          renderPeople();
+          renderCount();
+        }));
+        $("llnPersonFilter").addEventListener("input", renderPeople);
+        $("llnGroupFilter").addEventListener("change", renderPeople);
+
+        function preview() {
           const from = $("llnBorrowedOn").value || today;
           const custom = $("llnPeriod").value === "custom";
           $("llnCustomWrap").hidden = !custom;
@@ -548,35 +919,53 @@
           if (!due) { p.innerHTML = "Choose the return date."; return; }
           const n = daysBetween(from, due);
           const left = daysBetween(today, due);
-          p.innerHTML = `Return by <strong>${esc(fmtDay(due, true))}</strong> · ${esc(daysEn(n))}${left < 0 ? ` · <span class="lln-late">already ${esc(daysEn(-left))} overdue</span>` : ""}`;
-        };
+          p.innerHTML = `Return by <strong>${esc(fmtDay(due, true))}</strong> · ${esc(daysEn(n))}${picked.size > 1 ? ` · for ${esc(peopleEn(picked.size))}` : ""}${left < 0 ? ` · <span class="lln-late">already ${esc(daysEn(-left))} overdue</span>` : ""}`;
+        }
         ["llnBorrowedOn", "llnPeriod", "llnDueOn"].forEach((id) => {
           $(id).addEventListener("change", preview);
           $(id).addEventListener("input", preview);
         });
-        preview();
-        $("llnBookFilter").focus();
+        renderPeople();
+        renderCount();
+        (source === "library" ? $("llnBookFilter") : $("llnBookTitle")).focus();
       },
       async onOk(o, showErr) {
         const $ = (id) => o.querySelector("#" + id);
-        const bookId = Number($("llnBook").value);
-        const borrowerId = Number($("llnPerson").value);
-        if (!bookId) return showErr("Choose the book.");
-        if (!borrowerId) return showErr("Choose who is borrowing it.");
-        const body = { borrowerId, borrowedOn: $("llnBorrowedOn").value || today, note: $("llnNote").value.trim() || undefined };
+        let url;
+        const body = {};
+        let title;
+        if (source === "library") {
+          const bookId = Number($("llnBook").value);
+          if (!bookId) return showErr("Choose the book.");
+          url = `/library/books/${bookId}/loans`;
+          const b = books.find((x) => Number(x.id) === bookId);
+          title = b ? b.title : "";
+        } else {
+          title = $("llnBookTitle").value.trim();
+          if (!title) return showErr("Type the book's title.");
+          url = "/library/loans";
+          body.bookTitle = title;
+          body.bookAuthor = $("llnBookAuthor").value.trim() || undefined;
+          body.bookCategory = $("llnBookCategory").value.trim() || undefined;
+        }
+        if (!picked.size) return showErr("Choose who is borrowing it.");
+        body.borrowerIds = [...picked];
+        body.borrowedOn = $("llnBorrowedOn").value || today;
+        body.note = $("llnNote").value.trim() || undefined;
         if ($("llnPeriod").value === "custom") {
           if (!$("llnDueOn").value) return showErr("Choose the return date.");
           body.dueOn = $("llnDueOn").value;
         } else {
           body.loanDays = Number($("llnPeriod").value);
         }
-        const r = await postJson(`/library/books/${bookId}/loans`, body);
-        return r ? r.loan : null;
+        const r = await postJson(url, body);
+        if (!r) return null;
+        return { loans: r.loans || (r.loan ? [r.loan] : []), skipped: r.skipped || [], title: (r.loan && r.loan.title) || title };
       },
     });
-    if (!saved) return;
-    toast(`Recorded: ${saved.borrowerName} borrowed “${saved.title}” until ${fmtDay(saved.dueOn)}.`, "success");
-    await refreshAll(saved.id);
+    if (!saved || !saved.loans.length) return;
+    toast(recordedMessage(saved.loans, saved.skipped, saved.title), saved.skipped.length ? "info" : "success");
+    await refreshAll(saved.loans[0].id);
   }
 
   function loanSummaryHtml(l) {
@@ -683,17 +1072,12 @@
   }
 
   function wireStaff(h) {
-    h.querySelectorAll("[data-lln-filter]").forEach((b) =>
-      b.addEventListener("click", () => {
-        setStaffFilter(b.dataset.llnFilter);
-        refreshStaff();
-      })
-    );
     const search = h.querySelector("#llnSearch");
     search.addEventListener("input", () => {
       clearTimeout(staff.timer);
       staff.timer = setTimeout(() => {
         staff.q = search.value.trim();
+        staff.page = 1;
         refreshStaff();
       }, 250);
     });
@@ -706,6 +1090,26 @@
       const t = e.target.closest ? e.target : null;
       if (!t) return;
       if (t.closest("[data-lln-record]")) return openRecordDialog();
+      const filter = t.closest("[data-lln-filter]");
+      if (filter) {
+        setStaffFilter(filter.dataset.llnFilter);
+        return refreshStaff();
+      }
+      const view = t.closest("[data-lln-view]");
+      if (view) {
+        staff.view = VIEWS[view.dataset.llnView] ? view.dataset.llnView : "book";
+        staff.page = 1;
+        h.querySelectorAll("[data-lln-view]").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.llnView === staff.view)));
+        return drawStaffBody();
+      }
+      const pageBtn = t.closest("[data-lln-page]");
+      if (pageBtn && !pageBtn.disabled) {
+        staff.page = Number(pageBtn.dataset.llnPage) || 1;
+        drawStaffBody();
+        const p = h.querySelector("#llnStaff");
+        if (p) p.scrollIntoView({ block: "start", behavior: "smooth" });
+        return;
+      }
       if (t.closest("[data-lln-show-overdue]")) {
         setStaffFilter("overdue");
         staff.q = "";
@@ -728,6 +1132,13 @@
       const openBook = t.closest("[data-lln-open]");
       if (openBook && typeof openBookDetails === "function") openBookDetails(Number(openBook.dataset.llnOpen));
     });
+    // Remember which groups are open, so a refresh keeps them open.
+    h.addEventListener("toggle", (e) => {
+      const g = e.target && e.target.dataset && e.target.dataset.llnGroup;
+      if (!g) return;
+      if (e.target.open) staff.openKeys.add(g);
+      else staff.openKeys.delete(g);
+    }, true);
     h.addEventListener("keydown", (e) => {
       const openBook = e.target.closest && e.target.closest("[data-lln-open]");
       if (openBook && (e.key === "Enter" || e.key === " ") && typeof openBookDetails === "function") {
@@ -808,6 +1219,8 @@
     // Pure helpers, exposed for tests/library-loans-ui.test.js only.
     _test: {
       statusDetail, fmtDay, addDays, daysBetween, daysEn, daysAr, booksEn, booksAr, cardHtml, staffRowHtml,
+      groupChoices, filterPeople, personRowHtml, recordedMessage, NO_GROUP,
+      groupLoans, paginate, statsHtml, groupHtml, staffBodyHtml, filterCount, PAGE_SIZE,
       alertHtml(loans) { mine.loans = loans; return alertHtml(); },
       staffAlertHtml(n) { staff.overdueCount = n; return staffAlertHtml(); },
       mineHtml(loans) { mine.loans = loans; return mineHtml(); },

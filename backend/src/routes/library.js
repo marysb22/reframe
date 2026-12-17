@@ -897,7 +897,11 @@ router.get(
   })
 );
 
-// GET /api/library/loans?status=active|overdue|returned|all&q=&ids=1,2
+// The most loans one list returns (newest-first beyond that; a search or a
+// filter narrows it, and the answer says when it was cut).
+const LOANS_LIST_MAX = 1000;
+
+// GET /api/library/loans?status=active|due_soon|overdue|returned|all&q=&ids=1,2
 router.get(
   "/loans",
   asyncRoute(async (req, res, db) => {
@@ -911,33 +915,51 @@ router.get(
     const status = String(req.query.status || "active");
     if (status === "active") clauses.push("l.returned_on IS NULL");
     else if (status === "overdue") { clauses.push("l.returned_on IS NULL AND l.due_on < ?"); params.push(today); }
+    else if (status === "due_soon") {
+      clauses.push("l.returned_on IS NULL AND l.due_on >= ? AND l.due_on <= ?");
+      params.push(today, libraryLoans.addDays(today, libraryLoans.DUE_SOON_DAYS));
+    }
     else if (status === "returned") clauses.push("l.returned_on IS NOT NULL");
     else if (status !== "all") return res.status(400).json({ error: "Unknown status filter" });
     if (req.query.ids) {
       const ids = String(req.query.ids).split(",").map(parseId).filter(Boolean).slice(0, 100);
-      if (!ids.length) return res.json({ loans: [], today, overdueCount: 0 });
+      if (!ids.length) return res.json({ loans: [], today, overdueCount: 0, counts: { active: 0, dueSoon: 0, overdue: 0, returned: 0 }, truncated: false });
       clauses.push("l.id IN (?)");
       params.push(ids);
     }
     const q = String(req.query.q || "").trim().slice(0, 100);
     if (q) {
       const like = `%${q.replace(/[\\%_]/g, (c) => "\\" + c)}%`;
-      clauses.push("(l.borrower_name LIKE ? OR l.book_title LIKE ? OR lm.title LIKE ? OR lm.author LIKE ? OR tg.name LIKE ?)");
-      params.push(like, like, like, like, like);
+      clauses.push("(l.borrower_name LIKE ? OR l.book_title LIKE ? OR l.book_author LIKE ? OR lm.title LIKE ? OR lm.author LIKE ? OR tg.name LIKE ?)");
+      params.push(like, like, like, like, like, like);
     }
     const { rows } = await db.query(
       `${libraryLoans.LOAN_SELECT}
         WHERE ${clauses.join(" AND ")}
         ORDER BY (l.returned_on IS NULL) DESC, CASE WHEN l.returned_on IS NULL THEN l.due_on END ASC,
                  l.returned_on DESC, l.id DESC
-        LIMIT 300`,
+        LIMIT ${LOANS_LIST_MAX + 1}`,
       params
     );
+    const truncated = rows.length > LOANS_LIST_MAX;
+    if (truncated) rows.length = LOANS_LIST_MAX;
+    // The numbers at the top of the panel: everything in the caller's scope,
+    // whatever filter or search is on.
     const { rows: c } = await db.query(
-      `SELECT COUNT(*) AS n FROM library_loans l WHERE ${scope.sql} AND l.returned_on IS NULL AND l.due_on < ?`,
-      [...scope.params, today]
+      `SELECT COALESCE(SUM(l.returned_on IS NULL), 0) AS active,
+              COALESCE(SUM(l.returned_on IS NULL AND l.due_on < ?), 0) AS overdue,
+              COALESCE(SUM(l.returned_on IS NULL AND l.due_on >= ? AND l.due_on <= ?), 0) AS due_soon,
+              COALESCE(SUM(l.returned_on IS NOT NULL), 0) AS returned
+         FROM library_loans l WHERE ${scope.sql}`,
+      [today, today, libraryLoans.addDays(today, libraryLoans.DUE_SOON_DAYS), ...scope.params]
     );
-    res.json({ today, loans: rows.map((r) => libraryLoans.toLoan(r, today)), overdueCount: Number(c[0].n) });
+    const counts = {
+      active: Number(c[0].active),
+      dueSoon: Number(c[0].due_soon),
+      overdue: Number(c[0].overdue),
+      returned: Number(c[0].returned),
+    };
+    res.json({ today, loans: rows.map((r) => libraryLoans.toLoan(r, today)), overdueCount: counts.overdue, counts, truncated });
   })
 );
 
@@ -948,58 +970,124 @@ function cleanNote(v) {
   return { value: s || null };
 }
 
-// POST /api/library/books/:id/loans { borrowerId, borrowedOn?, dueOn | loanDays, note? }
-router.post(
-  "/books/:id/loans",
-  asyncRoute(async (req, res, db) => {
-    if (!(await loansEnabledOr409(res, db))) return;
-    const bookId = parseId(req.params.id);
-    if (!bookId) return res.status(400).json({ error: "Invalid book" });
-    const { who, scope } = await manageCtx(req, db);
-    if (!scope) return res.status(403).json({ error: "You don't have permission to record borrowings" });
+// The most people one "Record borrowing" may cover (a whole group at once).
+const MAX_BORROWERS_PER_RECORD = 200;
 
-    const body = req.body || {};
-    const borrowerId = parseId(body.borrowerId);
-    if (!borrowerId) return res.status(400).json({ error: "Choose who is borrowing the book" });
-    const today = await libraryLoans.todayStr(db);
+function cleanText(v, max, label, required) {
+  const s = v == null ? "" : String(v).trim().replace(/\s+/g, " ");
+  if (!s) return required ? { error: `${label} is required` } : { value: null };
+  if (s.length > max) return { error: `${label} must be ${max} characters or fewer` };
+  return { value: s };
+}
 
-    const borrowedOn = body.borrowedOn == null || body.borrowedOn === "" ? today : String(body.borrowedOn);
-    if (!libraryLoans.isDate(borrowedOn)) return res.status(400).json({ error: "Borrowed date is not a valid date" });
-    if (borrowedOn > today) return res.status(400).json({ error: "Borrowed date can't be in the future" });
-    if (libraryLoans.daysBetween(borrowedOn, today) > libraryLoans.MAX_LOAN_DAYS) {
-      return res.status(400).json({ error: "Borrowed date can't be more than a year ago" });
+// Records one book for one or more people. bookRef is { id } for a book in
+// the Library, or { manual: true } for a book that isn't in the Library
+// (title, author, category typed in the form; material_id stays NULL).
+// Body: borrowerIds: [..] (or borrowerId), borrowedOn?, dueOn | loanDays, note?
+// One loan per person. Nothing is recorded when any check fails, except
+// that people who already have this book out are skipped (and listed back).
+async function recordLoans(req, res, db, bookRef) {
+  if (!(await loansEnabledOr409(res, db))) return;
+  const { who, scope } = await manageCtx(req, db);
+  if (!scope) return res.status(403).json({ error: "You don't have permission to record borrowings" });
+
+  const body = req.body || {};
+  let rawIds = Array.isArray(body.borrowerIds) ? body.borrowerIds : body.borrowerId != null ? [body.borrowerId] : [];
+  const borrowerIds = [];
+  for (const raw of rawIds) {
+    const id = parseId(raw);
+    if (!id) return res.status(400).json({ error: "Invalid person in the list" });
+    if (!borrowerIds.includes(id)) borrowerIds.push(id);
+  }
+  if (!borrowerIds.length) return res.status(400).json({ error: "Choose who is borrowing the book" });
+  if (borrowerIds.length > MAX_BORROWERS_PER_RECORD) {
+    return res.status(400).json({ error: `You can record up to ${MAX_BORROWERS_PER_RECORD} people at once` });
+  }
+  const today = await libraryLoans.todayStr(db);
+
+  const borrowedOn = body.borrowedOn == null || body.borrowedOn === "" ? today : String(body.borrowedOn);
+  if (!libraryLoans.isDate(borrowedOn)) return res.status(400).json({ error: "Borrowed date is not a valid date" });
+  if (borrowedOn > today) return res.status(400).json({ error: "Borrowed date can't be in the future" });
+  if (libraryLoans.daysBetween(borrowedOn, today) > libraryLoans.MAX_LOAN_DAYS) {
+    return res.status(400).json({ error: "Borrowed date can't be more than a year ago" });
+  }
+
+  let dueOn;
+  if (body.dueOn != null && body.dueOn !== "") {
+    dueOn = String(body.dueOn);
+    if (!libraryLoans.isDate(dueOn)) return res.status(400).json({ error: "Return date is not a valid date" });
+  } else {
+    const days = Number(body.loanDays);
+    if (!Number.isInteger(days) || days < 1 || days > libraryLoans.MAX_LOAN_DAYS) {
+      return res.status(400).json({ error: `Loan period must be 1 to ${libraryLoans.MAX_LOAN_DAYS} days` });
     }
+    dueOn = libraryLoans.addDays(borrowedOn, days);
+  }
+  const period = libraryLoans.daysBetween(borrowedOn, dueOn);
+  if (period < 1) return res.status(400).json({ error: "Return date must be after the borrowed date" });
+  if (period > libraryLoans.MAX_LOAN_DAYS) return res.status(400).json({ error: "A loan can't be longer than a year" });
+  const note = cleanNote(body.note);
+  if (note.error) return res.status(400).json({ error: note.error });
 
-    let dueOn;
-    if (body.dueOn != null && body.dueOn !== "") {
-      dueOn = String(body.dueOn);
-      if (!libraryLoans.isDate(dueOn)) return res.status(400).json({ error: "Return date is not a valid date" });
-    } else {
-      const days = Number(body.loanDays);
-      if (!Number.isInteger(days) || days < 1 || days > libraryLoans.MAX_LOAN_DAYS) {
-        return res.status(400).json({ error: `Loan period must be 1 to ${libraryLoans.MAX_LOAN_DAYS} days` });
-      }
-      dueOn = libraryLoans.addDays(borrowedOn, days);
-    }
-    const period = libraryLoans.daysBetween(borrowedOn, dueOn);
-    if (period < 1) return res.status(400).json({ error: "Return date must be after the borrowed date" });
-    if (period > libraryLoans.MAX_LOAN_DAYS) return res.status(400).json({ error: "A loan can't be longer than a year" });
-    const note = cleanNote(body.note);
-    if (note.error) return res.status(400).json({ error: note.error });
+  let manual = null;
+  if (bookRef.manual) {
+    const title = cleanText(body.bookTitle, 255, "Book title", true);
+    if (title.error) return res.status(400).json({ error: title.error });
+    const author = cleanText(body.bookAuthor, 255, "Author", false);
+    if (author.error) return res.status(400).json({ error: author.error });
+    const category = cleanText(body.bookCategory, 100, "Category", false);
+    if (category.error) return res.status(400).json({ error: category.error });
+    manual = { title: title.value, author: author.value, category: category.value };
+  }
 
-    // The same rule as the borrower list the dialog shows: a ToT only for
-    // their own active trainees, an Admin for any active trainee or trainer.
-    const [borrower] = await libraryLoans.borrowerChoices(db, req.user, who, { id: borrowerId });
-    if (!borrower) return res.status(403).json({ error: "You can't record a borrowing for this person" });
+  // The same rule as the list the dialog shows: a ToT only for their own
+  // active trainees, an Admin for any active trainee or trainer. One person
+  // outside it and nothing is recorded.
+  const borrowers = await libraryLoans.borrowerChoices(db, req.user, who, { ids: borrowerIds });
+  if (borrowers.length !== borrowerIds.length) {
+    return res.status(403).json({ error: borrowerIds.length === 1 ? "You can't record a borrowing for this person" : "You can't record a borrowing for some of these people" });
+  }
+  const byId = new Map(borrowers.map((b) => [b.id, b]));
 
+  // Lock first, so two staff recording the same book for the same person at
+  // the same moment can't both succeed: the Library book row, or (for a
+  // book that isn't in the Library) the borrowers' account rows.
+  let book;
+  if (manual) {
+    await db.query(
+      `SELECT id FROM user_credentials WHERE id IN (${borrowerIds.map(() => "?").join(", ")}) ORDER BY id FOR UPDATE`,
+      borrowerIds
+    );
+    book = { id: null, ...manual };
+  } else {
     const { rows: books } = await db.query(
       "SELECT id, title, author, category FROM learning_materials WHERE id = ? AND material_type = 'book' FOR UPDATE",
-      [bookId]
+      [bookRef.id]
     );
-    const book = books[0];
-    if (!book) return res.status(404).json({ error: "Book not found" });
+    if (!books[0]) return res.status(404).json({ error: "Book not found" });
+    book = books[0];
+  }
 
-    let insertId;
+  // Who already has this book out (still open): skipped, not doubled. A
+  // locking read, so that after waiting on the lock above it sees what the
+  // other request just saved (a plain read would see the older snapshot).
+  const { rows: openRows } = await db.query(
+    `SELECT borrower_id FROM library_loans
+      WHERE returned_on IS NULL AND borrower_id IN (${borrowerIds.map(() => "?").join(", ")})
+        AND ${manual ? "material_id IS NULL AND book_title = ?" : "material_id = ?"}
+      FOR UPDATE`,
+    [...borrowerIds, manual ? manual.title : book.id]
+  );
+  const alreadyOut = new Set(openRows.map((r) => Number(r.borrower_id)));
+
+  const created = [];
+  const skipped = [];
+  for (const id of borrowerIds) {
+    const borrower = byId.get(id);
+    if (alreadyOut.has(id)) {
+      skipped.push({ id, name: borrower.name });
+      continue;
+    }
     try {
       const ins = await db.query(
         `INSERT INTO library_loans
@@ -1009,37 +1097,77 @@ router.post(
         [book.id, book.title, book.author || null, book.category || null, borrower.id, borrower.name, borrower.role,
          borrower.groupId, req.user.id, who.name, borrowedOn, dueOn, note.value]
       );
-      insertId = ins.insertId;
+      created.push({ id: ins.insertId, borrower });
     } catch (e) {
-      // uniq_loan_one_active: this person already has this book out (a
-      // double click, or a second staff member recording the same loan).
+      // uniq_loan_one_active, should the check above ever be raced.
       if (e.code === "ER_DUP_ENTRY") {
-        return res.status(409).json({ error: `${borrower.name} already has “${book.title}” on loan. Mark it returned first.` });
+        skipped.push({ id, name: borrower.name });
+        continue;
       }
       throw e;
     }
+  }
 
+  if (!created.length) {
+    return res.status(409).json({
+      error: skipped.length === 1
+        ? `${skipped[0].name} already has “${book.title}” on loan. Mark it returned first.`
+        : `All of them already have “${book.title}” on loan.`,
+      skipped,
+    });
+  }
+
+  for (const c of created) {
     await db.query(
       "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, new_values) VALUES (?, 'library loan recorded', 'library_loans', ?, ?)",
-      [req.user.id, insertId, JSON.stringify({ bookId: book.id, borrowerId: borrower.id, issuedOn: borrowedOn, dueOn, note: note.value })]
+      [req.user.id, c.id, JSON.stringify({
+        bookId: book.id, ...(manual ? { notInLibrary: true, title: book.title, author: book.author, category: book.category } : {}),
+        borrowerId: c.borrower.id, issuedOn: borrowedOn, dueOn, note: note.value,
+      })]
     );
-
-    if (borrower.id !== Number(req.user.id)) {
+    if (c.borrower.id !== Number(req.user.id)) {
       await createNotification(db, {
-        recipientId: borrower.id,
+        recipientId: c.borrower.id,
         type: "system",
         title: "Library book borrowed",
         body: `You borrowed “${book.title}”. Please return it to the Library by ${libraryLoans.fmtDate(dueOn)}.`,
         relatedEntityType: "library_loan",
-        relatedEntityId: insertId,
+        relatedEntityId: c.id,
       });
     }
-    // A loan recorded late (already overdue or due within 2 days) is
-    // reminded now, like any other.
-    await libraryLoans.sweepLoanReminders(db, { onlyIds: [insertId] });
+  }
+  // A loan recorded late (already overdue or due within 2 days) is
+  // reminded now, like any other.
+  const ids = created.map((c) => c.id);
+  await libraryLoans.sweepLoanReminders(db, { onlyIds: ids });
 
-    const { rows } = await db.query(`${libraryLoans.LOAN_SELECT} WHERE l.id = ?`, [insertId]);
-    res.status(201).json({ loan: libraryLoans.toLoan(rows[0], today) });
+  const { rows } = await db.query(
+    `${libraryLoans.LOAN_SELECT} WHERE l.id IN (${ids.map(() => "?").join(", ")}) ORDER BY l.borrower_name ASC, l.id ASC`,
+    ids
+  );
+  const loans = rows.map((r) => libraryLoans.toLoan(r, today));
+  res.status(201).json({ loan: loans.find((l) => l.id === ids[0]) || loans[0], loans, skipped });
+}
+
+// POST /api/library/books/:id/loans -- a book in the Library.
+router.post(
+  "/books/:id/loans",
+  asyncRoute(async (req, res, db) => {
+    const bookId = parseId(req.params.id);
+    if (!bookId) {
+      if (!(await loansEnabledOr409(res, db))) return;
+      return res.status(400).json({ error: "Invalid book" });
+    }
+    await recordLoans(req, res, db, { id: bookId });
+  })
+);
+
+// POST /api/library/loans { bookTitle, bookAuthor?, bookCategory?, ... } --
+// a book that isn't in the Library.
+router.post(
+  "/loans",
+  asyncRoute(async (req, res, db) => {
+    await recordLoans(req, res, db, { manual: true });
   })
 );
 
