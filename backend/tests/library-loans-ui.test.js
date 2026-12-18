@@ -103,9 +103,11 @@ test("Returned card shows the returned date instead of the return-by date", () =
   const h = X.cardHtml(loan({ status: "returned", returnedOn: "2026-12-17", returnedLateDays: 2 }));
   assert(h.includes("Returned") && h.includes("17 Dec 2026") && h.includes("Returned 2 days late") && !h.includes("Return by"), h);
 });
-test("A book removed from the Library says so and isn't clickable", () => {
+test("A book not in the Library (removed, or never added) says so and isn't clickable", () => {
   const h = X.cardHtml(loan({ status: "on_loan", daysLeft: 3, bookAvailable: false, bookId: null }));
-  assert(h.includes("No longer in the Library catalogue") && !h.includes("data-lln-open"), h);
+  assert(h.includes("Not in the Library catalogue") && !h.includes("data-lln-open"), h);
+  const r = X.staffRowHtml(loan({ status: "on_loan", daysLeft: 3, bookAvailable: false, bookId: null, author: null, category: null }));
+  assert(r.includes("not in the Library"), r);
 });
 test("Extended loans say so", () => {
   assert(X.cardHtml(loan({ status: "on_loan", daysLeft: 3, renewals: 1 })).includes("Extended once"), "once");
@@ -143,9 +145,9 @@ test("Staff alert counts overdue borrowings and offers to show them", () => {
 });
 
 console.log("\nStaff Borrowings table\n");
-test("Open loan row: borrower, group, book, dates, who recorded it, and the three actions for that loan", () => {
+test("Open loan row: borrower, group, book, dates, who recorded it (on hover), and the three actions for that loan", () => {
   const h = X.staffRowHtml(loan({ id: 42, status: "overdue", daysOverdue: 2 }));
-  for (const s of ["Hassan", "Trainee · Group A", "Book", "1 Dec 2026", "14 days · by ToT A", "15 Dec 2026", "2 days overdue", "Overdue"]) assert(h.includes(s), `missing ${s}`);
+  for (const s of ["Hassan", "Trainee · Group A", "Book", "1 Dec 2026", "14 days · recorded by ToT A", "15 Dec 2026", "2 days overdue", "Overdue"]) assert(h.includes(s), `missing ${s}`);
   for (const a of ["return", "extend", "remove"]) assert(h.includes(`data-lln-act="${a}" data-id="42"`), `missing ${a}`);
   assert(/<tr data-lln-row="42" class="overdue">/.test(h), "row not marked overdue");
 });
@@ -157,6 +159,123 @@ test("Staff row escapes borrower name, note and group", () => {
   const evil = "<b onmouseover=x>";
   const h = X.staffRowHtml(loan({ status: "on_loan", daysLeft: 3, borrowerName: evil, groupName: evil, note: evil, issuedByName: evil }));
   assert(!h.includes("<b onmouseover"), h);
+});
+
+console.log("\nThe staff list with many borrowings\n");
+// 20 trainees reading one book, plus 20 different books each with one reader.
+const many = [];
+for (let i = 1; i <= 20; i++) {
+  many.push(loan({ id: 100 + i, bookId: 50, title: "Group Read", borrowerId: 200 + i, borrowerName: `Reader ${i}`, status: i <= 2 ? "overdue" : "on_loan", daysOverdue: 3, daysLeft: 5, dueOn: i <= 2 ? "2026-12-10" : "2026-12-20" }));
+  many.push(loan({ id: 300 + i, bookId: 400 + i, title: `Solo ${String(i).padStart(2, "0")}`, borrowerId: 500 + i, borrowerName: `Solo Reader ${i}`, status: "on_loan", daysLeft: 9, dueOn: "2026-12-24" }));
+}
+test("By book: 20 people with the same book make ONE group, not 20 rows", () => {
+  const g = X.groupLoans(many, "book");
+  assert(g.length === 21, `groups ${g.length}`);
+  const gr = g.find((x) => x.key === "b50");
+  assert(gr && gr.loans.length === 20 && gr.overdue === 2 && gr.open === 20 && gr.nextDue === "2026-12-10", JSON.stringify(gr && { n: gr.loans.length, o: gr.overdue, d: gr.nextDue }));
+  assert(g[0].key === "b50", "group with late books comes first");
+});
+test("By person: one group per person, with how many books each has", () => {
+  const g = X.groupLoans([loan({ id: 1, bookId: 1 }), loan({ id: 2, bookId: 2, status: "due_soon" }), loan({ id: 3, borrowerId: 9, borrowerName: "Other" })], "person");
+  const p = g.find((x) => x.key === "p1");
+  assert(g.length === 2 && p.loans.length === 2 && p.dueSoon === 1 && p.sub === "Trainee · Group A", JSON.stringify(g.map((x) => [x.key, x.loans.length])));
+});
+test("A typed-in book groups by its title and author (any letter case), apart from Library books", () => {
+  const g = X.groupLoans([
+    loan({ id: 1, bookId: null, bookAvailable: false, title: "Hand Book", author: "X" }),
+    loan({ id: 2, bookId: null, bookAvailable: false, title: "hand book", author: "x", borrowerId: 2 }),
+    loan({ id: 3, bookId: null, bookAvailable: false, title: "Hand Book", author: "Y", borrowerId: 3 }),
+  ], "book");
+  assert(g.length === 2 && g.some((x) => x.loans.length === 2) && g[0].sub.includes("not in the Library"), JSON.stringify(g.map((x) => [x.key, x.loans.length])));
+});
+test("Pages of 15: page 2 of 21 groups shows 16-21; out-of-range pages are clamped", () => {
+  const groups = X.groupLoans(many, "book");
+  const p = X.paginate(groups, 2, X.PAGE_SIZE);
+  assert(p.page === 2 && p.pages === 2 && p.from === 16 && p.to === 21 && p.items.length === 6, JSON.stringify({ ...p, items: p.items.length }));
+  assert(X.paginate(groups, 9, 15).page === 2 && X.paginate(groups, 0, 15).page === 1 && X.paginate([], 1, 15).from === 0, "clamp");
+});
+test("The body shows one page of groups with a pager; the 20 readers are inside one group", () => {
+  const out = X.staffBodyHtml(many, { view: "book", page: 1, status: "active", q: "", openKeys: new Set(), truncated: false });
+  const groups = (out.html.match(/data-lln-group=/g) || []).length;
+  assert(groups === 15 && out.html.includes("1–15 of 21 books") && out.html.includes('data-lln-page="2"'), `groups ${groups}`);
+  assert(/data-lln-group="b50"(?![^>]*open)/.test(out.html), "groups start closed");
+  assert(out.html.includes("20 people") && out.html.includes("2 overdue"), "group summary");
+});
+test("List view pages the loans themselves (40 loans -> 15 per page)", () => {
+  const out = X.staffBodyHtml(many, { view: "list", page: 3, status: "active", q: "", openKeys: new Set(), truncated: false });
+  const rows = (out.html.match(/data-lln-row=/g) || []).length;
+  assert(rows === 10 && out.page === 3 && out.html.includes("31–40 of 40 borrowings"), `rows ${rows}`);
+});
+test("A search or the Overdue filter opens every group on the page; open groups stay open", () => {
+  const s = X.staffBodyHtml(many, { view: "book", page: 1, status: "active", q: "read", openKeys: new Set(), truncated: false });
+  assert((s.html.match(/data-lln-group="[^"]+" open/g) || []).length === 15, "search");
+  const o = X.staffBodyHtml(many, { view: "book", page: 1, status: "overdue", q: "", openKeys: new Set(), truncated: false });
+  assert((o.html.match(/data-lln-group="[^"]+" open/g) || []).length === 15, "overdue");
+  const k = X.staffBodyHtml(many, { view: "book", page: 1, status: "active", q: "", openKeys: new Set(["b50"]), truncated: false });
+  assert((k.html.match(/data-lln-group="[^"]+" open/g) || []).length === 1, "kept");
+});
+test("Inside a book's group each line names the person (not the book again); inside a person's group, the book", () => {
+  const b = X.groupHtml(X.groupLoans(many, "book")[0], "book", true);
+  assert(b.includes("<th>Borrower</th>") && !b.includes("<th>Book</th>") && b.includes("Reader 1"), "book group");
+  const p = X.groupHtml(X.groupLoans(many, "person")[0], "person", true);
+  assert(p.includes("<th>Book</th>") && !p.includes("<th>Borrower</th>"), "person group");
+});
+test("The numbers on top: counts per filter, All = on loan + returned, the pressed one marked, overdue in red", () => {
+  const h = X.statsHtml({ active: 12, dueSoon: 3, overdue: 2, returned: 40 }, "overdue");
+  for (const n of ["12", "3", "2", "40", "52"]) assert(h.includes(`<span class="lln-stat-n">${n}</span>`), n);
+  assert(/class="lln-stat danger" data-lln-filter="overdue" aria-pressed="true"/.test(h) && /class="lln-stat warn" data-lln-filter="due_soon"/.test(h), h);
+  assert(!/lln-stat danger/.test(X.statsHtml({ active: 1, dueSoon: 0, overdue: 0, returned: 0 }, "active")), "no red at 0");
+  assert(X.filterCount(null, "all") === 0, "null counts");
+});
+test("Group titles and subtitles are escaped", () => {
+  const evil = "<img src=x onerror=1>";
+  const h = X.groupHtml(X.groupLoans([loan({ title: evil, author: evil, borrowerName: evil })], "book")[0], "book", true);
+  assert(!h.includes("<img"), h);
+});
+test("Empty and cut-off lists say so", () => {
+  assert(X.staffBodyHtml([], { view: "book", page: 1, status: "due_soon", q: "" }).html.includes("next 2 days"), "empty");
+  assert(X.staffBodyHtml([], { view: "list", page: 1, status: "active", q: "zz" }).html.includes("match your search"), "search empty");
+  assert(X.staffBodyHtml(many, { view: "list", page: 1, status: "all", q: "", truncated: true }).html.includes("Showing the newest 40"), "truncated");
+});
+
+console.log("\nRecording for several people\n");
+const PEOPLE = [
+  { id: 1, name: "Rana Haddad", roleLabel: "Trainee", groupName: "Group A" },
+  { id: 2, name: "Ali Saad", roleLabel: "Trainee", groupName: "Group B" },
+  { id: 3, name: "Hasan Kassem", roleLabel: "Trainee", groupName: "group a" },
+  { id: 4, name: "Lina Farah", roleLabel: "ToT", groupName: null },
+];
+test("Group filter lists each group once, sorted, with No group last", () => {
+  const g = X.groupChoices(PEOPLE);
+  assert(JSON.stringify(g.map((x) => x.label)) === JSON.stringify(["Group A", "Group B", "No group"]), JSON.stringify(g));
+  assert(g[g.length - 1].value === X.NO_GROUP, "No group last");
+});
+test("Group filter keeps a whole group (any letter case)", () => {
+  const ids = X.filterPeople(PEOPLE, "", "Group A").map((p) => p.id);
+  assert(JSON.stringify(ids) === "[1,3]", JSON.stringify(ids));
+});
+test("No group keeps only people without a group", () => {
+  assert(JSON.stringify(X.filterPeople(PEOPLE, "", X.NO_GROUP).map((p) => p.id)) === "[4]", "no group");
+});
+test("Search matches name or group, and combines with the group filter", () => {
+  assert(JSON.stringify(X.filterPeople(PEOPLE, "group b", "").map((p) => p.id)) === "[2]", "by group");
+  assert(JSON.stringify(X.filterPeople(PEOPLE, "hasan", "Group A").map((p) => p.id)) === "[3]", "both");
+  assert(X.filterPeople(PEOPLE, "hasan", "Group B").length === 0, "none");
+  assert(X.filterPeople(PEOPLE, "", "").length === 4, "all");
+});
+test("Person row is a checkbox and escapes the name and group", () => {
+  const evil = "<img src=x onerror=1>";
+  const h = X.personRowHtml({ id: 9, name: evil, roleLabel: "Trainee", groupName: evil }, true);
+  assert(!h.includes("<img") && /type="checkbox" value="9" data-lln-person checked/.test(h), h);
+  assert(!/checked/.test(X.personRowHtml(PEOPLE[0], false)), "unchecked");
+});
+test("Recorded message: one person, many people, and the skipped ones", () => {
+  const one = X.recordedMessage([{ borrowerName: "Rana", dueOn: "2026-12-31" }], [], "Book");
+  assert(one === "Recorded: Rana borrowed “Book” until 31 Dec 2026.", one);
+  const many = X.recordedMessage([{ borrowerName: "a", dueOn: "2026-12-31" }, { borrowerName: "b", dueOn: "2026-12-31" }], [{ name: "Ali" }], "Book");
+  assert(many.includes("2 people borrowed") && many.includes("Skipped (already on loan): Ali."), many);
+  const lots = X.recordedMessage([{ borrowerName: "a", dueOn: "2026-12-31" }], [1, 2, 3, 4, 5, 6, 7].map((n) => ({ name: "P" + n })), "Book");
+  assert(lots.includes("Skipped 7 (already on loan): P1, P2, P3, P4, P5, …."), lots);
 });
 
 console.log("\nThe four dashboards\n");

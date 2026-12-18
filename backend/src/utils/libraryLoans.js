@@ -181,8 +181,12 @@ async function manageScope(db, user, who) {
  * Trainee, ToT and Master Trainer. A ToT: their own active trainees.
  * Returns [{ id, name, role, roleLabel, groupId, groupName }].
  */
-async function borrowerChoices(db, user, who, { q, id } = {}) {
+async function borrowerChoices(db, user, who, { q, id, ids } = {}) {
   const like = q ? `%${String(q).replace(/[\\%_]/g, (c) => "\\" + c)}%` : null;
+  // ids: several people at once (recording one book for a whole group).
+  const idList = Array.isArray(ids) ? ids : id ? [id] : null;
+  if (idList && !idList.length) return [];
+  const idSql = (col) => (idList ? `AND ${col} IN (${idList.map(() => "?").join(", ")})` : "");
   const out = [];
   const trainees = await db.query(
     `SELECT st.id, st.full_name AS name, st.group_id, tg.name AS group_name
@@ -191,10 +195,10 @@ async function borrowerChoices(db, user, who, { q, id } = {}) {
        LEFT JOIN trainer_groups tg ON tg.id = st.group_id
       WHERE ${who.kind === "tot" ? "st.id IN (SELECT ss.student_id FROM supervisor_students ss WHERE ss.supervisor_id = ?)" : "1 = 1"}
         ${like ? "AND st.full_name LIKE ?" : ""}
-        ${id ? "AND st.id = ?" : ""}
+        ${idSql("st.id")}
       ORDER BY st.full_name ASC, st.id ASC
       LIMIT 500`,
-    [...(who.kind === "tot" ? [user.id] : []), ...(like ? [like] : []), ...(id ? [id] : [])]
+    [...(who.kind === "tot" ? [user.id] : []), ...(like ? [like] : []), ...(idList || [])]
   );
   for (const r of trainees.rows) {
     out.push({ id: Number(r.id), name: r.name, role: "trainee", groupId: r.group_id != null ? Number(r.group_id) : null, groupName: r.group_name || null });
@@ -206,10 +210,10 @@ async function borrowerChoices(db, user, who, { q, id } = {}) {
          JOIN user_credentials uc ON uc.id = s.id AND uc.status = 'active' AND uc.role = 'supervisor'
          LEFT JOIN supervisors mt ON mt.id = s.primary_supervisor_id
          LEFT JOIN trainer_groups tg ON tg.id = COALESCE(s.group_id, mt.group_id)
-        WHERE 1 = 1 ${like ? "AND s.full_name LIKE ?" : ""} ${id ? "AND s.id = ?" : ""}
+        WHERE 1 = 1 ${like ? "AND s.full_name LIKE ?" : ""} ${idSql("s.id")}
         ORDER BY s.full_name ASC, s.id ASC
         LIMIT 500`,
-      [...(like ? [like] : []), ...(id ? [id] : [])]
+      [...(like ? [like] : []), ...(idList || [])]
     );
     for (const r of sups.rows) {
       out.push({

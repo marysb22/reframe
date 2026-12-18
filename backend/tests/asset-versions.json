@@ -12,7 +12,7 @@
   "scripts/guest-providers.js@20270128": "85a601c3241642e52227f1bde62445e13383ca81ae88c2cf45dc2f63bcd8b8ef",
   "scripts/hours-by-group.js@20270128": "53d089450d7e9342bcd0356ca680ca965f49833ce3a497a63e9f6de78d40d185",
   "scripts/library-access.js@20261211": "ea98e189e5e0e2a92dd5e26b09c86d6cff0bbe45f677e1fcb9aea0f66d3234bc",
-  "scripts/library-loans.js@20261217": "3a3fffe0e2a99b6770af80b2722d9a5f62108f43b4f107ae282d26dfd779b51d",
+  "scripts/library-loans.js@20261218": "e5cafc313b7a5c3b494a0680ce623779c224afe78c26a13fea5bd5efd8962032",
   "scripts/main.js@20261104": "f7fac52cd609481a431e17685bafffcdacc6835bf8a39ecc60cc24698d6293ab",
   "scripts/material-files.js@20261206": "02bd85d4293cc5c4e68ce85b40855eb392229b681842fda264ad8e7280fbae78",
   "scripts/meetings.js@20270111": "3e195496c95a4fc50a22aa863fff7d43cd02f5ad97b96eee1df65083e55ff1b3",

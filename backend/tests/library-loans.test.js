@@ -521,6 +521,192 @@ async function main() {
     assert(again.status === 404, `record on removed book -> ${again.status}`);
   });
 
+  console.log("\nK. One book for several people at once\n");
+  const recordMany = (token, bookId, body) => api("POST", `/library/books/${bookId}/loans`, { token, body });
+  const newBook = async (title) => (await pool.query(
+    "INSERT INTO learning_materials (title, author, category, material_type, external_url, admin_id, resource_type) VALUES (?, 'ZZLLN Author', 'Group Reading', 'book', 'https://example.org/zz', ?, 'book')",
+    [title, fx.admin]
+  )).insertId;
+  const openLoans = async (where, params) => (await pool.query(`SELECT * FROM library_loans WHERE returned_on IS NULL AND ${where} ORDER BY id`, params)).rows;
+  fx.book4 = await newBook(`${P} Group Book`);
+  fx.book5 = await newBook(`${P} Group Book Two`);
+  let groupLoans;
+  await test("ToT records one book for two trainees in one go: 201, one loan each, same dates", async () => {
+    const r = await recordMany(T.totA, fx.book4, { borrowerIds: [fx.a1, fx.a2, fx.a1], loanDays: 21, note: "Group reading" });
+    assert(r.status === 201, `got ${r.status} ${JSON.stringify(r.body)}`);
+    groupLoans = r.body.loans;
+    assert(Array.isArray(groupLoans) && groupLoans.length === 2 && r.body.skipped.length === 0, JSON.stringify(r.body));
+    assert(new Set(groupLoans.map((l) => l.borrowerId)).size === 2, "duplicate id in the list made two loans");
+    assert(groupLoans.every((l) => l.dueOn === addDays(TODAY, 21) && l.issuedOn === TODAY && l.note === "Group reading" && l.title === `${P} Group Book`), JSON.stringify(groupLoans));
+    assert(r.body.loan && r.body.loan.id === groupLoans.find((l) => l.borrowerId === fx.a1).id, "loan = first person's");
+  });
+  await test("…each trainee is told once, sees only their own copy, and each loan is audited", async () => {
+    for (const [who, key] of [[fx.a1, "a1"], [fx.a2, "a2"]]) {
+      const l = groupLoans.find((x) => x.borrowerId === who);
+      assert((await notifs(who, l.id, "Library book borrowed")).length === 1, `notified ${key}`);
+      const mine = await api("GET", "/library/loans/mine", { token: T[key] });
+      const g = mine.body.loans.filter((x) => x.bookId === fx.book4);
+      assert(g.length === 1 && g[0].id === l.id, `${key} sees ${JSON.stringify(g)}`);
+    }
+    const { rows } = await pool.query("SELECT COUNT(*) AS n FROM audit_logs WHERE entity_type = 'library_loans' AND action = 'library loan recorded' AND entity_id IN (?)", [groupLoans.map((l) => l.id)]);
+    assert(Number(rows[0].n) === 2, `audit ${rows[0].n}`);
+  });
+  await test("Recording again for people who already have it: 409, nothing doubled", async () => {
+    const r = await recordMany(T.totA, fx.book4, { borrowerIds: [fx.a1, fx.a2], loanDays: 7 });
+    assert(r.status === 409 && r.body.error.includes("All of them") && r.body.skipped.length === 2, JSON.stringify(r.body));
+    const one = await recordMany(T.totA, fx.book4, { borrowerId: fx.a1, loanDays: 7 });
+    assert(one.status === 409 && one.body.error.includes("already has"), JSON.stringify(one.body));
+    assert((await openLoans("material_id = ?", [fx.book4])).length === 2, "doubled");
+  });
+  await test("Admin: people who already have it are skipped and listed back; the others are recorded", async () => {
+    const r = await recordMany(T.admin, fx.book4, { borrowerIds: [fx.a1, fx.b1, fx.totA], loanDays: 14 });
+    assert(r.status === 201, `got ${r.status} ${JSON.stringify(r.body)}`);
+    assert(r.body.loans.length === 2 && r.body.loans.every((l) => l.borrowerId !== fx.a1), JSON.stringify(r.body.loans.map((l) => l.borrowerId)));
+    assert(r.body.skipped.length === 1 && r.body.skipped[0].id === fx.a1 && r.body.skipped[0].name === "ZZLLN Trainee TRA1", JSON.stringify(r.body.skipped));
+    assert((await openLoans("material_id = ? AND borrower_id = ?", [fx.book4, fx.a1])).length === 1, "a1 doubled");
+  });
+  await test("A ToT including someone outside their caseload: 403 and nothing at all is recorded", async () => {
+    const r = await recordMany(T.totA, fx.book5, { borrowerIds: [fx.a2, fx.b1], loanDays: 14 });
+    assert(r.status === 403, `got ${r.status}`);
+    assert((await openLoans("material_id = ?", [fx.book5])).length === 0, "partly recorded");
+  });
+  await test("A suspended trainee in the list: 403 and nothing recorded", async () => {
+    const r = await recordMany(T.admin, fx.book5, { borrowerIds: [fx.a2, fx.s1], loanDays: 14 });
+    assert(r.status === 403 && (await openLoans("material_id = ?", [fx.book5])).length === 0, `got ${r.status}`);
+  });
+  await test("Bad lists are refused: empty, a non-number, over 200 people", async () => {
+    for (const [ids, label] of [[[], "empty"], [["x"], "text"], [[fx.a2, -1], "negative"], [Array.from({ length: 201 }, (_, i) => i + 1), "201"]]) {
+      const r = await recordMany(T.admin, fx.book5, { borrowerIds: ids, loanDays: 14 });
+      assert(r.status === 400, `${label} -> ${r.status}`);
+    }
+    assert((await openLoans("material_id = ?", [fx.book5])).length === 0, "recorded");
+  });
+  await test("A Master Trainer still can't record for anyone, one or many: 403", async () => {
+    const r = await recordMany(T.mtA, fx.book5, { borrowerIds: [fx.a2], loanDays: 14 });
+    const m = await api("POST", "/library/loans", { token: T.mtA, body: { bookTitle: `${P} X`, borrowerIds: [fx.a2], loanDays: 14 } });
+    assert(r.status === 403 && m.status === 403, `${r.status} ${m.status}`);
+  });
+  await test("Two staff recording the same book for the same people at the same moment: one loan each, never two", async () => {
+    const body = { borrowerIds: [fx.a2, fx.b1], loanDays: 14 };
+    const [x, y] = await Promise.all([recordMany(T.admin, fx.book5, body), recordMany(T.admin, fx.book5, body)]);
+    assert([x.status, y.status].sort().join() === "201,409", `${x.status} ${y.status}`);
+    for (const id of [fx.a2, fx.b1]) {
+      assert((await openLoans("material_id = ? AND borrower_id = ?", [fx.book5, id])).length === 1, `doubled for ${id}`);
+    }
+  });
+
+  console.log("\nL. A book that isn't in the Library\n");
+  const recordManual = (token, body) => api("POST", "/library/loans", { token, body });
+  let manualLoans;
+  await test("ToT records a book typed by hand for two trainees: 201, title/author/category kept, not in the Library", async () => {
+    const r = await recordManual(T.totA, { bookTitle: `  ${P}   Hand   Book `, bookAuthor: "ZZLLN Hand Author", bookCategory: "Field Guides", borrowerIds: [fx.a1, fx.a2], loanDays: 14 });
+    assert(r.status === 201, `got ${r.status} ${JSON.stringify(r.body)}`);
+    manualLoans = r.body.loans;
+    assert(manualLoans.length === 2, JSON.stringify(r.body));
+    for (const l of manualLoans) {
+      assert(l.title === `${P} Hand Book` && l.author === "ZZLLN Hand Author" && l.category === "Field Guides", JSON.stringify(l));
+      assert(l.bookAvailable === false && l.bookId === null && l.coverImage === null && l.status === "on_loan", JSON.stringify(l));
+    }
+    const rows = await openLoans("book_title = ? AND material_id IS NULL", [`${P} Hand Book`]);
+    assert(rows.length === 2, `db rows ${rows.length}`);
+    const { rows: books } = await pool.query("SELECT COUNT(*) AS n FROM learning_materials WHERE title LIKE ?", [`${P}%Hand%`]);
+    assert(Number(books[0].n) === 0, "a Library book was created");
+  });
+  await test("…each trainee sees it in My Borrowings, is told once, and the audit says it's not in the Library", async () => {
+    for (const [who, key] of [[fx.a1, "a1"], [fx.a2, "a2"]]) {
+      const l = manualLoans.find((x) => x.borrowerId === who);
+      const mine = await api("GET", "/library/loans/mine", { token: T[key] });
+      assert(mine.body.loans.some((x) => x.id === l.id && x.title === `${P} Hand Book`), key);
+      assert((await notifs(who, l.id, "Library book borrowed")).length === 1, `notified ${key}`);
+    }
+    const { rows } = await pool.query("SELECT new_values FROM audit_logs WHERE entity_type = 'library_loans' AND entity_id = ?", [manualLoans[0].id]);
+    const v = typeof rows[0].new_values === "string" ? JSON.parse(rows[0].new_values) : rows[0].new_values;
+    assert(v.notInLibrary === true && v.bookId === null && v.title === `${P} Hand Book`, JSON.stringify(v));
+  });
+  await test("The same typed title again for the same person (any letter case): 409, not doubled", async () => {
+    const r = await recordManual(T.totA, { bookTitle: `${P.toLowerCase()} hand book`, borrowerIds: [fx.a1], loanDays: 7 });
+    assert(r.status === 409, `got ${r.status} ${JSON.stringify(r.body)}`);
+    assert((await openLoans("book_title = ? AND borrower_id = ?", [`${P} Hand Book`, fx.a1])).length === 1, "doubled");
+  });
+  await test("Two staff typing the same book for the same person at the same moment: one loan, never two", async () => {
+    const body = { bookTitle: `${P} Race Book`, borrowerIds: [fx.a2, fx.b1], loanDays: 7 };
+    const [x, y] = await Promise.all([recordManual(T.admin, body), recordManual(T.admin, body)]);
+    assert([x.status, y.status].sort().join() === "201,409", `${x.status} ${y.status}`);
+    for (const id of [fx.a2, fx.b1]) {
+      assert((await openLoans("book_title = ? AND borrower_id = ?", [`${P} Race Book`, id])).length === 1, `doubled for ${id}`);
+    }
+  });
+  await test("A different typed book for the same person is fine", async () => {
+    const r = await recordManual(T.totA, { bookTitle: `${P} Second Hand Book`, borrowerIds: [fx.a1], loanDays: 7 });
+    assert(r.status === 201 && r.body.loans.length === 1 && r.body.loan.author === null && r.body.loan.category === null, JSON.stringify(r.body));
+  });
+  await test("Typed book checks: title required, title/author up to 255, category up to 100", async () => {
+    for (const [body, label] of [
+      [{ bookTitle: "   " }, "blank"],
+      [{}, "missing"],
+      [{ bookTitle: `${P} ${"x".repeat(260)}` }, "long title"],
+      [{ bookTitle: `${P} Ok`, bookAuthor: "y".repeat(256) }, "long author"],
+      [{ bookTitle: `${P} Ok`, bookCategory: "z".repeat(101) }, "long category"],
+    ]) {
+      const r = await recordManual(T.totA, { ...body, borrowerIds: [fx.a2], loanDays: 7 });
+      assert(r.status === 400, `${label} -> ${r.status}`);
+    }
+    assert((await openLoans("book_title = ?", [`${P} Ok`])).length === 0, "recorded");
+  });
+  await test("A typed book follows the same rules: a ToT only for their own trainees", async () => {
+    const r = await recordManual(T.totA, { bookTitle: `${P} Not Mine`, borrowerIds: [fx.b1], loanDays: 7 });
+    assert(r.status === 403 && (await openLoans("book_title = ?", [`${P} Not Mine`])).length === 0, `got ${r.status}`);
+  });
+  await test("Staff find it by search; overdue reminders reach the trainee and their ToT; it can be returned", async () => {
+    const s = await api("GET", `/library/loans?status=active&q=${encodeURIComponent("Hand Book")}`, { token: T.totA });
+    assert(s.status === 200 && manualLoans.every((l) => s.body.loans.some((x) => x.id === l.id)), JSON.stringify(s.body));
+    const l = manualLoans.find((x) => x.borrowerId === fx.a2);
+    await shiftBack(l.id, 16);
+    await api("GET", "/library/loans/mine", { token: T.a2 });
+    assert((await notifs(fx.a2, l.id, "Library book overdue")).length === 1, "trainee");
+    assert((await notifs(fx.totA, l.id, "Library book overdue")).length === 1, "ToT");
+    const ret = await api("POST", `/library/loans/${l.id}/return`, { token: T.totA });
+    assert(ret.status === 200 && ret.body.loan.status === "returned", `got ${ret.status}`);
+  });
+
+  console.log("\nM. The numbers on top of the staff list\n");
+  await test("Counts match the database for the caller's scope, whatever the filter or search", async () => {
+    for (const [who, scopeSql, scopeParams] of [
+      ["admin", "1 = 1", []],
+      ["totA", "(issued_by = ? OR borrower_id IN (SELECT student_id FROM supervisor_students WHERE supervisor_id = ?))", [fx.totA, fx.totA]],
+    ]) {
+      const { rows } = await pool.query(
+        `SELECT SUM(returned_on IS NULL) AS active, SUM(returned_on IS NULL AND due_on < CURDATE()) AS overdue,
+                SUM(returned_on IS NULL AND due_on BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 2 DAY)) AS due_soon,
+                SUM(returned_on IS NOT NULL) AS returned
+           FROM library_loans WHERE ${scopeSql}`,
+        scopeParams
+      );
+      const want = { active: Number(rows[0].active || 0), dueSoon: Number(rows[0].due_soon || 0), overdue: Number(rows[0].overdue || 0), returned: Number(rows[0].returned || 0) };
+      for (const qs of ["status=active", "status=returned&q=zzz-nothing"]) {
+        const r = await api("GET", `/library/loans?${qs}`, { token: T[who] });
+        assert(r.status === 200 && JSON.stringify(r.body.counts) === JSON.stringify(want), `${who} ${qs}: ${JSON.stringify(r.body.counts)} vs ${JSON.stringify(want)}`);
+        assert(r.body.overdueCount === want.overdue && r.body.truncated === false, "overdueCount/truncated");
+      }
+      assert(want.active > 0 && want.returned > 0, `${who}: fixtures should have both`);
+    }
+  });
+  await test("Due soon filter: only open loans due today to 2 days from now", async () => {
+    const r1 = await recordMany(T.admin, fx.book5, { borrowerIds: [fx.totA], borrowedOn: addDays(TODAY, -5), dueOn: addDays(TODAY, 1) });
+    assert(r1.status === 201, `got ${r1.status} ${JSON.stringify(r1.body)}`);
+    const r = await api("GET", "/library/loans?status=due_soon", { token: T.admin });
+    assert(r.status === 200 && r.body.loans.length > 0, JSON.stringify(r.body));
+    assert(r.body.loans.every((l) => l.returnedOn === null && l.dueOn >= TODAY && l.dueOn <= addDays(TODAY, 2) && l.status === "due_soon"), JSON.stringify(r.body.loans.map((l) => [l.dueOn, l.status])));
+    assert(r.body.loans.some((l) => l.id === r1.body.loan.id), "new one missing");
+    assert(r.body.loans.length === r.body.counts.dueSoon, `${r.body.loans.length} vs ${r.body.counts.dueSoon}`);
+    const bad = await api("GET", "/library/loans?status=soonish", { token: T.admin });
+    assert(bad.status === 400, `bad filter ${bad.status}`);
+  });
+  await test("Search also finds a typed-in book by its author", async () => {
+    const r = await api("GET", `/library/loans?status=all&q=${encodeURIComponent("Hand Author")}`, { token: T.totA });
+    assert(r.status === 200 && r.body.loans.length === 2 && r.body.loans.every((l) => l.author === "ZZLLN Hand Author"), JSON.stringify(r.body.loans.map((l) => l.title)));
+  });
+
   console.log("\nJ. Without migration 058 the app works as before\n");
   await test("No table: the check answers false and a reminder run does nothing (in-process)", async () => {
     await pool.query("RENAME TABLE library_loans TO library_loans_zz058");
